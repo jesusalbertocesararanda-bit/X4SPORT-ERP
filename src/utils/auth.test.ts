@@ -4,13 +4,18 @@ import {
   ACTIVE_USER_STORAGE_KEY,
   adminResetUserPassword,
   authenticateByPassword,
+  AUTHORIZED_USERS_STORAGE_KEY,
   canAccessConfiguration,
+  canDeleteAuthorizedUser,
+  canEditAuthorizedUserEmail,
   changeOwnUserPassword,
   clearOtpEntry,
   completeFirstTimeLogin,
   DEFAULT_AUTHORIZED_USERS,
+  deleteAuthorizedUser,
   findAuthorizedUser,
   generateOtpCode,
+  getMergedAuthorizedUsers,
   getStoredActiveUser,
   getStoredLastActivityMs,
   hashPasswordSha256Async,
@@ -27,6 +32,7 @@ import {
   sendOtpViaEmailJs,
   SESSION_IDLE_TIMEOUT_MS,
   storeActiveUser,
+  updateAuthorizedUserEmail,
   verifyOtpCode,
   type ERPUser,
 } from './auth';
@@ -915,6 +921,256 @@ test('biometricAuth: handles NotAllowedError and SecurityError cleanly without t
     }
   }
 });
+
+test('auth: deleteAuthorizedUser removes fictitious @x4sport.app users permanently without resurrecting defaults and protects MAIN_ADMIN_EMAIL and active session', () => {
+  const storageMap = new Map<string, string>();
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (key: string) => storageMap.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storageMap.set(key, String(value));
+      },
+      removeItem: (key: string) => {
+        storageMap.delete(key);
+      },
+    },
+  };
+
+  try {
+    const mainAdmin: ERPUser = {
+      id: 'user-jesus-main',
+      email: MAIN_ADMIN_EMAIL,
+      name: 'Jesús César',
+      role: 'admin',
+      title: 'Administrador Principal',
+      phone: '',
+      avatarBg: 'bg-blue-600',
+    };
+    const partnerUser: ERPUser = {
+      id: 'user-josue',
+      email: 'josue@x4sport.app',
+      name: 'Josué Ojeda',
+      role: 'partner',
+      title: 'Socio Operativo',
+      phone: '',
+      avatarBg: 'bg-emerald-600',
+    };
+    const aliasAdmin: ERPUser = {
+      id: 'user-jesus-alias',
+      email: 'jesus@x4sport.app',
+      name: 'Jesús César',
+      role: 'admin',
+      title: 'Administrador Principal',
+      phone: '',
+      avatarBg: 'bg-blue-600',
+    };
+
+    const initialList = DEFAULT_AUTHORIZED_USERS.map((u) => ({ ...u }));
+
+    // Partner cannot delete any user
+    assert.equal(
+      deleteAuthorizedUser({
+        adminUser: partnerUser,
+        targetEmailOrId: 'gabriel@x4sport.app',
+        stateUsers: initialList,
+      }).ok,
+      false,
+    );
+
+    // Cannot delete MAIN_ADMIN_EMAIL
+    assert.equal(canDeleteAuthorizedUser(mainAdmin, initialList[0]), false);
+    const rootAttempt = deleteAuthorizedUser({
+      adminUser: mainAdmin,
+      targetEmailOrId: MAIN_ADMIN_EMAIL,
+      stateUsers: initialList,
+    });
+    assert.equal(rootAttempt.ok, false);
+    assert.match(rootAttempt.error ?? '', /raíz/i);
+
+    // Cannot delete own active session
+    const aliasTarget = initialList.find((u) => u.email === 'jesus@x4sport.app')!;
+    assert.equal(canDeleteAuthorizedUser(aliasAdmin, aliasTarget), false);
+    assert.equal(
+      deleteAuthorizedUser({
+        adminUser: aliasAdmin,
+        targetEmailOrId: 'jesus@x4sport.app',
+        stateUsers: initialList,
+      }).ok,
+      false,
+    );
+
+    // Main admin CAN delete fictitious jesus@x4sport.app and gabriel@x4sport.app
+    assert.equal(canDeleteAuthorizedUser(mainAdmin, aliasTarget), true);
+    const delAlias = deleteAuthorizedUser({
+      adminUser: mainAdmin,
+      targetEmailOrId: 'jesus@x4sport.app',
+      stateUsers: initialList,
+    });
+    assert.equal(delAlias.ok, true);
+    assert.ok(delAlias.updatedUsers);
+
+    const delGabriel = deleteAuthorizedUser({
+      adminUser: mainAdmin,
+      targetEmailOrId: 'gabriel@x4sport.app',
+      stateUsers: delAlias.updatedUsers,
+    });
+    assert.equal(delGabriel.ok, true);
+    assert.ok(delGabriel.updatedUsers);
+
+    // Deleted users MUST NOT resurrect when calling getMergedAuthorizedUsers
+    const mergedFromState = getMergedAuthorizedUsers(delGabriel.updatedUsers);
+    assert.equal(
+      mergedFromState.some((u) => u.email === 'jesus@x4sport.app'),
+      false,
+    );
+    assert.equal(
+      mergedFromState.some((u) => u.email === 'gabriel@x4sport.app'),
+      false,
+    );
+    assert.equal(
+      mergedFromState.some((u) => u.email === MAIN_ADMIN_EMAIL),
+      true,
+    );
+
+    // Storage should also retain the deletions
+    assert.ok(storageMap.has(AUTHORIZED_USERS_STORAGE_KEY));
+    const mergedFromStorage = getMergedAuthorizedUsers();
+    assert.equal(
+      mergedFromStorage.some((u) => u.email === 'jesus@x4sport.app'),
+      false,
+    );
+    assert.equal(
+      mergedFromStorage.some((u) => u.email === 'gabriel@x4sport.app'),
+      false,
+    );
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
+test('auth: updateAuthorizedUserEmail edits partner email keeping official name intact, validates duplicates, and supports first-time activation', () => {
+  const storageMap = new Map<string, string>();
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (key: string) => storageMap.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storageMap.set(key, String(value));
+      },
+      removeItem: (key: string) => {
+        storageMap.delete(key);
+      },
+    },
+  };
+
+  try {
+    const mainAdmin: ERPUser = {
+      id: 'user-jesus-main',
+      email: MAIN_ADMIN_EMAIL,
+      name: 'Jesús César',
+      role: 'admin',
+      title: 'Administrador Principal',
+      phone: '',
+      avatarBg: 'bg-blue-600',
+    };
+    const initialList = DEFAULT_AUTHORIZED_USERS.map((u) => ({ ...u }));
+
+    // Root admin email cannot be edited away
+    assert.equal(canEditAuthorizedUserEmail(initialList[0]), false);
+    assert.equal(
+      updateAuthorizedUserEmail({
+        adminUser: mainAdmin,
+        userId: 'user-jesus-main',
+        oldEmail: MAIN_ADMIN_EMAIL,
+        newEmail: 'otro@gmail.com',
+        stateUsers: initialList,
+      }).ok,
+      false,
+    );
+
+    // Rejects invalid email and duplicate email
+    assert.equal(
+      updateAuthorizedUserEmail({
+        adminUser: mainAdmin,
+        userId: 'user-josue',
+        oldEmail: 'josue@x4sport.app',
+        newEmail: 'correo-invalido',
+        stateUsers: initialList,
+      }).ok,
+      false,
+    );
+    assert.equal(
+      updateAuthorizedUserEmail({
+        adminUser: mainAdmin,
+        userId: 'user-josue',
+        oldEmail: 'josue@x4sport.app',
+        newEmail: 'gabriel@x4sport.app',
+        stateUsers: initialList,
+      }).ok,
+      false,
+    );
+
+    // Update Josué's email keeping official name 'Josué Ojeda' and existing credentials
+    const editKeepPass = updateAuthorizedUserEmail({
+      adminUser: mainAdmin,
+      userId: 'user-josue',
+      oldEmail: 'josue@x4sport.app',
+      newEmail: 'josue.ojeda.real@gmail.com',
+      requirePasswordActivation: false,
+      stateUsers: initialList,
+    });
+    assert.equal(editKeepPass.ok, true);
+    assert.equal(editKeepPass.updatedUser?.name, 'Josué Ojeda');
+    assert.equal(editKeepPass.updatedUser?.role, 'partner');
+    assert.equal(editKeepPass.updatedUser?.email, 'josue.ojeda.real@gmail.com');
+
+    // Old email no longer resurrects
+    const merged = getMergedAuthorizedUsers(editKeepPass.updatedUsers);
+    assert.equal(
+      merged.some((u) => u.email === 'josue@x4sport.app'),
+      false,
+    );
+    assert.equal(
+      merged.some((u) => u.email === 'josue.ojeda.real@gmail.com'),
+      true,
+    );
+
+    // Update Gabriel's email requiring new personal password activation
+    const editRequireActivation = updateAuthorizedUserEmail({
+      adminUser: mainAdmin,
+      userId: 'user-gabriel',
+      oldEmail: 'gabriel@x4sport.app',
+      newEmail: 'gabriel.guevara@gmail.com',
+      requirePasswordActivation: true,
+      stateUsers: editKeepPass.updatedUsers,
+    });
+    assert.equal(editRequireActivation.ok, true);
+    assert.equal(editRequireActivation.updatedUser?.name, 'Gabriel Guevara');
+    assert.equal(editRequireActivation.updatedUser?.firstLoginPending, true);
+    assert.equal(editRequireActivation.updatedUser?.passwordHash, undefined);
+
+    // Attempting login with updated email triggers first-time flow cleanly
+    const authRes = authenticateByPassword(
+      'gabriel.guevara@gmail.com',
+      '',
+      editRequireActivation.updatedUsers,
+    );
+    assert.equal(authRes.ok, false);
+    assert.equal(authRes.isFirstLoginPending, true);
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
 
 
 

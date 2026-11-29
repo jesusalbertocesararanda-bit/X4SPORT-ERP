@@ -408,9 +408,10 @@ export function FinanceView({
   const buildExpenseVoucherFromRecord = (
     exp: OperatingExpenseRecord,
     resultingCashBalance?: number,
+    recordedByOverride?: string,
   ): ExpenseVoucherData =>
     buildExpenseVoucher(exp, {
-      recordedBy: operatorName,
+      recordedBy: recordedByOverride,
       matrixParams: effectiveMatrixParams,
       resultingCashBalance,
     });
@@ -489,6 +490,7 @@ export function FinanceView({
       buildPartnerReinvestmentVoucher({
         receiptCode: `REI-${Date.now().toString().slice(-6)}`,
         createdAt: new Date().toISOString(),
+        operatorName,
         partnerName: partner,
         reinvestedAmount: amount,
         destinationFund: `Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`,
@@ -602,7 +604,9 @@ export function FinanceView({
       createdAt: new Date().toISOString(),
     };
 
-    setActiveVoucher(buildExpenseVoucherFromRecord(confirmedExpense, resultingCash));
+    setActiveVoucher(
+      buildExpenseVoucherFromRecord(confirmedExpense, resultingCash, operatorName),
+    );
 
     setExpenseConcept('');
     setExpenseAmount('');
@@ -1305,11 +1309,14 @@ export function FinanceView({
                           title="Ver / descargar comprobante .JPG"
                           aria-label={`Ver comprobante de ${mov.description}`}
                           onClick={() => {
+                            const movActor =
+                              mov.registeredBy || mov.operatorName || mov.performedBy;
                             if (isReinv) {
                               setActiveVoucher(
                                 buildPartnerReinvestmentVoucher({
                                   receiptCode: `REI-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
                                   createdAt: mov.createdAt,
+                                  operatorName: movActor,
                                   partnerName: partner,
                                   reinvestedAmount: Math.abs(mov.amount),
                                   destinationFund: `Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`,
@@ -1321,7 +1328,7 @@ export function FinanceView({
                                 buildPartnerPayoutVoucher({
                                   receiptCode: `PAG-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
                                   createdAt: mov.createdAt,
-                                  authorizedBy: operatorName,
+                                  authorizedBy: movActor,
                                   partnerName: partner,
                                   concept: 'Retiro de Dividendos',
                                   paidAmount: Math.abs(mov.amount),
@@ -2090,7 +2097,6 @@ export function FinanceView({
                       onClick={() =>
                         setActiveVoucher(
                           buildCapitalInjectionVoucher(inj, {
-                            operatorName,
                             matrixParams: effectiveMatrixParams,
                           }),
                         )
@@ -2287,12 +2293,14 @@ export function FinanceView({
                             title="Ver / descargar comprobante .JPG"
                             aria-label={`Ver comprobante de ${mov.description}`}
                             onClick={() => {
+                              const movActor =
+                                mov.registeredBy || mov.operatorName || mov.performedBy;
                               if (mov.type === 'dividend_withdrawal') {
                                 setActiveVoucher(
                                   buildPartnerPayoutVoucher({
                                     receiptCode: `PAG-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
                                     createdAt: mov.createdAt,
-                                    authorizedBy: operatorName,
+                                    authorizedBy: movActor,
                                     partnerName: extractPartnerFromDescription(
                                       mov.description,
                                     ),
@@ -2306,6 +2314,7 @@ export function FinanceView({
                                   buildPartnerReinvestmentVoucher({
                                     receiptCode: `REI-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
                                     createdAt: mov.createdAt,
+                                    operatorName: movActor,
                                     partnerName: extractPartnerFromDescription(
                                       mov.description,
                                     ),
@@ -2327,9 +2336,9 @@ export function FinanceView({
                                       paymentMethod: 'Efectivo ($)',
                                       destination: 'cashOnly',
                                       createdAt: mov.createdAt,
+                                      registeredBy: movActor,
                                     },
                                     {
-                                      operatorName,
                                       matrixParams: effectiveMatrixParams,
                                     },
                                   ),
@@ -2345,9 +2354,9 @@ export function FinanceView({
                                       source: 'cashOnHand',
                                       paymentMethod: 'Efectivo ($)',
                                       createdAt: mov.createdAt,
+                                      registeredBy: movActor,
                                     },
                                     {
-                                      recordedBy: operatorName,
                                       matrixParams: effectiveMatrixParams,
                                     },
                                   ),

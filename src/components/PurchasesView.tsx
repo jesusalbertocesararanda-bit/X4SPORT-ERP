@@ -2798,7 +2798,7 @@ export function PurchasesView({
                           title="Ver / descargar orden en tránsito .JPG"
                           aria-label={`Ver comprobante de orden en tránsito ${batch.referenceName}`}
                           onClick={() =>
-                            setActiveVoucher(buildPurchaseVoucher(batch, operatorName))
+                            setActiveVoucher(buildPurchaseVoucher(batch))
                           }
                           className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white whitespace-nowrap"
                         >
@@ -3031,7 +3031,7 @@ export function PurchasesView({
                               title="Ver / descargar comprobante .JPG"
                               aria-label={`Ver comprobante de compra ${b.referenceName}`}
                               onClick={() =>
-                                setActiveVoucher(buildPurchaseVoucher(b, operatorName))
+                                setActiveVoucher(buildPurchaseVoucher(b))
                               }
                               className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
                             >
@@ -3102,7 +3102,7 @@ export function PurchasesView({
                             title="Ver / descargar comprobante .JPG"
                             aria-label={`Ver comprobante de compra ${b.referenceName}`}
                             onClick={() =>
-                              setActiveVoucher(buildPurchaseVoucher(b, operatorName))
+                              setActiveVoucher(buildPurchaseVoucher(b))
                             }
                             className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
                           >

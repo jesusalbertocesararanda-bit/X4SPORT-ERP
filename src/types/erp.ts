@@ -142,6 +142,8 @@ export interface ReceivableInstallment {
   id: string;
   amount: number;
   paymentMethod: PaymentMethod;
+  operatorName?: string;
+  collectedBy?: string;
   createdAt: string;
 }
 
@@ -157,6 +159,7 @@ export interface ReceivableItem {
   note?: string;
   saleId?: string;
   paymentMethod?: PaymentMethod;
+  lastCollectedBy?: string;
   clientLastOpId?: string;
 }
 
@@ -230,6 +233,8 @@ export interface SaleRecord {
   calendarEventLink?: string;
   breakdown: FourLayerBreakdown;
   userName?: string;
+  createdBy?: string;
+  operatorName?: string;
   clientOperationId?: string;
   voided?: boolean;
   voidedAt?: string;
@@ -265,6 +270,8 @@ export interface ReturnExchangeRecord {
   paymentMethod: SinglePaymentMethod;
   reason: string;
   customerName?: string;
+  processedBy?: string;
+  operatorName?: string;
   clientOperationId?: string;
   createdAt: string;
 }
@@ -321,6 +328,9 @@ export interface PurchaseBatchRecord {
   usdtRate?: number; // Tasa USDT real del lote (editable / importada de Excel)
   items: PurchaseBatchItemRecord[];
   userName?: string;
+  createdBy?: string;
+  operatorName?: string;
+  receivedBy?: string;
   createdAt: string;
   receivedAt?: string;
 }
@@ -368,6 +378,8 @@ export interface OperatingExpenseRecord {
   source: ExpenseSource;
   paymentMethod: SinglePaymentMethod;
   deficitCoveredByFunds?: number;
+  registeredBy?: string;
+  operatorName?: string;
   createdAt: string;
 }
 
@@ -460,6 +472,8 @@ export interface CapitalInjectionRecord {
   amount: number;
   paymentMethod: SinglePaymentMethod;
   destination: CapitalInjectionDestination;
+  registeredBy?: string;
+  operatorName?: string;
   createdAt: string;
 }
 
@@ -481,6 +495,9 @@ export interface AuditMovement {
     | 'return_exchange';
   description: string;
   amount: number;
+  registeredBy?: string;
+  operatorName?: string;
+  performedBy?: string;
   createdAt: string;
 }
 

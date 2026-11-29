@@ -679,7 +679,7 @@ export function VoucherReceiptModal({
                       marginBottom: '5px',
                     }}
                   >
-                    <span style={{ color: '#64748b', fontWeight: 600 }}>Operador:</span>
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Registrado por:</span>
                     <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
                       {voucher.operatorName}
                     </span>
@@ -735,7 +735,7 @@ export function VoucherReceiptModal({
                       marginBottom: '5px',
                     }}
                   >
-                    <span style={{ color: '#64748b', fontWeight: 600 }}>Operador:</span>
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Registrado por:</span>
                     <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
                       {voucher.operatorName}
                     </span>
@@ -853,7 +853,7 @@ export function VoucherReceiptModal({
                       marginBottom: '5px',
                     }}
                   >
-                    <span style={{ color: '#64748b', fontWeight: 600 }}>Operador:</span>
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Registrado por:</span>
                     <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
                       {voucher.operatorName}
                     </span>
@@ -963,7 +963,7 @@ export function VoucherReceiptModal({
                       marginBottom: '5px',
                     }}
                   >
-                    <span style={{ color: '#64748b', fontWeight: 600 }}>Autorizado por:</span>
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Registrado por:</span>
                     <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
                       {voucher.authorizedBy}
                     </span>
@@ -1011,6 +1011,19 @@ export function VoucherReceiptModal({
 
               {voucher.type === 'partner_reinvestment' && (
                 <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Registrado por:</span>
+                    <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
+                      {voucher.operatorName}
+                    </span>
+                  </div>
                   <div
                     style={{
                       display: 'flex',

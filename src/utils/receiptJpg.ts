@@ -1,6 +1,7 @@
 import type { BrandIdentityConfig, SaleRecord } from '../types/erp';
 import { DEFAULT_GENERAL_CONFIG, formatUSD, round2 } from './finance';
 import { convertGoogleDriveUrlToDirect } from './publicCatalog';
+import { resolveVoucherOperator } from './voucherBuilders';
 
 export const X4SPORT_LOGO_SRC = '/assets/aistudio/image_992adf2a.jpg';
 
@@ -160,8 +161,8 @@ export async function renderSaleReceiptJpgDataUrl(
   const returnExtraHeight = hasReturn ? 28 : 0;
   const creditExtraHeight = isCreditSale ? 64 : 0;
   const height = Math.max(
-    980,
-    680 + rowsHeight + splitExtraHeight + returnExtraHeight + creditExtraHeight,
+    1000,
+    702 + rowsHeight + splitExtraHeight + returnExtraHeight + creditExtraHeight,
   );
   canvas.height = height;
 
@@ -261,7 +262,7 @@ export async function renderSaleReceiptJpgDataUrl(
   cursorY += 24;
 
   // Customer & Operation Info Grid
-  const infoBoxH = 132;
+  const infoBoxH = 154;
   drawRoundedRect(ctx, pad + 4, cursorY, innerW - 8, infoBoxH, 12);
   ctx.fillStyle = '#F8FAFC';
   ctx.fill();
@@ -309,20 +310,29 @@ export async function renderSaleReceiptJpgDataUrl(
   ctx.fillText('DETALLE DE VENTA', colRightX, cursorY + 28);
 
   ctx.fillStyle = '#0F172A';
-  ctx.font = '700 17px system-ui, -apple-system, sans-serif';
-  ctx.fillText(`Asesor: ${sale.seller}`, colRightX, cursorY + 56);
+  ctx.font = '700 16px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`Vendedor: ${sale.seller}`, colRightX, cursorY + 54);
+
+  const registeredBy = resolveVoucherOperator(
+    sale.createdBy,
+    sale.operatorName,
+    sale.userName,
+  );
+  ctx.fillStyle = '#334155';
+  ctx.font = '600 13px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`Registrado por: ${registeredBy}`, colRightX, cursorY + 80);
 
   ctx.fillStyle = isCreditSale ? '#B45309' : '#047857';
   ctx.font = '700 14px system-ui, -apple-system, sans-serif';
   ctx.fillText(
     isCreditSale ? 'Condición: CRÉDITO (CxC)' : 'Condición: CONTADO (Pagado)',
     colRightX,
-    cursorY + 84,
+    cursorY + 108,
   );
 
   ctx.fillStyle = '#475569';
   ctx.font = '500 14px system-ui, -apple-system, sans-serif';
-  ctx.fillText(`Método: ${sale.paymentMethod ?? 'Efectivo ($)'}`, colRightX, cursorY + 108);
+  ctx.fillText(`Método: ${sale.paymentMethod ?? 'Efectivo ($)'}`, colRightX, cursorY + 134);
 
   // Table Header
   cursorY += infoBoxH + 24;

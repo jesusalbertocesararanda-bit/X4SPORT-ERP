@@ -14,6 +14,7 @@ import {
   Layers,
   Lock,
   Mail,
+  Pencil,
   Plus,
   RefreshCw,
   Save,
@@ -36,9 +37,13 @@ import type {
 import {
   adminResetUserPassword,
   canAccessConfiguration,
+  canDeleteAuthorizedUser,
+  canEditAuthorizedUserEmail,
+  deleteAuthorizedUser,
   getMergedAuthorizedUsers,
-  isProtectedAdminEmail,
+  isMainAdminEmail,
   MAIN_ADMIN_EMAIL,
+  updateAuthorizedUserEmail,
   type ERPUser,
 } from '../utils/auth';
 import {
@@ -88,6 +93,17 @@ interface ConfigViewProps {
   onRestoreFullState?: (restoredState: AppState) => Promise<void> | void;
   onResetDemoData?: () => void;
   onUpdateAuthorizedUsers?: (users: AuthorizedUserRecord[]) => void;
+  onDeleteAuthorizedUser?: (
+    targetEmailOrId: string,
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onEditAuthorizedUserEmail?: (params: {
+    userId?: string;
+    oldEmail: string;
+    newEmail: string;
+    requirePasswordActivation?: boolean;
+  }) =>
+    | Promise<{ ok: boolean; error?: string; updatedUser?: AuthorizedUserRecord }>
+    | { ok: boolean; error?: string; updatedUser?: AuthorizedUserRecord };
 }
 
 export function ConfigView({
@@ -109,6 +125,8 @@ export function ConfigView({
   onUpdateRates,
   onRestoreFullState,
   onUpdateAuthorizedUsers,
+  onDeleteAuthorizedUser,
+  onEditAuthorizedUserEmail,
 }: ConfigViewProps) {
   const showAllSections = !activeSection;
   const showMatrizAlertas =
@@ -217,6 +235,16 @@ export function ConfigView({
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [resetModalError, setResetModalError] = useState<string | null>(null);
+  const [deleteTargetUser, setDeleteTargetUser] =
+    useState<AuthorizedUserRecord | null>(null);
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
+  const [deleteUserModalError, setDeleteUserModalError] = useState<string | null>(null);
+  const [editEmailTargetUser, setEditEmailTargetUser] =
+    useState<AuthorizedUserRecord | null>(null);
+  const [editEmailInput, setEditEmailInput] = useState('');
+  const [editEmailRequireActivation, setEditEmailRequireActivation] = useState(false);
+  const [isSavingEmail, setIsSavingEmail] = useState(false);
+  const [editEmailModalError, setEditEmailModalError] = useState<string | null>(null);
 
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
@@ -781,29 +809,152 @@ export function ConfigView({
     });
   };
 
-  const handleDeleteUser = (targetEmail: string) => {
-    const cleanEmail = targetEmail.trim().toLowerCase();
-    if (isProtectedAdminEmail(cleanEmail)) {
+  const handleOpenDeleteUserModal = (userRecord: AuthorizedUserRecord) => {
+    if (!canDeleteAuthorizedUser(currentUser, userRecord)) {
       setFeedback({
         type: 'error',
-        text: 'No es posible eliminar al Administrador Principal del sistema.',
+        text: isMainAdminEmail(userRecord.email)
+          ? `No es posible eliminar la cuenta raíz del Administrador Principal (${MAIN_ADMIN_EMAIL}).`
+          : 'No puedes eliminar tu propia sesión activa mientras estás conectado.',
       });
       return;
     }
+    setDeleteTargetUser(userRecord);
+    setDeleteUserModalError(null);
+  };
 
-    const currentUsers = getMergedAuthorizedUsers(state.authorizedUsers);
-    const filtered = currentUsers.filter(
-      (u) => u.email.toLowerCase() !== cleanEmail,
-    );
+  const handleCloseDeleteUserModal = () => {
+    if (isDeletingUser) return;
+    setDeleteTargetUser(null);
+    setDeleteUserModalError(null);
+  };
 
-    if (onUpdateAuthorizedUsers) {
-      onUpdateAuthorizedUsers(filtered);
+  const handleConfirmDeleteUser = async () => {
+    if (!deleteTargetUser || isDeletingUser) return;
+    setDeleteUserModalError(null);
+    setIsDeletingUser(true);
+    try {
+      let ok = false;
+      let errMsg: string | undefined;
+
+      if (onDeleteAuthorizedUser) {
+        const res = await Promise.resolve(
+          onDeleteAuthorizedUser(deleteTargetUser.email),
+        );
+        ok = res.ok;
+        errMsg = res.error;
+      } else {
+        const res = deleteAuthorizedUser({
+          adminUser: currentUser,
+          targetEmailOrId: deleteTargetUser.email,
+          stateUsers: state.authorizedUsers,
+        });
+        ok = res.ok;
+        errMsg = res.error;
+        if (res.ok && res.updatedUsers && onUpdateAuthorizedUsers) {
+          onUpdateAuthorizedUsers(res.updatedUsers);
+        }
+      }
+
+      if (!ok) {
+        setDeleteUserModalError(
+          errMsg ?? 'No se pudo eliminar el usuario autorizado.',
+        );
+        return;
+      }
+
+      const deletedName = deleteTargetUser.name;
+      const deletedEmail = deleteTargetUser.email;
+      setDeleteTargetUser(null);
+      setDeleteUserModalError(null);
+      setFeedback({
+        type: 'success',
+        text: `Usuario "${deletedName}" (${deletedEmail}) eliminado de Configuración. Todos los registros históricos y comisiones previas permanecen intactos.`,
+      });
+    } finally {
+      setIsDeletingUser(false);
+    }
+  };
+
+  const handleOpenEditEmailModal = (userRecord: AuthorizedUserRecord) => {
+    setEditEmailTargetUser(userRecord);
+    setEditEmailInput(userRecord.email);
+    setEditEmailRequireActivation(Boolean(userRecord.firstLoginPending));
+    setEditEmailModalError(null);
+  };
+
+  const handleCloseEditEmailModal = () => {
+    if (isSavingEmail) return;
+    setEditEmailTargetUser(null);
+    setEditEmailInput('');
+    setEditEmailRequireActivation(false);
+    setEditEmailModalError(null);
+  };
+
+  const handleSubmitEditEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editEmailTargetUser || isSavingEmail) return;
+    setEditEmailModalError(null);
+
+    const cleanNew = editEmailInput.trim().toLowerCase();
+    if (!cleanNew || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanNew)) {
+      setEditEmailModalError(
+        'Ingresa un correo electrónico válido (ejemplo: socio@gmail.com).',
+      );
+      return;
     }
 
-    setFeedback({
-      type: 'success',
-      text: `Usuario con correo "${targetEmail}" eliminado del sistema.`,
-    });
+    setIsSavingEmail(true);
+    try {
+      let ok = false;
+      let errMsg: string | undefined;
+
+      if (onEditAuthorizedUserEmail) {
+        const res = await Promise.resolve(
+          onEditAuthorizedUserEmail({
+            userId: editEmailTargetUser.id,
+            oldEmail: editEmailTargetUser.email,
+            newEmail: cleanNew,
+            requirePasswordActivation: editEmailRequireActivation,
+          }),
+        );
+        ok = res.ok;
+        errMsg = res.error;
+      } else {
+        const res = updateAuthorizedUserEmail({
+          adminUser: currentUser,
+          userId: editEmailTargetUser.id,
+          oldEmail: editEmailTargetUser.email,
+          newEmail: cleanNew,
+          requirePasswordActivation: editEmailRequireActivation,
+          stateUsers: state.authorizedUsers,
+        });
+        ok = res.ok;
+        errMsg = res.error;
+        if (res.ok && res.updatedUsers && onUpdateAuthorizedUsers) {
+          onUpdateAuthorizedUsers(res.updatedUsers);
+        }
+      }
+
+      if (!ok) {
+        setEditEmailModalError(
+          errMsg ?? 'No se pudo actualizar el correo del socio.',
+        );
+        return;
+      }
+
+      const partnerName = editEmailTargetUser.name;
+      setEditEmailTargetUser(null);
+      setEditEmailInput('');
+      setEditEmailRequireActivation(false);
+      setEditEmailModalError(null);
+      setFeedback({
+        type: 'success',
+        text: `Correo actualizado a "${cleanNew}" para ${partnerName} (nombre oficial y vinculación de comisiones intactos).`,
+      });
+    } finally {
+      setIsSavingEmail(false);
+    }
   };
 
   const handleOpenResetPasswordModal = (userRecord: AuthorizedUserRecord) => {
@@ -1592,10 +1743,13 @@ export function ConfigView({
         <div className="rounded-xl border border-slate-800 bg-[#070D19] overflow-hidden">
           <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-800/80">
             {authorizedUsersList.map((u) => {
-              const isMainAdmin = isProtectedAdminEmail(u.email);
+              const isRootAdmin = isMainAdminEmail(u.email);
+              const canEditEmail = canEditAuthorizedUserEmail(u);
+              const canDelete = canDeleteAuthorizedUser(currentUser, u);
               return (
                 <div
                   key={u.id}
+                  data-testid={`user-card-${u.email}`}
                   className="flex flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between hover:bg-slate-800/30 transition-colors"
                 >
                   <div className="flex items-start gap-3 min-w-0 flex-1">
@@ -1617,6 +1771,11 @@ export function ConfigView({
                         <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
                           {u.role === 'admin' ? 'Admin' : 'Socio'}
                         </span>
+                        {isRootAdmin && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                            Cuenta Raíz
+                          </span>
+                        )}
                         {u.firstLoginPending ? (
                           <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                             Primer ingreso pendiente
@@ -1630,7 +1789,20 @@ export function ConfigView({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 pt-2 border-t border-slate-800/70 sm:border-0 sm:pt-0 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/70 sm:border-0 sm:pt-0 shrink-0">
+                    {canEditEmail && (
+                      <button
+                        type="button"
+                        data-testid={`btn-edit-email-${u.email}`}
+                        onClick={() => handleOpenEditEmailModal(u)}
+                        title={`Editar correo de ${u.name}`}
+                        className="inline-flex flex-1 sm:flex-initial min-h-[34px] items-center justify-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/20 hover:text-white transition-colors whitespace-nowrap"
+                      >
+                        <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Editar Correo</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       data-testid={`btn-reset-password-${u.email}`}
@@ -1642,10 +1814,11 @@ export function ConfigView({
                       <span>Reiniciar contraseña</span>
                     </button>
 
-                    {!isMainAdmin && (
+                    {canDelete && (
                       <button
                         type="button"
-                        onClick={() => handleDeleteUser(u.email)}
+                        data-testid={`btn-delete-user-${u.email}`}
+                        onClick={() => handleOpenDeleteUserModal(u)}
                         title={`Eliminar acceso a ${u.name}`}
                         aria-label={`Eliminar acceso a ${u.name}`}
                         className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg border border-red-500/25 bg-red-500/10 p-1.5 text-red-400 hover:bg-red-500/20 hover:text-red-300 transition-colors shrink-0"
@@ -2087,6 +2260,217 @@ export function ConfigView({
           Versión v2.4 · Remix Maestro (Nov 2026)
         </span>
       </div>
+
+      {/* Modal Admin: Confirmar eliminación de usuario autorizado */}
+      {deleteTargetUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-delete-user-title"
+          data-testid="admin-delete-user-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#040812]/85 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-red-500/30 bg-[#080F1E] p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl border border-red-500/35 bg-red-500/15 p-2 text-red-400">
+                  <Trash2 className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2
+                    id="admin-delete-user-title"
+                    className="font-display text-base font-bold text-white"
+                  >
+                    Eliminar Usuario Autorizado
+                  </h2>
+                  <p className="text-[11px] text-slate-400 truncate max-w-[260px]">
+                    {deleteTargetUser.name} · {deleteTargetUser.email}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseDeleteUserModal}
+                disabled={isDeletingUser}
+                aria-label="Cerrar confirmación de eliminación"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-50"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs text-slate-300 leading-relaxed">
+              {deleteUserModalError && (
+                <div
+                  role="alert"
+                  data-testid="admin-delete-user-error"
+                  className="flex items-start gap-2 rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-2.5 text-xs text-red-200"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                  <span>{deleteUserModalError}</span>
+                </div>
+              )}
+
+              <p>
+                ¿Confirmas que deseas revocar y eliminar permanentemente el acceso de{' '}
+                <strong className="text-white">{deleteTargetUser.name}</strong> (
+                <span className="font-mono text-red-300">{deleteTargetUser.email}</span>
+                )?
+              </p>
+              <div className="rounded-xl border border-slate-800 bg-[#070D19] p-3 text-[11px] text-slate-400">
+                Sus ventas, comisiones, abonos y registros históricos permanecerán intactos en el historial financiero del ERP.
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                data-testid="btn-cancel-delete-user"
+                onClick={handleCloseDeleteUserModal}
+                disabled={isDeletingUser}
+                className="min-h-[40px] rounded-xl border border-slate-700 bg-[#0D1526] px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                data-testid="btn-confirm-delete-user"
+                onClick={() => void handleConfirmDeleteUser()}
+                disabled={isDeletingUser}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-500 disabled:opacity-60"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{isDeletingUser ? 'Eliminando...' : 'Aceptar'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Admin: Editar Correo de Socio / Usuario */}
+      {editEmailTargetUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-edit-email-title"
+          data-testid="admin-edit-email-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#040812]/85 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-sky-500/30 bg-[#080F1E] p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl border border-sky-500/35 bg-sky-500/15 p-2 text-sky-400">
+                  <Mail className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2
+                    id="admin-edit-email-title"
+                    className="font-display text-base font-bold text-white"
+                  >
+                    Editar Correo de Acceso
+                  </h2>
+                  <p className="text-[11px] text-slate-400 truncate max-w-[260px]">
+                    Actualización sincronizada en Firebase RTDB
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseEditEmailModal}
+                disabled={isSavingEmail}
+                aria-label="Cerrar modal de edición de correo"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-50"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSubmitEditEmail(e)} className="mt-4 space-y-4">
+              {editEmailModalError && (
+                <div
+                  role="alert"
+                  data-testid="admin-edit-email-error"
+                  className="flex items-start gap-2 rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-2.5 text-xs text-red-200"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                  <span>{editEmailModalError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Nombre Oficial de Socio (bloqueado)
+                </label>
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0D1526] px-3 py-2.5 text-xs font-semibold text-white">
+                  <span data-testid="edit-email-locked-name">{editEmailTargetUser.name}</span>
+                  <Lock className="h-3.5 w-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Mantiene intacta la vinculación automática con comisiones del 4%, dividendos y trazabilidad en comprobantes.
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="admin-edit-email-input"
+                  className="block text-xs font-medium text-slate-300 mb-1"
+                >
+                  Nuevo Correo Electrónico *
+                </label>
+                <div className="relative">
+                  <Mail className="absolute left-3 top-3 h-4 w-4 text-slate-500" />
+                  <input
+                    id="admin-edit-email-input"
+                    data-testid="input-admin-edit-email"
+                    type="email"
+                    required
+                    placeholder="socio.real@gmail.com"
+                    value={editEmailInput}
+                    onChange={(e) => {
+                      setEditEmailInput(e.target.value);
+                      setEditEmailModalError(null);
+                    }}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-700 bg-[#070D19] pl-9 pr-3 py-2 text-xs text-white placeholder:text-slate-600 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-[#070D19] p-3 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="checkbox-require-password-activation"
+                  checked={editEmailRequireActivation}
+                  onChange={(e) => setEditEmailRequireActivation(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-900 text-sky-500 focus:ring-sky-500"
+                />
+                <span>
+                  Requerir creación de nueva contraseña personal en el próximo ingreso (flujo de primer acceso).
+                </span>
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={handleCloseEditEmailModal}
+                  disabled={isSavingEmail}
+                  className="min-h-[40px] rounded-xl border border-slate-700 bg-[#0D1526] px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  data-testid="btn-submit-admin-edit-email"
+                  disabled={isSavingEmail}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-sky-500 px-4 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-sky-400 disabled:opacity-60"
+                >
+                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{isSavingEmail ? 'Guardando...' : 'Aceptar'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Modal Admin: Reiniciar / Asignar contraseña de usuario */}
       {resetTargetUser && (

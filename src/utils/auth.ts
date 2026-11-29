@@ -213,62 +213,83 @@ export const AUTHORIZED_USERS_STORAGE_KEY = 'x4sport_authorized_users_v2';
 export const OTP_STORAGE_KEY = 'x4sport_otp_pending_v2';
 
 
+function getDefaultMainAdminRecord(): AuthorizedUserRecord {
+  const main = DEFAULT_AUTHORIZED_USERS.find(
+    (u) => u.email.toLowerCase() === MAIN_ADMIN_EMAIL,
+  );
+  return main
+    ? { ...main }
+    : {
+        id: 'user-jesus-main',
+        email: MAIN_ADMIN_EMAIL,
+        name: 'Jesús César',
+        role: 'admin',
+        title: 'Administrador Principal',
+        phone: '+58 412-4612132',
+        passwordHash:
+          '632be5e7df180b51682e87b6a1ece695c8662a782dd6ea3597b63e3cd88a567c',
+        firstLoginPending: false,
+        avatarBg: 'bg-blue-600',
+        createdAt: '2026-11-01T00:00:00.000Z',
+      };
+}
+
+function normalizeAuthorizedUserList(
+  users: readonly AuthorizedUserRecord[],
+): AuthorizedUserRecord[] {
+  const map = new Map<string, AuthorizedUserRecord>();
+  for (const item of users) {
+    if (!item || typeof item.email !== 'string') continue;
+    const cleanEmail = item.email.trim().toLowerCase();
+    if (!cleanEmail) continue;
+    map.set(cleanEmail, {
+      ...item,
+      email: cleanEmail,
+    });
+  }
+  if (!map.has(MAIN_ADMIN_EMAIL)) {
+    const main = getDefaultMainAdminRecord();
+    return [main, ...Array.from(map.values())];
+  }
+  return Array.from(map.values());
+}
+
 export function getAuthorizedUsersFromStorage(): AuthorizedUserRecord[] {
   if (typeof window === 'undefined' || !window.localStorage) {
-    return [...DEFAULT_AUTHORIZED_USERS];
+    return DEFAULT_AUTHORIZED_USERS.map((u) => ({ ...u }));
   }
   try {
     const raw = window.localStorage.getItem(AUTHORIZED_USERS_STORAGE_KEY);
-    if (!raw) return [...DEFAULT_AUTHORIZED_USERS];
+    if (!raw) return DEFAULT_AUTHORIZED_USERS.map((u) => ({ ...u }));
     const parsed = JSON.parse(raw) as AuthorizedUserRecord[];
     if (Array.isArray(parsed) && parsed.length > 0) {
-      // Merge with defaults to guarantee main admin is always present
-      const map = new Map<string, AuthorizedUserRecord>();
-      for (const def of DEFAULT_AUTHORIZED_USERS) {
-        map.set(def.email.toLowerCase(), { ...def });
-      }
-      for (const item of parsed) {
-        if (item && item.email) {
-          map.set(item.email.toLowerCase(), { ...item });
-        }
-      }
-      return Array.from(map.values());
+      return normalizeAuthorizedUserList(parsed);
     }
   } catch {
     // Ignore error
   }
-  return [...DEFAULT_AUTHORIZED_USERS];
+  return DEFAULT_AUTHORIZED_USERS.map((u) => ({ ...u }));
 }
 
 export function saveAuthorizedUsersToStorage(users: AuthorizedUserRecord[]): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(AUTHORIZED_USERS_STORAGE_KEY, JSON.stringify(users));
+    window.localStorage.setItem(
+      AUTHORIZED_USERS_STORAGE_KEY,
+      JSON.stringify(normalizeAuthorizedUserList(users)),
+    );
   } catch {
     // Ignore error
   }
 }
 
-export function getMergedAuthorizedUsers(stateUsers?: AuthorizedUserRecord[]): AuthorizedUserRecord[] {
-  const map = new Map<string, AuthorizedUserRecord>();
-  // 1. Defaults
-  for (const def of DEFAULT_AUTHORIZED_USERS) {
-    map.set(def.email.toLowerCase(), { ...def });
+export function getMergedAuthorizedUsers(
+  stateUsers?: AuthorizedUserRecord[],
+): AuthorizedUserRecord[] {
+  if (Array.isArray(stateUsers) && stateUsers.length > 0) {
+    return normalizeAuthorizedUserList(stateUsers);
   }
-  // 2. Local storage cache
-  const localList = getAuthorizedUsersFromStorage();
-  for (const loc of localList) {
-    map.set(loc.email.toLowerCase(), { ...loc });
-  }
-  // 3. State users (synced via Firebase / AppState)
-  if (Array.isArray(stateUsers)) {
-    for (const su of stateUsers) {
-      if (su && su.email) {
-        map.set(su.email.toLowerCase(), { ...su });
-      }
-    }
-  }
-  return Array.from(map.values());
+  return getAuthorizedUsersFromStorage();
 }
 
 export function findAuthorizedUser(
@@ -697,7 +718,11 @@ export function authenticateByPassword(
     };
   }
 
-  if (record.firstLoginPending) {
+  const hasNoPasswordYet =
+    (!record.passwordHash || !record.passwordHash.trim()) &&
+    (!record.password || !record.password.trim());
+
+  if (record.firstLoginPending || hasNoPasswordYet) {
     return {
       ok: false,
       isFirstLoginPending: true,
@@ -903,4 +928,175 @@ export function adminResetUserPassword(params: {
   saveAuthorizedUsersToStorage(updatedUsers);
   return { ok: true, updatedUsers };
 }
+
+const SIMPLE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function isMainAdminEmail(email: string | null | undefined): boolean {
+  return (email ?? '').trim().toLowerCase() === MAIN_ADMIN_EMAIL;
+}
+
+export function canDeleteAuthorizedUser(
+  adminUser: ERPUser | null | undefined,
+  targetUser: Pick<AuthorizedUserRecord, 'id' | 'email'>,
+): boolean {
+  if (!isAdminUser(adminUser)) return false;
+  const targetEmail = targetUser.email.trim().toLowerCase();
+  if (!targetEmail || isMainAdminEmail(targetEmail)) return false;
+  const activeEmail = (adminUser?.email ?? '').trim().toLowerCase();
+  if (targetEmail === activeEmail) return false;
+  if (targetUser.id && adminUser?.id && targetUser.id === adminUser.id) {
+    return false;
+  }
+  return true;
+}
+
+export function canEditAuthorizedUserEmail(
+  targetUser: Pick<AuthorizedUserRecord, 'email'>,
+): boolean {
+  return !isMainAdminEmail(targetUser.email);
+}
+
+export function deleteAuthorizedUser(params: {
+  adminUser: ERPUser | null | undefined;
+  targetEmailOrId: string;
+  stateUsers?: AuthorizedUserRecord[];
+}): {
+  ok: boolean;
+  deletedUser?: AuthorizedUserRecord;
+  updatedUsers?: AuthorizedUserRecord[];
+  error?: string;
+} {
+  if (!isAdminUser(params.adminUser)) {
+    return {
+      ok: false,
+      error: 'Acceso denegado: solo el Administrador puede eliminar usuarios.',
+    };
+  }
+
+  const needle = params.targetEmailOrId.trim().toLowerCase();
+  if (!needle) {
+    return { ok: false, error: 'Indica el usuario a eliminar.' };
+  }
+
+  const allUsers = getMergedAuthorizedUsers(params.stateUsers);
+  const target = allUsers.find(
+    (u) => u.email.toLowerCase() === needle || u.id.toLowerCase() === needle,
+  );
+  if (!target) {
+    return {
+      ok: false,
+      error: 'El usuario indicado ya no existe en el registro autorizado.',
+    };
+  }
+
+  if (isMainAdminEmail(target.email)) {
+    return {
+      ok: false,
+      error: `No es posible eliminar la cuenta raíz del Administrador Principal (${MAIN_ADMIN_EMAIL}).`,
+    };
+  }
+
+  if (!canDeleteAuthorizedUser(params.adminUser, target)) {
+    return {
+      ok: false,
+      error: 'No puedes eliminar tu propia sesión activa mientras estás conectado.',
+    };
+  }
+
+  const updatedUsers = allUsers.filter(
+    (u) => u.id !== target.id && u.email.toLowerCase() !== target.email.toLowerCase(),
+  );
+  saveAuthorizedUsersToStorage(updatedUsers);
+  return { ok: true, deletedUser: target, updatedUsers };
+}
+
+export function updateAuthorizedUserEmail(params: {
+  adminUser: ERPUser | null | undefined;
+  userId?: string;
+  oldEmail: string;
+  newEmail: string;
+  requirePasswordActivation?: boolean;
+  stateUsers?: AuthorizedUserRecord[];
+}): {
+  ok: boolean;
+  updatedUser?: AuthorizedUserRecord;
+  updatedUsers?: AuthorizedUserRecord[];
+  error?: string;
+} {
+  if (!isAdminUser(params.adminUser)) {
+    return {
+      ok: false,
+      error: 'Acceso denegado: solo el Administrador puede editar correos de usuarios.',
+    };
+  }
+
+  const cleanOldEmail = params.oldEmail.trim().toLowerCase();
+  const cleanNewEmail = params.newEmail.trim().toLowerCase();
+  if (!cleanNewEmail || !SIMPLE_EMAIL_REGEX.test(cleanNewEmail)) {
+    return {
+      ok: false,
+      error: 'Ingresa un correo electrónico válido (ejemplo: socio@gmail.com).',
+    };
+  }
+
+  const allUsers = getMergedAuthorizedUsers(params.stateUsers);
+  const target = allUsers.find(
+    (u) =>
+      (params.userId && u.id === params.userId) ||
+      u.email.toLowerCase() === cleanOldEmail,
+  );
+
+  if (!target) {
+    return {
+      ok: false,
+      error: 'Usuario no encontrado en la lista de socios autorizados.',
+    };
+  }
+
+  if (isMainAdminEmail(target.email) && cleanNewEmail !== MAIN_ADMIN_EMAIL) {
+    return {
+      ok: false,
+      error: `La cuenta principal (${MAIN_ADMIN_EMAIL}) no debe cambiar su correo raíz de recuperación.`,
+    };
+  }
+
+  const duplicate = allUsers.find(
+    (u) => u.id !== target.id && u.email.toLowerCase() === cleanNewEmail,
+  );
+  if (duplicate) {
+    return {
+      ok: false,
+      error: `El correo "${cleanNewEmail}" ya está asignado a ${duplicate.name}.`,
+    };
+  }
+
+  let updatedUserRecord: AuthorizedUserRecord | undefined;
+  const updatedUsers: AuthorizedUserRecord[] = allUsers.map((u) => {
+    if (u.id === target.id || u.email.toLowerCase() === target.email.toLowerCase()) {
+      const hasExistingCreds = Boolean(
+        (u.passwordHash && u.passwordHash.trim()) ||
+          (u.password && u.password.trim()),
+      );
+      if (params.requirePasswordActivation || !hasExistingCreds) {
+        const { password: _oldPwd, passwordHash: _oldHash, ...rest } = u;
+        updatedUserRecord = {
+          ...rest,
+          email: cleanNewEmail,
+          firstLoginPending: true,
+        };
+      } else {
+        updatedUserRecord = {
+          ...u,
+          email: cleanNewEmail,
+        };
+      }
+      return updatedUserRecord;
+    }
+    return u;
+  });
+
+  saveAuthorizedUsersToStorage(updatedUsers);
+  return { ok: true, updatedUser: updatedUserRecord, updatedUsers };
+}
+
 

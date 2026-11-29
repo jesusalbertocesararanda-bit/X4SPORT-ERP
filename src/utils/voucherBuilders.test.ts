@@ -22,6 +22,8 @@ import {
   formatVoucherSignedAmount,
   getVoucherFilename,
   isCxcVoucherPaidInFull,
+  LEGACY_VOUCHER_OPERATOR_FALLBACK,
+  resolveVoucherOperator,
   safeNonNegAmount,
 } from './voucherBuilders';
 
@@ -404,3 +406,170 @@ test('7, 8 y 9. Pago a Socio, Reinversión de Socio y Gastos Operativos', () => 
   assert.equal(expVoucher.resultingCashBalance, 212);
   assert.equal(getVoucherFilename(expVoucher), 'X4SPORT_Gasto_2026-11-29.jpg');
 });
+
+test('10. Trazabilidad de usuario en comprobantes .JPG y respaldo histórico seguro (sin undefined/null)', () => {
+  assert.equal(LEGACY_VOUCHER_OPERATOR_FALLBACK, 'Jesús César (Admin)');
+  assert.equal(resolveVoucherOperator(undefined, null, '', 'undefined', 'null'), 'Jesús César (Admin)');
+  assert.equal(resolveVoucherOperator('undefined', 'Josué Ojeda', 'Jesús César'), 'Josué Ojeda');
+
+  const baseState = createInitialState();
+
+  // Venta con vendedor distinto al operador que registró
+  const saleWithDistinctActor = {
+    ...baseState.sales[0],
+    id: 'sale-trace-1',
+    invoiceNumber: '#0099',
+    seller: 'Gabriel' as const,
+    createdBy: 'Josué Ojeda',
+    operatorName: 'Josué Ojeda',
+  };
+  const saleSummary = buildSaleVoucherSummary(saleWithDistinctActor);
+  assert.equal(saleSummary.registeredBy, 'Josué Ojeda');
+
+  // Venta histórica sin metadatos usa respaldo seguro
+  const legacySale = {
+    ...baseState.sales[0],
+    id: 'sale-legacy-1',
+    createdBy: undefined,
+    operatorName: undefined,
+    userName: undefined,
+  };
+  assert.equal(buildSaleVoucherSummary(legacySale).registeredBy, 'Jesús César (Admin)');
+
+  // CxC: reimpresión histórica sin operador usa respaldo seguro
+  const legacyRec: ReceivableItem = {
+    id: 'rec-legacy-1',
+    debtor: 'Cliente Antiguo',
+    amount: 10,
+    createdAt: '2026-10-01T10:00:00.000Z',
+  };
+  const cxcLegacy = buildCxcPaymentVoucher(baseState, legacyRec, {
+    receiptCode: 'CXC-LEG',
+    createdAt: '2026-10-02T10:00:00.000Z',
+    previousBalance: 20,
+    paidAmount: 10,
+    remainingBalance: 10,
+    paymentMethod: 'Efectivo ($)',
+  });
+  assert.equal(cxcLegacy.operatorName, 'Jesús César (Admin)');
+
+  // Compra recibida prioriza receivedBy cuando está presente, y respaldo en histórico
+  const recvWithActors: PurchaseBatchRecord = {
+    id: 'batch-trace-1',
+    status: 'RECIBIDO EN BODEGA',
+    isDirectReception: false,
+    fundingSource: 'replacement',
+    entryDate: '2026-11-01',
+    receivedDate: '2026-11-20',
+    referenceName: 'Lote Trazable',
+    shippingType: 'Aéreo',
+    orderedTotalUnits: 5,
+    totalUnits: 5,
+    totalFactoryCost: 40,
+    estimatedFreightCost: 10,
+    totalFreightCost: 10,
+    freightPerUnit: 2,
+    totalLandedCost: 50,
+    createdAt: '2026-11-01T10:00:00.000Z',
+    createdBy: 'Josué Ojeda',
+    receivedBy: 'Gabriel Guevara',
+    items: [],
+  };
+  assert.equal(buildPurchaseVoucher(recvWithActors).operatorName, 'Gabriel Guevara');
+  const legacyBatch: PurchaseBatchRecord = {
+    ...recvWithActors,
+    createdBy: undefined,
+    receivedBy: undefined,
+    operatorName: undefined,
+    userName: undefined,
+  };
+  assert.equal(buildPurchaseVoucher(legacyBatch).operatorName, 'Jesús César (Admin)');
+
+  // Devolución, inyección, gasto, pago a socio y reinversión
+  const retWithActor: ReturnExchangeRecord = {
+    id: 'ret-trace-1',
+    type: 'Devolución',
+    invoiceNumber: '#0050',
+    returnedSkuId: 'sku-1',
+    returnedModelLabel: 'Bayern 25/26',
+    returnedVersion: 'Fans',
+    returnedSize: 'L',
+    returnedQuantity: 1,
+    returnedUnitPrice: 25,
+    returnedTotal: 25,
+    differenceUsd: -25,
+    paymentMethod: 'Efectivo ($)',
+    reason: 'Defecto',
+    customerName: 'Luis',
+    createdAt: '2026-11-29T10:00:00.000Z',
+    processedBy: 'Josué Ojeda',
+  };
+  assert.equal(buildReturnOrExchangeVoucher(retWithActor).operatorName, 'Josué Ojeda');
+  assert.equal(
+    buildReturnOrExchangeVoucher({ ...retWithActor, processedBy: undefined }).operatorName,
+    'Jesús César (Admin)',
+  );
+
+  const injWithActor: CapitalInjectionRecord = {
+    id: 'inj-trace-1',
+    contributor: 'Jesús',
+    concept: 'Aporte',
+    amount: 50,
+    paymentMethod: 'Zelle',
+    destination: 'cashOnly',
+    createdAt: '2026-11-29T10:00:00.000Z',
+    registeredBy: 'Gabriel Guevara',
+  };
+  assert.equal(buildCapitalInjectionVoucher(injWithActor).operatorName, 'Gabriel Guevara');
+  assert.equal(
+    buildCapitalInjectionVoucher({ ...injWithActor, registeredBy: undefined }).operatorName,
+    'Jesús César (Admin)',
+  );
+
+  const expWithActor: OperatingExpenseRecord = {
+    id: 'exp-trace-1',
+    concept: 'Flete local',
+    category: 'Logística/Producción',
+    amount: 12,
+    source: 'operatingFund',
+    paymentMethod: 'Efectivo ($)',
+    createdAt: '2026-11-29T10:00:00.000Z',
+    registeredBy: 'Josué Ojeda',
+  };
+  assert.equal(buildExpenseVoucher(expWithActor).recordedBy, 'Josué Ojeda');
+  assert.equal(
+    buildExpenseVoucher({ ...expWithActor, registeredBy: undefined }).recordedBy,
+    'Jesús César (Admin)',
+  );
+
+  const reinvWithActor = buildPartnerReinvestmentVoucher({
+    receiptCode: 'REI-T1',
+    createdAt: '2026-11-29T10:00:00.000Z',
+    operatorName: 'Josué Ojeda',
+    partnerName: 'Josué',
+    reinvestedAmount: 30,
+    destinationFund: 'Fondo de Reinversión 80%',
+    concept: 'Reinversión',
+  });
+  assert.equal(reinvWithActor.operatorName, 'Josué Ojeda');
+
+  const reinvLegacy = buildPartnerReinvestmentVoucher({
+    receiptCode: 'REI-LEG',
+    createdAt: '2026-11-29T10:00:00.000Z',
+    partnerName: 'Gabriel',
+    reinvestedAmount: 15,
+    destinationFund: 'Fondo de Reinversión 80%',
+    concept: 'Reinversión histórica',
+  });
+  assert.equal(reinvLegacy.operatorName, 'Jesús César (Admin)');
+
+  const payoutLegacy = buildPartnerPayoutVoucher({
+    receiptCode: 'PAG-LEG',
+    createdAt: '2026-11-29T10:00:00.000Z',
+    partnerName: 'Gabriel',
+    concept: 'Retiro histórico',
+    paidAmount: 20,
+  });
+  assert.equal(payoutLegacy.authorizedBy, 'Jesús César (Admin)');
+});
+

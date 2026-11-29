@@ -83,7 +83,7 @@ function buildCxcVoucherData(
   params: {
     receiptCode: string;
     createdAt: string;
-    operatorName: string;
+    operatorName?: string;
     previousBalance: number;
     paidAmount: number;
     remainingBalance: number;
@@ -390,7 +390,7 @@ export function ReceivablesView({
                           buildCxcVoucherData(state, rec, {
                             receiptCode: `CXC-${inst.id.slice(-6).toUpperCase()}`,
                             createdAt: inst.createdAt,
-                            operatorName,
+                            operatorName: inst.operatorName || inst.collectedBy,
                             previousBalance: previousBalanceBeforeInst,
                             paidAmount: inst.amount,
                             remainingBalance: remainingAfterInst,

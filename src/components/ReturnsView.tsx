@@ -1030,7 +1030,7 @@ export function ReturnsView({
                         onClick={() =>
                           setActiveVoucher(
                             buildReturnOrExchangeVoucher(rec, {
-                              operatorName,
+                              operatorName: rec.processedBy || rec.operatorName,
                               bcvRate: state.exchangeRates.bcv,
                             }),
                           )

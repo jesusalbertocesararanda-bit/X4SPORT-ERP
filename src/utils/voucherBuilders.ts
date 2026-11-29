@@ -169,6 +169,7 @@ export interface PartnerReinvestmentVoucherData {
   type: 'partner_reinvestment';
   receiptCode: string;
   createdAt: string;
+  operatorName: string;
   partnerName: string;
   reinvestedAmount: number;
   destinationFund: string;
@@ -205,11 +206,28 @@ export type VoucherReceiptData =
 export interface SaleVoucherSummary {
   invoiceCode: string;
   customerName: string;
+  registeredBy: string;
   finalPrice: number;
   paidAmount: number;
   pendingBalance: number;
   totalUnits: number;
   filename: string;
+}
+
+export const LEGACY_VOUCHER_OPERATOR_FALLBACK = 'Jesús César (Admin)';
+
+export function resolveVoucherOperator(
+  ...candidates: Array<string | null | undefined>
+): string {
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const clean = raw.trim();
+    if (!clean) continue;
+    const lowered = clean.toLowerCase();
+    if (lowered === 'undefined' || lowered === 'null') continue;
+    return clean;
+  }
+  return LEGACY_VOUCHER_OPERATOR_FALLBACK;
 }
 
 const PARTNER_FULL_NAMES: Record<string, string> = {
@@ -337,7 +355,7 @@ export function buildCxcPaymentVoucher(
   params: {
     receiptCode: string;
     createdAt: string;
-    operatorName: string;
+    operatorName?: string;
     previousBalance: number;
     paidAmount: number;
     remainingBalance: number;
@@ -374,7 +392,10 @@ export function buildCxcPaymentVoucher(
     type: 'cxc_payment',
     receiptCode: params.receiptCode,
     createdAt: params.createdAt,
-    operatorName: params.operatorName?.trim() || 'Jesús César',
+    operatorName: resolveVoucherOperator(
+      params.operatorName,
+      rec.lastCollectedBy,
+    ),
     customerName: rec.debtor?.trim() || 'Cliente',
     customerPhone: linkedSale?.customerPhone || matchedCustomer?.phone,
     saleReference,
@@ -389,9 +410,24 @@ export function buildCxcPaymentVoucher(
 
 export function buildPurchaseVoucher(
   batch: PurchaseBatchRecord,
-  operatorFallback = 'Jesús César',
+  operatorFallback?: string,
 ): PurchaseDirectVoucherData | PurchaseTransitVoucherData | PurchaseReceivedVoucherData {
-  const operatorName = batch.userName?.trim() || operatorFallback;
+  const operatorName =
+    batch.status === 'RECIBIDO EN BODEGA' && !batch.isDirectReception
+      ? resolveVoucherOperator(
+          batch.receivedBy,
+          batch.operatorName,
+          batch.createdBy,
+          batch.userName,
+          operatorFallback,
+        )
+      : resolveVoucherOperator(
+          batch.createdBy,
+          batch.operatorName,
+          batch.userName,
+          batch.receivedBy,
+          operatorFallback,
+        );
   const debitedFundLabel = getFundingSourceVoucherLabel(batch.fundingSource);
   const modalityLabel = getShippingModalityLabel(batch.shippingType);
   const shortId = (batch.id || 'LOTE').slice(-6).toUpperCase();
@@ -510,7 +546,11 @@ export function buildReturnOrExchangeVoucher(
     bcvRate?: number;
   },
 ): ReturnRefundVoucherData | ExchangeItemVoucherData {
-  const operatorName = options?.operatorName?.trim() || 'Jesús César';
+  const operatorName = resolveVoucherOperator(
+    record.processedBy,
+    record.operatorName,
+    options?.operatorName,
+  );
   const bcvRate =
     typeof options?.bcvRate === 'number' &&
     Number.isFinite(options.bcvRate) &&
@@ -586,7 +626,11 @@ export function buildCapitalInjectionVoucher(
     type: 'capital_injection',
     receiptCode: `CAP-${shortId}`,
     createdAt: record.createdAt || new Date().toISOString(),
-    operatorName: options?.operatorName?.trim() || 'Jesús César',
+    operatorName: resolveVoucherOperator(
+      record.registeredBy,
+      record.operatorName,
+      options?.operatorName,
+    ),
     contributor,
     concept: record.concept?.trim() || 'Inyección de capital operativo',
     amount: safeNonNegAmount(record.amount),
@@ -606,7 +650,7 @@ export function buildCapitalInjectionVoucher(
 export function buildPartnerPayoutVoucher(params: {
   receiptCode: string;
   createdAt: string;
-  authorizedBy: string;
+  authorizedBy?: string;
   partnerName: string;
   concept: string;
   previousBalance?: number;
@@ -618,7 +662,7 @@ export function buildPartnerPayoutVoucher(params: {
     type: 'partner_payout',
     receiptCode: params.receiptCode,
     createdAt: params.createdAt,
-    authorizedBy: params.authorizedBy?.trim() || 'Jesús César',
+    authorizedBy: resolveVoucherOperator(params.authorizedBy),
     partnerName: formatFullPartnerName(params.partnerName),
     concept: params.concept?.trim() || 'Pago de Dividendos',
     previousBalance:
@@ -637,6 +681,7 @@ export function buildPartnerPayoutVoucher(params: {
 export function buildPartnerReinvestmentVoucher(params: {
   receiptCode: string;
   createdAt: string;
+  operatorName?: string;
   partnerName: string;
   reinvestedAmount: number;
   destinationFund: string;
@@ -647,6 +692,7 @@ export function buildPartnerReinvestmentVoucher(params: {
     type: 'partner_reinvestment',
     receiptCode: params.receiptCode,
     createdAt: params.createdAt,
+    operatorName: resolveVoucherOperator(params.operatorName),
     partnerName: formatFullPartnerName(params.partnerName),
     reinvestedAmount: safeNonNegAmount(params.reinvestedAmount),
     destinationFund: params.destinationFund || 'Fondo de Reinversión 80%',
@@ -693,7 +739,11 @@ export function buildExpenseVoucher(
     type: 'expense',
     receiptCode: `EGR-${(exp.id || 'GASTO').slice(-6).toUpperCase()}`,
     createdAt: exp.createdAt || new Date().toISOString(),
-    recordedBy: options?.recordedBy?.trim() || 'Jesús César',
+    recordedBy: resolveVoucherOperator(
+      exp.registeredBy,
+      exp.operatorName,
+      options?.recordedBy,
+    ),
     concept: exp.concept?.trim() || 'Egreso operativo',
     category: displayCat,
     amount: safeNonNegAmount(exp.amount),
@@ -723,6 +773,11 @@ export function buildSaleVoucherSummary(sale: SaleRecord): SaleVoucherSummary {
   return {
     invoiceCode,
     customerName: sale.customerName?.trim() || 'Cliente Mostrador',
+    registeredBy: resolveVoucherOperator(
+      sale.createdBy,
+      sale.operatorName,
+      sale.userName,
+    ),
     finalPrice,
     paidAmount,
     pendingBalance,

@@ -39,6 +39,7 @@ import { useThemePreference } from './hooks/useThemePreference';
 import { createInitialState } from './data/initialState';
 import {
   canAccessConfiguration,
+  deleteAuthorizedUser,
   ERPUser,
   getStoredActiveUser,
   getStoredLastActivityMs,
@@ -48,6 +49,7 @@ import {
   saveAuthorizedUsersToStorage,
   storeActiveUser,
   touchUserActivity,
+  updateAuthorizedUserEmail,
 } from './utils/auth';
 import {
   dismissBiometricBanner,
@@ -427,21 +429,48 @@ export default function App() {
     setActiveSubModule('dashboard');
   }, []);
 
-  const handleUpdateAuthorizedUsers = useCallback((users: AuthorizedUserRecord[]) => {
-    saveAuthorizedUsersToStorage(users);
-    const next: AppState = {
-      ...latestStateRef.current,
-      authorizedUsers: users,
-    };
-    latestStateRef.current = next;
-    setState(next);
-    saveLocalStateBackup(next, { allowOverwriteEmpty: true });
-    void updateErpState({ authorizedUsers: users })
-      .then(() => setDbError(null))
-      .catch((err: unknown) => {
-        setDbError(formatFirebaseError(err));
-      });
-  }, []);
+  const handleUpdateAuthorizedUsers = useCallback(
+    async (
+      users: AuthorizedUserRecord[],
+    ): Promise<{ ok: boolean; error?: string }> => {
+      saveAuthorizedUsersToStorage(users);
+      const optimistic: AppState = {
+        ...latestStateRef.current,
+        authorizedUsers: users,
+      };
+      latestStateRef.current = optimistic;
+      setState(optimistic);
+      saveLocalStateBackup(optimistic, { allowOverwriteEmpty: true });
+
+      const txOutcome = await transactErpState(
+        (current) => ({
+          ok: true,
+          state: {
+            ...current,
+            authorizedUsers: users,
+          },
+        }),
+        optimistic,
+      );
+      if (txOutcome.ok && txOutcome.state) {
+        latestStateRef.current = txOutcome.state;
+        setState(txOutcome.state);
+        saveLocalStateBackup(txOutcome.state, { allowOverwriteEmpty: true });
+        if (txOutcome.state.authorizedUsers?.length) {
+          saveAuthorizedUsersToStorage(txOutcome.state.authorizedUsers);
+        }
+        setDbError(null);
+        return { ok: true };
+      }
+
+      const message =
+        txOutcome.error ??
+        'No se pudo sincronizar la lista de usuarios en Firebase RTDB.';
+      setDbError(message);
+      return { ok: false, error: message };
+    },
+    [],
+  );
 
   const handleSelectSubModule = useCallback((subModule: SubModuleId) => {
     setActiveSubModule(subModule);
@@ -628,6 +657,9 @@ export default function App() {
 
     const unsubscribeState = subscribeErpState(
       (remoteState) => {
+        if (remoteState.authorizedUsers?.length) {
+          saveAuthorizedUsersToStorage(remoteState.authorizedUsers);
+        }
         setState(remoteState);
         setIsHydratingDb(false);
         setDbError(null);
@@ -944,17 +976,69 @@ export default function App() {
     [],
   );
 
+  const getActorName = useCallback(
+    () => currentUser?.name?.trim() || 'Jesús César',
+    [currentUser],
+  );
+
+  const stampLatestMovementActor = (
+    movements: AppState['movements'],
+    priorMovements: AppState['movements'],
+    actorName: string,
+  ): AppState['movements'] => {
+    if (!movements || movements.length === 0) return movements;
+    if (priorMovements?.[0]?.id && movements[0]?.id === priorMovements[0].id) {
+      return movements;
+    }
+    const [first, ...rest] = movements;
+    return [
+      {
+        ...first,
+        registeredBy: actorName,
+        operatorName: actorName,
+        performedBy: actorName,
+      },
+      ...rest,
+    ];
+  };
+
   const handleRegisterMultiSale = (input: RegisterMultiSaleInput) => {
+    const actorName = input.actorName?.trim() || getActorName();
     const opKey =
       input.clientOperationId?.trim() ||
       `sale-${Date.now()}-${input.items.map((i) => `${i.skuId}:${i.quantity}`).join(',')}`;
-    return runAtomicErpOperation(opKey, (current) =>
-      registerMultiItemSale(
+    return runAtomicErpOperation(opKey, (current) => {
+      const res = registerMultiItemSale(
         current,
-        { ...input, actorName: input.actorName ?? currentUser?.name },
+        { ...input, actorName },
         generalConfig.matrixParams,
-      ),
-    );
+      );
+      if (!res.ok) return res;
+      const stampedSale = res.createdSale
+        ? {
+            ...res.createdSale,
+            userName: actorName,
+            createdBy: actorName,
+            operatorName: actorName,
+          }
+        : undefined;
+      const stampedSales = stampedSale
+        ? res.state.sales.map((s) => (s.id === stampedSale.id ? stampedSale : s))
+        : res.state.sales;
+      return {
+        ...res,
+        createdSale: stampedSale,
+        state: {
+          ...res.state,
+          sales: stampedSales,
+          movements: stampLatestMovementActor(
+            res.state.movements,
+            current.movements,
+            actorName,
+          ),
+        },
+      };
+    });
   };
 
   const handleSaveCustomerProfile = (input: UpsertCustomerInput) => {
@@ -968,13 +1052,14 @@ export default function App() {
     input: RegisterImportBatchWithPhotosInput,
   ) => {
     const { modelPhotos, ...cleanBatchInput } = input;
+    const actorName = cleanBatchInput.actorName?.trim() || getActorName();
     const opKey =
       cleanBatchInput.clientOperationId?.trim() ||
       `reg-${cleanBatchInput.referenceName.trim()}-${cleanBatchInput.entryDate}`;
     return runAtomicErpOperation(opKey, (current) => {
       const res = registerImportBatch(current, {
         ...cleanBatchInput,
-        actorName: cleanBatchInput.actorName ?? currentUser?.name,
+        actorName,
       });
       if (!res.ok) return res;
       const syncedState = propagateModelPhotosAfterBatchMutation(res.state, {
@@ -982,14 +1067,38 @@ export default function App() {
         priorState: current,
         modelPhotos,
       });
+      const stampedBatch = res.createdBatch
+        ? {
+            ...res.createdBatch,
+            userName: actorName,
+            createdBy: actorName,
+            operatorName: actorName,
+            ...(res.createdBatch.isDirectReception ? { receivedBy: actorName } : {}),
+          }
+        : undefined;
+      const stampedBatches = stampedBatch
+        ? syncedState.purchaseBatches.map((b) =>
+            b.id === stampedBatch.id ? stampedBatch : b,
+          )
+        : syncedState.purchaseBatches;
       return {
         ...res,
-        state: syncedState,
+        createdBatch: stampedBatch,
+        state: {
+          ...syncedState,
+          purchaseBatches: stampedBatches,
+          movements: stampLatestMovementActor(
+            syncedState.movements,
+            current.movements,
+            actorName,
+          ),
+        },
       };
     });
   };
 
   const handleReceiveImportBatch = (input: ReceiveImportBatchInput) => {
+    const actorName = getActorName();
     const opKey = `recv-${input.batchId}`;
     return runAtomicErpOperation(opKey, (current) => {
       const res = receiveImportBatch(current, input);
@@ -998,9 +1107,31 @@ export default function App() {
         targetBatch: res.createdBatch,
         priorState: current,
       });
+      const stampedBatch = res.createdBatch
+        ? {
+            ...res.createdBatch,
+            userName: res.createdBatch.userName?.trim() || actorName,
+            receivedBy: actorName,
+            operatorName: actorName,
+          }
+        : undefined;
+      const stampedBatches = stampedBatch
+        ? syncedState.purchaseBatches.map((b) =>
+            b.id === stampedBatch.id ? stampedBatch : b,
+          )
+        : syncedState.purchaseBatches;
       return {
         ...res,
-        state: syncedState,
+        createdBatch: stampedBatch,
+        state: {
+          ...syncedState,
+          purchaseBatches: stampedBatches,
+          movements: stampLatestMovementActor(
+            syncedState.movements,
+            current.movements,
+            actorName,
+          ),
+        },
       };
     });
   };
@@ -1011,18 +1142,61 @@ export default function App() {
     amountPaid?: number,
     clientOperationId?: string,
   ) => {
+    const actorName = getActorName();
     const opKey =
       clientOperationId?.trim() ||
       `cxc-${receivableId}-${amountPaid ?? 'full'}`;
-    return runAtomicErpOperation(opKey, (current) =>
-      collectReceivable(
+    return runAtomicErpOperation(opKey, (current) => {
+      const res = collectReceivable(
         current,
         receivableId,
         paymentMethod,
         amountPaid,
         clientOperationId,
-      ),
-    );
+      );
+      if (!res.ok) return res;
+
+      const stampRecInstallment = (rec: AppState['receivables'][number]) => {
+        if (rec.id !== receivableId) return rec;
+        const [latestInst, ...olderInsts] = rec.installments ?? [];
+        return {
+          ...rec,
+          lastCollectedBy: actorName,
+          ...(latestInst
+            ? {
+                installments: [
+                  {
+                    ...latestInst,
+                    operatorName: actorName,
+                    collectedBy: actorName,
+                  },
+                  ...olderInsts,
+                ],
+              }
+            : {}),
+        };
+      };
+
+      return {
+        ...res,
+        state: {
+          ...res.state,
+          receivables: res.state.receivables.map(stampRecInstallment),
+          ...(res.state.settledReceivables
+            ? {
+                settledReceivables: res.state.settledReceivables.map(
+                  stampRecInstallment,
+                ),
+              }
+            : {}),
+          movements: stampLatestMovementActor(
+            res.state.movements,
+            current.movements,
+            actorName,
+          ),
+        },
+      };
+    });
   };
 
   const handleRevertReceivablePayment = async (
@@ -1053,9 +1227,22 @@ export default function App() {
     error?: string;
     resultingGrowthFund?: number;
   }> => {
-    const outcome = await runAtomicErpOperation(`reinvest-${partner}`, (current) =>
-      reinvestPartnerDividends(current, partner),
-    );
+    const actorName = getActorName();
+    const outcome = await runAtomicErpOperation(`reinvest-${partner}`, (current) => {
+      const res = reinvestPartnerDividends(current, partner);
+      if (!res.ok) return res;
+      return {
+        ...res,
+        state: {
+          ...res.state,
+          movements: stampLatestMovementActor(
+            res.state.movements,
+            current.movements,
+            actorName,
+          ),
+        },
+      };
+    });
     if (!outcome.ok) return outcome;
     return {
       ...outcome,
@@ -1071,14 +1258,27 @@ export default function App() {
     error?: string;
     resultingPartnerBalance?: number;
   }> => {
-    const outcome = await runAtomicErpOperation(`withdraw-${partner}`, (current) =>
-      withdrawPartnerDividends(
+    const actorName = getActorName();
+    const outcome = await runAtomicErpOperation(`withdraw-${partner}`, (current) => {
+      const res = withdrawPartnerDividends(
         current,
         partner,
         generalConfig.matrixParams.vitalReserveMinUsd ?? 150,
         amount,
-      ),
-    );
+      );
+      if (!res.ok) return res;
+      return {
+        ...res,
+        state: {
+          ...res.state,
+          movements: stampLatestMovementActor(
+            res.state.movements,
+            current.movements,
+            actorName,
+          ),
+        },
+      };
+    });
     if (!outcome.ok) return outcome;
     return {
       ...outcome,
@@ -1099,9 +1299,37 @@ export default function App() {
     createdExpense?: OperatingExpenseRecord;
     resultingCashBalance?: number;
   }> => {
+    const actorName = getActorName();
     const outcome = await runAtomicErpOperation(
       'register-operating-expense',
-      (current) => registerOperatingExpense(current, input),
+      (current) => {
+        const res = registerOperatingExpense(current, input);
+        if (!res.ok) return res;
+        const [firstExp, ...restExps] = res.state.operatingExpenses ?? [];
+        return {
+          ...res,
+          state: {
+            ...res.state,
+            ...(firstExp
+              ? {
+                  operatingExpenses: [
+                    {
+                      ...firstExp,
+                      registeredBy: actorName,
+                      operatorName: actorName,
+                    },
+                    ...restExps,
+                  ],
+                }
+              : {}),
+            movements: stampLatestMovementActor(
+              res.state.movements,
+              current.movements,
+              actorName,
+            ),
+          },
+        };
+      },
     );
     if (!outcome.ok) return outcome;
     return {
@@ -1125,9 +1353,37 @@ export default function App() {
         error: 'Acceso restringido: Solo Administrador Principal (Jesús César)',
       };
     }
+    const actorName = getActorName();
     const outcome = await runAtomicErpOperation(
       'register-capital-injection',
-      (current) => registerCapitalInjection(current, input),
+      (current) => {
+        const res = registerCapitalInjection(current, input);
+        if (!res.ok) return res;
+        const [firstInj, ...restInjs] = res.state.capitalInjections ?? [];
+        return {
+          ...res,
+          state: {
+            ...res.state,
+            ...(firstInj
+              ? {
+                  capitalInjections: [
+                    {
+                      ...firstInj,
+                      registeredBy: actorName,
+                      operatorName: actorName,
+                    },
+                    ...restInjs,
+                  ],
+                }
+              : {}),
+            movements: stampLatestMovementActor(
+              res.state.movements,
+              current.movements,
+              actorName,
+            ),
+          },
+        };
+      },
     );
     if (!outcome.ok) return outcome;
     return {
@@ -1340,12 +1596,42 @@ export default function App() {
     error?: string;
     createdReturn?: ReturnExchangeRecord;
   }> => {
+    const actorName = getActorName();
     const opKey =
       input.clientOperationId?.trim() ||
       `ret-${input.saleId}-${input.type}-${input.returnedSkuId}`;
-    const outcome = await runAtomicErpOperation(opKey, (current) =>
-      processReturnOrExchange(current, input, generalConfig.matrixParams),
-    );
+    const outcome = await runAtomicErpOperation(opKey, (current) => {
+      const res = processReturnOrExchange(
+        current,
+        input,
+        generalConfig.matrixParams,
+      );
+      if (!res.ok) return res;
+      const [firstRet, ...restRets] = res.state.returns ?? [];
+      return {
+        ...res,
+        state: {
+          ...res.state,
+          ...(firstRet
+            ? {
+                returns: [
+                  {
+                    ...firstRet,
+                    processedBy: actorName,
+                    operatorName: actorName,
+                  },
+                  ...restRets,
+                ],
+              }
+            : {}),
+          movements: stampLatestMovementActor(
+            res.state.movements,
+            current.movements,
+            actorName,
+          ),
+        },
+      };
+    });
     if (!outcome.ok) return outcome;
     const createdReturn =
       (input.clientOperationId
@@ -1357,6 +1643,103 @@ export default function App() {
       ...outcome,
       createdReturn,
     };
+  };
+
+  const handleDeleteAuthorizedUser = async (
+    targetEmailOrId: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const opKey = `delete-user-${targetEmailOrId.trim().toLowerCase()}`;
+    let deletedRecord: AuthorizedUserRecord | undefined;
+    const outcome = await runAtomicErpOperation(opKey, (current) => {
+      const res = deleteAuthorizedUser({
+        adminUser: currentUser,
+        targetEmailOrId,
+        stateUsers: current.authorizedUsers,
+      });
+      if (!res.ok || !res.updatedUsers) {
+        return {
+          ok: false,
+          error: res.error ?? 'No se pudo eliminar el usuario.',
+          state: current,
+        };
+      }
+      deletedRecord = res.deletedUser;
+      return {
+        ok: true,
+        state: {
+          ...current,
+          authorizedUsers: res.updatedUsers,
+        },
+      };
+    });
+    if (outcome.ok && latestStateRef.current.authorizedUsers) {
+      saveAuthorizedUsersToStorage(latestStateRef.current.authorizedUsers);
+    }
+    if (!outcome.ok) {
+      return { ok: false, error: outcome.error };
+    }
+    return { ok: true, ...(deletedRecord ? {} : {}) };
+  };
+
+  const handleEditAuthorizedUserEmail = async (params: {
+    userId?: string;
+    oldEmail: string;
+    newEmail: string;
+    requirePasswordActivation?: boolean;
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    updatedUser?: AuthorizedUserRecord;
+  }> => {
+    const opKey = `edit-user-email-${params.userId ?? params.oldEmail.trim().toLowerCase()}`;
+    let updatedRecord: AuthorizedUserRecord | undefined;
+    const outcome = await runAtomicErpOperation(opKey, (current) => {
+      const res = updateAuthorizedUserEmail({
+        adminUser: currentUser,
+        userId: params.userId,
+        oldEmail: params.oldEmail,
+        newEmail: params.newEmail,
+        requirePasswordActivation: params.requirePasswordActivation,
+        stateUsers: current.authorizedUsers,
+      });
+      if (!res.ok || !res.updatedUsers) {
+        return {
+          ok: false,
+          error: res.error ?? 'No se pudo actualizar el correo del usuario.',
+          state: current,
+        };
+      }
+      updatedRecord = res.updatedUser;
+      return {
+        ok: true,
+        state: {
+          ...current,
+          authorizedUsers: res.updatedUsers,
+        },
+      };
+    });
+    if (outcome.ok && latestStateRef.current.authorizedUsers) {
+      saveAuthorizedUsersToStorage(latestStateRef.current.authorizedUsers);
+      if (
+        updatedRecord &&
+        currentUser &&
+        (currentUser.id === updatedRecord.id ||
+          currentUser.email.toLowerCase() === params.oldEmail.trim().toLowerCase())
+      ) {
+        const refreshedSession: ERPUser = {
+          ...currentUser,
+          email: updatedRecord.email,
+          name: updatedRecord.name,
+          role: updatedRecord.role,
+        };
+        storeActiveUser(refreshedSession);
+        setCurrentUser(refreshedSession);
+      }
+    }
+    if (!outcome.ok) {
+      return { ok: false, error: outcome.error };
+    }
+    return { ok: true, updatedUser: updatedRecord };
   };
 
   const handleAttachSaleCalendarMetadata = useCallback(
@@ -2353,6 +2736,8 @@ export default function App() {
                   }
                   onResetDemoData={handleResetDemoData}
                   onUpdateAuthorizedUsers={handleUpdateAuthorizedUsers}
+                  onDeleteAuthorizedUser={handleDeleteAuthorizedUser}
+                  onEditAuthorizedUserEmail={handleEditAuthorizedUserEmail}
                 />
               )}
             </>

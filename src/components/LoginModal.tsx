@@ -44,7 +44,7 @@ interface LoginModalProps {
 }
 
 const EMAILJS_UNAVAILABLE_ERROR =
-  'No se pudo enviar el código OTP al correo. Ingresa con tu Contraseña o configura EmailJS en Configuración.';
+  'No se pudo enviar el código OTP al correo. Ingresa con tu Contraseña, solicita al Administrador asignar una en Configuración, o configura EmailJS.';
 
 export function LoginModal({
   onLoginSuccess,
