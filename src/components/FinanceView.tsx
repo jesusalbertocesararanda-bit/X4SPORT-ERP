@@ -24,6 +24,7 @@ import type {
   AppState,
   BrandIdentityConfig,
   CapitalInjectionDestination,
+  CapitalInjectionRecord,
   ExpenseCategory,
   ExpenseSource,
   MatrixConfigParams,
@@ -52,12 +53,15 @@ import {
   round2,
 } from '../utils/finance';
 import {
-  VoucherReceiptModal,
+  buildCapitalInjectionVoucher,
+  buildCxcPaymentVoucher,
+  buildExpenseVoucher,
+  buildPartnerPayoutVoucher,
+  buildPartnerReinvestmentVoucher,
   type ExpenseVoucherData,
-  type PartnerPayoutVoucherData,
-  type PartnerReinvestmentVoucherData,
   type VoucherReceiptData,
-} from './VoucherReceiptModal';
+} from '../utils/voucherBuilders';
+import { VoucherReceiptModal } from './VoucherReceiptModal';
 
 interface FinanceViewProps {
   state: AppState;
@@ -74,20 +78,48 @@ interface FinanceViewProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onReinvestDividends: (
     partner: PartnerName,
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  ) =>
+    | Promise<{ ok: boolean; error?: string; resultingGrowthFund?: number }>
+    | { ok: boolean; error?: string; resultingGrowthFund?: number };
   onWithdrawDividends?: (
     partner: PartnerName,
     amount?: number,
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  ) =>
+    | Promise<{ ok: boolean; error?: string; resultingPartnerBalance?: number }>
+    | { ok: boolean; error?: string; resultingPartnerBalance?: number };
   onSyncFreeCashToFunds?: () =>
     | Promise<{ ok: boolean; error?: string }>
     | { ok: boolean; error?: string };
   onRegisterOperatingExpense: (
     input: RegisterOperatingExpenseInput,
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  ) =>
+    | Promise<{
+        ok: boolean;
+        error?: string;
+        createdExpense?: OperatingExpenseRecord;
+        resultingCashBalance?: number;
+      }>
+    | {
+        ok: boolean;
+        error?: string;
+        createdExpense?: OperatingExpenseRecord;
+        resultingCashBalance?: number;
+      };
   onRegisterCapitalInjection: (
     input: RegisterCapitalInjectionInput,
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  ) =>
+    | Promise<{
+        ok: boolean;
+        error?: string;
+        createdInjection?: CapitalInjectionRecord;
+        resultingCashBalance?: number;
+      }>
+    | {
+        ok: boolean;
+        error?: string;
+        createdInjection?: CapitalInjectionRecord;
+        resultingCashBalance?: number;
+      };
   onReconcileCash: (
     input: ReconcileCashInput,
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
@@ -376,34 +408,12 @@ export function FinanceView({
   const buildExpenseVoucherFromRecord = (
     exp: OperatingExpenseRecord,
     resultingCashBalance?: number,
-  ): ExpenseVoucherData => {
-    const displayCat =
-      normalizeExpenseCategory(exp.category) ??
-      exp.category ??
-      'Gasto histórico acumulado';
-    const isBridgeSource =
-      exp.source === 'replacement' || exp.source === 'growthReinvestment';
-    const bridgeOrOverdraftDetail =
-      exp.deficitCoveredByFunds && exp.deficitCoveredByFunds > 0
-        ? isBridgeSource
-          ? `Regla Puente Reposición ↔ Reinversión aplicada: excedente de ${formatUSD(exp.deficitCoveredByFunds)} cubierto por el fondo hermano / fondos activos.`
-          : `Sobregiro proporcional aplicado: ${formatUSD(exp.deficitCoveredByFunds)} cubierto desde fondos activos.`
-        : undefined;
-
-    return {
-      type: 'expense',
-      receiptCode: `EGR-${exp.id.slice(-6).toUpperCase()}`,
-      createdAt: exp.createdAt,
+  ): ExpenseVoucherData =>
+    buildExpenseVoucher(exp, {
       recordedBy: operatorName,
-      concept: exp.concept,
-      category: displayCat,
-      amount: exp.amount,
-      paymentMethod: exp.paymentMethod,
-      debitedFundsLabel: formatExpenseSourceLabel(exp.source),
-      bridgeOrOverdraftDetail,
+      matrixParams: effectiveMatrixParams,
       resultingCashBalance,
-    };
-  };
+    });
 
   const partnerMovements = useMemo(() => {
     return (state.movements ?? []).filter(
@@ -435,40 +445,20 @@ export function FinanceView({
     const paidNow =
       partialAmount !== undefined ? round2(partialAmount) : round2(amount);
     const remaining = round2(Math.max(0, amount - paidNow));
-    const linkedSale = rec?.saleId
-      ? state.sales.find((s) => s.id === rec.saleId)
-      : undefined;
-    const matchedCustomer = state.customers?.find(
-      (c) => c.name.trim().toLowerCase() === debtor.trim().toLowerCase(),
-    );
-    const saleReference = linkedSale
-      ? `${linkedSale.invoiceNumber || '#0001'} · ${
-          linkedSale.items && linkedSale.items.length > 0
-            ? linkedSale.items
-                .map((l) => `${l.quantity}x ${l.modelLabel} (${l.size})`)
-                .join(', ')
-            : `${linkedSale.quantity}x ${linkedSale.modelLabel} (${linkedSale.size})`
-        }`
-      : rec?.note || 'Cuenta por cobrar';
-    const saleTotal = linkedSale
-      ? round2(Math.max(0, linkedSale.finalPrice - (linkedSale.returnedAmount ?? 0)))
-      : round2(rec?.originalAmount ?? amount + (rec?.paidAmount ?? 0));
 
-    setActiveVoucher({
-      type: 'cxc_payment',
-      receiptCode: `CXC-${id.slice(-4).toUpperCase()}-${Date.now().toString().slice(-4)}`,
-      createdAt: new Date().toISOString(),
-      operatorName,
-      customerName: debtor,
-      customerPhone: linkedSale?.customerPhone || matchedCustomer?.phone,
-      saleReference,
-      saleTotal,
-      previousBalance: round2(amount),
-      paidAmount: paidNow,
-      remainingBalance: remaining,
-      paymentMethod: collectionMethod,
-      bcvRate: state.exchangeRates.bcv,
-    });
+    if (rec) {
+      setActiveVoucher(
+        buildCxcPaymentVoucher(state, rec, {
+          receiptCode: `CXC-${id.slice(-4).toUpperCase()}-${Date.now().toString().slice(-4)}`,
+          createdAt: new Date().toISOString(),
+          operatorName,
+          previousBalance: round2(amount),
+          paidAmount: paidNow,
+          remainingBalance: remaining,
+          paymentMethod: collectionMethod,
+        }),
+      );
+    }
 
     if (partialAmount !== undefined && partialAmount < amount) {
       setAbonoTargetId(null);
@@ -493,17 +483,19 @@ export function FinanceView({
       setFeedback({ type: 'error', text: res.error ?? 'No se pudo reinvertir.' });
       return;
     }
-    const nextGrowthFund = round2(state.funds.growthReinvestment + amount);
-    setActiveVoucher({
-      type: 'partner_reinvestment',
-      receiptCode: `REI-${Date.now().toString().slice(-6)}`,
-      createdAt: new Date().toISOString(),
-      partnerName: partner,
-      reinvestedAmount: amount,
-      destinationFund: `Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`,
-      concept: 'Reinversión de dividendos acumulados al Fondo de Crecimiento',
-      updatedDetailLabel: `Fondo Reinversión: ${formatUSD(nextGrowthFund)} USDT · Dividendos ${partner}: $0.00 USDT`,
-    });
+    const nextGrowthFund =
+      res.resultingGrowthFund ?? round2(state.funds.growthReinvestment + amount);
+    setActiveVoucher(
+      buildPartnerReinvestmentVoucher({
+        receiptCode: `REI-${Date.now().toString().slice(-6)}`,
+        createdAt: new Date().toISOString(),
+        partnerName: partner,
+        reinvestedAmount: amount,
+        destinationFund: `Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`,
+        concept: 'Reinversión de dividendos acumulados al Fondo de Crecimiento',
+        updatedDetailLabel: `Fondo Reinversión: ${formatUSD(nextGrowthFund)} USDT · Dividendos ${partner}: $0.00 USDT`,
+      }),
+    );
     setFeedback({
       type: 'success',
       text: `${formatUSD(amount)} en dividendos de ${partner} reinvertidos al Fondo de Crecimiento.`,
@@ -521,18 +513,21 @@ export function FinanceView({
       });
       return;
     }
-    setActiveVoucher({
-      type: 'partner_payout',
-      receiptCode: `PAG-${Date.now().toString().slice(-6)}`,
-      createdAt: new Date().toISOString(),
-      authorizedBy: operatorName,
-      partnerName: partner,
-      concept: 'Retiro de Dividendos',
-      previousBalance: prevPartnerBalance,
-      paidAmount: amount,
-      remainingBalance: round2(Math.max(0, prevPartnerBalance - amount)),
-      paymentMethod: 'Efectivo / Caja Física',
-    });
+    const remainingPartnerBalance =
+      res.resultingPartnerBalance ?? round2(Math.max(0, prevPartnerBalance - amount));
+    setActiveVoucher(
+      buildPartnerPayoutVoucher({
+        receiptCode: `PAG-${Date.now().toString().slice(-6)}`,
+        createdAt: new Date().toISOString(),
+        authorizedBy: operatorName,
+        partnerName: partner,
+        concept: 'Retiro de Dividendos',
+        previousBalance: prevPartnerBalance,
+        paidAmount: amount,
+        remainingBalance: remainingPartnerBalance,
+        paymentMethod: 'Efectivo / Caja Física',
+      }),
+    );
     setFeedback({
       type: 'success',
       text: `Dividendo de ${formatUSD(amount)} retirado por ${partner} y descontado del Efectivo Físico en Caja.`,
@@ -594,23 +589,20 @@ export function FinanceView({
     const deficitAmount = triggeredDeficit
       ? round2(Math.max(0, parsedAmount - selectedFundAvailable))
       : 0;
-    const resultingCash = round2(Math.max(0, state.cashOnHand - parsedAmount));
+    const resultingCash =
+      res.resultingCashBalance ?? round2(Math.max(0, state.cashOnHand - parsedAmount));
+    const confirmedExpense: OperatingExpenseRecord = res.createdExpense ?? {
+      id: `exp-${Date.now().toString().slice(-6)}`,
+      concept: cleanConcept,
+      category: expenseCategory,
+      amount: round2(parsedAmount),
+      source: expenseSource,
+      paymentMethod: expenseMethod,
+      deficitCoveredByFunds: deficitAmount > 0 ? deficitAmount : undefined,
+      createdAt: new Date().toISOString(),
+    };
 
-    setActiveVoucher(
-      buildExpenseVoucherFromRecord(
-        {
-          id: `exp-${Date.now().toString().slice(-6)}`,
-          concept: cleanConcept,
-          category: expenseCategory,
-          amount: round2(parsedAmount),
-          source: expenseSource,
-          paymentMethod: expenseMethod,
-          deficitCoveredByFunds: deficitAmount > 0 ? deficitAmount : undefined,
-          createdAt: new Date().toISOString(),
-        },
-        resultingCash,
-      ),
-    );
+    setActiveVoucher(buildExpenseVoucherFromRecord(confirmedExpense, resultingCash));
 
     setExpenseConcept('');
     setExpenseAmount('');
@@ -648,32 +640,25 @@ export function FinanceView({
       return;
     }
 
-    const isPartnerOrReinvestment =
-      PARTNERS.includes(cleanContributor as PartnerName) ||
-      injDestination === 'growthReinvestment';
-    if (isPartnerOrReinvestment) {
-      const destFund =
-        injDestination === 'growthReinvestment'
-          ? `Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`
-          : injDestination === 'operatingFund'
-            ? `Fondo Operativo ${effectiveMatrixParams.operatingFundPct}%`
-            : 'Caja Operativa';
-      const nextCash = round2(state.cashOnHand + parsedAmount);
-      const nextGrowth = round2(state.funds.growthReinvestment + parsedAmount);
-      setActiveVoucher({
-        type: 'partner_reinvestment',
-        receiptCode: `REI-${Date.now().toString().slice(-6)}`,
-        createdAt: new Date().toISOString(),
-        partnerName: cleanContributor,
-        reinvestedAmount: round2(parsedAmount),
-        destinationFund: destFund,
-        concept: `${cleanConcept} (${injMethod})`,
-        updatedDetailLabel:
-          injDestination === 'growthReinvestment'
-            ? `Fondo Reinversión: ${formatUSD(nextGrowth)} USDT · Caja: ${formatUSD(nextCash)} USDT`
-            : `Caja Operativa: ${formatUSD(nextCash)} USDT`,
-      });
-    }
+    const resultingCash =
+      res.resultingCashBalance ?? round2(state.cashOnHand + parsedAmount);
+    const confirmedInjection: CapitalInjectionRecord = res.createdInjection ?? {
+      id: `cap-${Date.now().toString().slice(-6)}`,
+      contributor: cleanContributor || 'Capital Externo',
+      concept: cleanConcept,
+      amount: round2(parsedAmount),
+      paymentMethod: injMethod,
+      destination: injDestination,
+      createdAt: new Date().toISOString(),
+    };
+
+    setActiveVoucher(
+      buildCapitalInjectionVoucher(confirmedInjection, {
+        operatorName,
+        matrixParams: effectiveMatrixParams,
+        resultingCashBalance: resultingCash,
+      }),
+    );
 
     setInjConcept('');
     setInjAmount('');
@@ -1321,28 +1306,28 @@ export function FinanceView({
                           aria-label={`Ver comprobante de ${mov.description}`}
                           onClick={() => {
                             if (isReinv) {
-                              const payload: PartnerReinvestmentVoucherData = {
-                                type: 'partner_reinvestment',
-                                receiptCode: `REI-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
-                                createdAt: mov.createdAt,
-                                partnerName: partner,
-                                reinvestedAmount: Math.abs(mov.amount),
-                                destinationFund: `Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`,
-                                concept: mov.description,
-                              };
-                              setActiveVoucher(payload);
+                              setActiveVoucher(
+                                buildPartnerReinvestmentVoucher({
+                                  receiptCode: `REI-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
+                                  createdAt: mov.createdAt,
+                                  partnerName: partner,
+                                  reinvestedAmount: Math.abs(mov.amount),
+                                  destinationFund: `Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`,
+                                  concept: mov.description,
+                                }),
+                              );
                             } else {
-                              const payload: PartnerPayoutVoucherData = {
-                                type: 'partner_payout',
-                                receiptCode: `PAG-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
-                                createdAt: mov.createdAt,
-                                authorizedBy: operatorName,
-                                partnerName: partner,
-                                concept: 'Retiro de Dividendos',
-                                paidAmount: Math.abs(mov.amount),
-                                paymentMethod: 'Efectivo / Caja Física',
-                              };
-                              setActiveVoucher(payload);
+                              setActiveVoucher(
+                                buildPartnerPayoutVoucher({
+                                  receiptCode: `PAG-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
+                                  createdAt: mov.createdAt,
+                                  authorizedBy: operatorName,
+                                  partnerName: partner,
+                                  concept: 'Retiro de Dividendos',
+                                  paidAmount: Math.abs(mov.amount),
+                                  paymentMethod: 'Efectivo / Caja Física',
+                                }),
+                              );
                             }
                           }}
                           className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
@@ -2097,35 +2082,24 @@ export function FinanceView({
                     <span className="font-mono-num text-sm font-semibold text-emerald-400">
                       +{formatUSD(inj.amount)}
                     </span>
-                    {(PARTNERS.includes(inj.contributor.trim() as PartnerName) ||
-                      inj.destination === 'growthReinvestment') && (
-                      <button
-                        type="button"
-                        data-testid={`btn-reinvestment-voucher-${inj.id}`}
-                        title="Ver / descargar comprobante de reinversión .JPG"
-                        aria-label={`Ver comprobante de reinversión ${inj.contributor}`}
-                        onClick={() =>
-                          setActiveVoucher({
-                            type: 'partner_reinvestment',
-                            receiptCode: `REI-${inj.id.slice(-6).toUpperCase()}`,
-                            createdAt: inj.createdAt,
-                            partnerName: inj.contributor,
-                            reinvestedAmount: inj.amount,
-                            destinationFund:
-                              inj.destination === 'growthReinvestment'
-                                ? `Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`
-                                : inj.destination === 'operatingFund'
-                                  ? `Fondo Operativo ${effectiveMatrixParams.operatingFundPct}%`
-                                  : 'Caja Operativa',
-                            concept: `${inj.concept} (${inj.paymentMethod})`,
-                          })
-                        }
-                        className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
-                      >
-                        <Receipt className="h-3 w-3" aria-hidden="true" />
-                        JPG
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      data-testid={`btn-capital-injection-voucher-${inj.id}`}
+                      title="Ver / descargar comprobante de inyección de capital .JPG"
+                      aria-label={`Ver comprobante de inyección ${inj.contributor}`}
+                      onClick={() =>
+                        setActiveVoucher(
+                          buildCapitalInjectionVoucher(inj, {
+                            operatorName,
+                            matrixParams: effectiveMatrixParams,
+                          }),
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                    >
+                      <Receipt className="h-3 w-3" aria-hidden="true" />
+                      JPG
+                    </button>
                   </div>
                 </div>
               ))}
@@ -2306,49 +2280,78 @@ export function FinanceView({
                         </span>
                         {(mov.type === 'dividend_withdrawal' ||
                           mov.type === 'reinvestment' ||
-                          mov.type === 'expense') && (
+                          mov.type === 'expense' ||
+                          mov.type === 'capital_injection') && (
                           <button
                             type="button"
                             title="Ver / descargar comprobante .JPG"
                             aria-label={`Ver comprobante de ${mov.description}`}
                             onClick={() => {
                               if (mov.type === 'dividend_withdrawal') {
-                                setActiveVoucher({
-                                  type: 'partner_payout',
-                                  receiptCode: `PAG-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
-                                  createdAt: mov.createdAt,
-                                  authorizedBy: operatorName,
-                                  partnerName: extractPartnerFromDescription(
-                                    mov.description,
-                                  ),
-                                  concept: 'Retiro de Dividendos',
-                                  paidAmount: Math.abs(mov.amount),
-                                  paymentMethod: 'Efectivo / Caja Física',
-                                });
+                                setActiveVoucher(
+                                  buildPartnerPayoutVoucher({
+                                    receiptCode: `PAG-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
+                                    createdAt: mov.createdAt,
+                                    authorizedBy: operatorName,
+                                    partnerName: extractPartnerFromDescription(
+                                      mov.description,
+                                    ),
+                                    concept: 'Retiro de Dividendos',
+                                    paidAmount: Math.abs(mov.amount),
+                                    paymentMethod: 'Efectivo / Caja Física',
+                                  }),
+                                );
                               } else if (mov.type === 'reinvestment') {
-                                setActiveVoucher({
-                                  type: 'partner_reinvestment',
-                                  receiptCode: `REI-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
-                                  createdAt: mov.createdAt,
-                                  partnerName: extractPartnerFromDescription(
-                                    mov.description,
+                                setActiveVoucher(
+                                  buildPartnerReinvestmentVoucher({
+                                    receiptCode: `REI-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
+                                    createdAt: mov.createdAt,
+                                    partnerName: extractPartnerFromDescription(
+                                      mov.description,
+                                    ),
+                                    reinvestedAmount: Math.abs(mov.amount),
+                                    destinationFund: `Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`,
+                                    concept: mov.description,
+                                  }),
+                                );
+                              } else if (mov.type === 'capital_injection') {
+                                setActiveVoucher(
+                                  buildCapitalInjectionVoucher(
+                                    {
+                                      id: mov.id || `cap-${idx}`,
+                                      contributor: extractPartnerFromDescription(
+                                        mov.description,
+                                      ),
+                                      concept: mov.description,
+                                      amount: Math.abs(mov.amount),
+                                      paymentMethod: 'Efectivo ($)',
+                                      destination: 'cashOnly',
+                                      createdAt: mov.createdAt,
+                                    },
+                                    {
+                                      operatorName,
+                                      matrixParams: effectiveMatrixParams,
+                                    },
                                   ),
-                                  reinvestedAmount: Math.abs(mov.amount),
-                                  destinationFund: `Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`,
-                                  concept: mov.description,
-                                });
+                                );
                               } else {
-                                setActiveVoucher({
-                                  type: 'expense',
-                                  receiptCode: `EGR-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
-                                  createdAt: mov.createdAt,
-                                  recordedBy: operatorName,
-                                  concept: mov.description,
-                                  category: 'Gasto Operativo',
-                                  amount: Math.abs(mov.amount),
-                                  paymentMethod: 'Caja Física',
-                                  debitedFundsLabel: 'Según registro contable',
-                                });
+                                setActiveVoucher(
+                                  buildExpenseVoucher(
+                                    {
+                                      id: mov.id || `exp-${idx}`,
+                                      concept: mov.description,
+                                      category: 'Logística/Producción',
+                                      amount: Math.abs(mov.amount),
+                                      source: 'cashOnHand',
+                                      paymentMethod: 'Efectivo ($)',
+                                      createdAt: mov.createdAt,
+                                    },
+                                    {
+                                      recordedBy: operatorName,
+                                      matrixParams: effectiveMatrixParams,
+                                    },
+                                  ),
+                                );
                               }
                             }}
                             className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"

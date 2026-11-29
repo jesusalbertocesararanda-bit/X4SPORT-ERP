@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Loader2, Sparkles, WifiOff, X } from 'lucide-react';
+import { AlertTriangle, Fingerprint, Loader2, Sparkles, WifiOff, X } from 'lucide-react';
 import { AppHeader, type ConnectionStatus } from './components/AppHeader';
 import { AdjustmentsView } from './components/AdjustmentsView';
 import { AuditView } from './components/AuditView';
@@ -49,14 +49,24 @@ import {
   storeActiveUser,
   touchUserActivity,
 } from './utils/auth';
+import {
+  dismissBiometricBanner,
+  getRegisteredBiometricUser,
+  isBiometricAvailable,
+  isBiometricBannerDismissed,
+  registerDeviceBiometric,
+} from './utils/biometricAuth';
 import type {
   AppState,
   AuthorizedUserRecord,
   BulkImportRecord,
+  CapitalInjectionRecord,
   GeneralConfig,
+  OperatingExpenseRecord,
   PartnerName,
   PaymentMethod,
   PurchaseBatchRecord,
+  ReturnExchangeRecord,
   SaleRecord,
   SubModuleId,
   TabId,
@@ -220,6 +230,9 @@ export default function App() {
   const [loginToast, setLoginToast] = useState<string | null>(null);
   const [restrictedToast, setRestrictedToast] = useState<string | null>(null);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
+  const [showBiometricBanner, setShowBiometricBanner] = useState(false);
+  const [isActivatingBiometricBanner, setIsActivatingBiometricBanner] = useState(false);
+  const [biometricBannerError, setBiometricBannerError] = useState<string | null>(null);
   const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
@@ -379,18 +392,38 @@ export default function App() {
     };
   }, [currentUser]);
 
-  const handleLoginSuccess = useCallback((user: ERPUser) => {
-    storeActiveUser(user);
-    setCurrentUser(user);
-    setSessionExpiredNotice(null);
-    setLoginToast(`¡Bienvenido, ${user.name}!`);
-  }, []);
+  const handleLoginSuccess = useCallback(
+    (user: ERPUser, method?: 'password' | 'otp' | 'biometric') => {
+      storeActiveUser(user);
+      setCurrentUser(user);
+      setSessionExpiredNotice(null);
+      setBiometricBannerError(null);
+      setLoginToast(`¡Bienvenido, ${user.name}!`);
+
+      if (
+        method === 'password' &&
+        !getRegisteredBiometricUser() &&
+        !isBiometricBannerDismissed()
+      ) {
+        void isBiometricAvailable().then((available) => {
+          if (available && !getRegisteredBiometricUser()) {
+            setShowBiometricBanner(true);
+          }
+        });
+      } else {
+        setShowBiometricBanner(false);
+      }
+    },
+    [],
+  );
 
   const handleLogout = useCallback(() => {
     storeActiveUser(null);
     setCurrentUser(null);
     setIsChangePasswordOpen(false);
     setSessionExpiredNotice(null);
+    setShowBiometricBanner(false);
+    setBiometricBannerError(null);
     setActiveSubModule('dashboard');
   }, []);
 
@@ -1013,13 +1046,32 @@ export default function App() {
     );
   };
 
-  const handleReinvestDividends = (partner: PartnerName) =>
-    runAtomicErpOperation(`reinvest-${partner}`, (current) =>
+  const handleReinvestDividends = async (
+    partner: PartnerName,
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    resultingGrowthFund?: number;
+  }> => {
+    const outcome = await runAtomicErpOperation(`reinvest-${partner}`, (current) =>
       reinvestPartnerDividends(current, partner),
     );
+    if (!outcome.ok) return outcome;
+    return {
+      ...outcome,
+      resultingGrowthFund: latestStateRef.current.funds.growthReinvestment,
+    };
+  };
 
-  const handleWithdrawDividends = (partner: PartnerName, amount?: number) =>
-    runAtomicErpOperation(`withdraw-${partner}`, (current) =>
+  const handleWithdrawDividends = async (
+    partner: PartnerName,
+    amount?: number,
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    resultingPartnerBalance?: number;
+  }> => {
+    const outcome = await runAtomicErpOperation(`withdraw-${partner}`, (current) =>
       withdrawPartnerDividends(
         current,
         partner,
@@ -1027,31 +1079,62 @@ export default function App() {
         amount,
       ),
     );
+    if (!outcome.ok) return outcome;
+    return {
+      ...outcome,
+      resultingPartnerBalance: latestStateRef.current.funds.dividendsByPartner[partner],
+    };
+  };
 
   const handleSyncFreeCashToFunds = () =>
     runAtomicErpOperation('sync-free-cash', (current) =>
       syncUnassignedCashToGrowthFund(current),
     );
 
-  const handleRegisterOperatingExpense = (
+  const handleRegisterOperatingExpense = async (
     input: RegisterOperatingExpenseInput,
-  ) =>
-    runAtomicErpOperation('register-operating-expense', (current) =>
-      registerOperatingExpense(current, input),
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    createdExpense?: OperatingExpenseRecord;
+    resultingCashBalance?: number;
+  }> => {
+    const outcome = await runAtomicErpOperation(
+      'register-operating-expense',
+      (current) => registerOperatingExpense(current, input),
     );
+    if (!outcome.ok) return outcome;
+    return {
+      ...outcome,
+      createdExpense: latestStateRef.current.operatingExpenses?.[0],
+      resultingCashBalance: latestStateRef.current.cashOnHand,
+    };
+  };
 
   const handleRegisterCapitalInjection = async (
     input: RegisterCapitalInjectionInput,
-  ): Promise<{ ok: boolean; error?: string }> => {
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    createdInjection?: CapitalInjectionRecord;
+    resultingCashBalance?: number;
+  }> => {
     if (!checkAdminPermission('Inyección de Capital / Dinero en Caja')) {
       return {
         ok: false,
         error: 'Acceso restringido: Solo Administrador Principal (Jesús César)',
       };
     }
-    return runAtomicErpOperation('register-capital-injection', (current) =>
-      registerCapitalInjection(current, input),
+    const outcome = await runAtomicErpOperation(
+      'register-capital-injection',
+      (current) => registerCapitalInjection(current, input),
     );
+    if (!outcome.ok) return outcome;
+    return {
+      ...outcome,
+      createdInjection: latestStateRef.current.capitalInjections?.[0],
+      resultingCashBalance: latestStateRef.current.cashOnHand,
+    };
   };
 
   const handleReconcileCash = async (
@@ -1250,13 +1333,30 @@ export default function App() {
     );
   };
 
-  const handleProcessReturnOrExchange = (input: ProcessReturnExchangeInput) => {
+  const handleProcessReturnOrExchange = async (
+    input: ProcessReturnExchangeInput,
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    createdReturn?: ReturnExchangeRecord;
+  }> => {
     const opKey =
       input.clientOperationId?.trim() ||
       `ret-${input.saleId}-${input.type}-${input.returnedSkuId}`;
-    return runAtomicErpOperation(opKey, (current) =>
+    const outcome = await runAtomicErpOperation(opKey, (current) =>
       processReturnOrExchange(current, input, generalConfig.matrixParams),
     );
+    if (!outcome.ok) return outcome;
+    const createdReturn =
+      (input.clientOperationId
+        ? latestStateRef.current.returns?.find(
+            (r) => r.clientOperationId === input.clientOperationId,
+          )
+        : undefined) ?? latestStateRef.current.returns?.[0];
+    return {
+      ...outcome,
+      createdReturn,
+    };
   };
 
   const handleAttachSaleCalendarMetadata = useCallback(
@@ -1955,6 +2055,77 @@ export default function App() {
         />
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
+          {showBiometricBanner && currentUser && (
+            <div
+              data-testid="biometric-activation-banner"
+              className="mb-5 flex flex-col gap-3 rounded-xl border border-sky-400/35 bg-[#0D1526] px-4 py-3.5 text-xs text-slate-200 shadow-lg sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex items-start gap-3">
+                <div className="mt-0.5 rounded-lg bg-[#38bdf8]/15 p-2 text-[#38bdf8] shrink-0">
+                  <Fingerprint className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <p className="font-semibold text-white">
+                    Activa el ingreso con huella o Face ID en este teléfono
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    La huella se guarda solo en este dispositivo para ingresar en 1 toque sin reescribir tu contraseña.
+                  </p>
+                  {biometricBannerError && (
+                    <p className="mt-1 text-[11px] font-medium text-red-300">
+                      {biometricBannerError}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="btn-dismiss-biometric-banner"
+                  onClick={() => {
+                    dismissBiometricBanner();
+                    setShowBiometricBanner(false);
+                  }}
+                  className="min-h-[36px] rounded-lg border border-slate-700 bg-[#080E1C] px-3 py-1.5 text-[11px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+                >
+                  Ahora no
+                </button>
+                <button
+                  type="button"
+                  data-testid="btn-activate-biometric-banner"
+                  disabled={isActivatingBiometricBanner}
+                  onClick={async () => {
+                    setIsActivatingBiometricBanner(true);
+                    setBiometricBannerError(null);
+                    try {
+                      const result = await registerDeviceBiometric({
+                        id: currentUser.id,
+                        name: currentUser.name,
+                        username: currentUser.email,
+                      });
+                      if (!result.ok) {
+                        setBiometricBannerError(result.error);
+                        return;
+                      }
+                      setShowBiometricBanner(false);
+                      setLoginToast(
+                        `Huella activada en este dispositivo para ${result.data.userName}.`,
+                      );
+                    } finally {
+                      setIsActivatingBiometricBanner(false);
+                    }
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#38bdf8] hover:bg-sky-300 px-3.5 py-1.5 text-[11px] font-bold text-slate-950 transition-colors disabled:opacity-60"
+                >
+                  <Fingerprint className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {isActivatingBiometricBanner ? 'Activando...' : 'Activar huella'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {dbError && (
             <div
               role="alert"
@@ -2014,6 +2185,8 @@ export default function App() {
               {activeTab === 'devoluciones' && (
                 <ReturnsView
                   state={state}
+                  currentUser={currentUser}
+                  brandIdentity={generalConfig.brandIdentity}
                   onProcessReturnOrExchange={handleProcessReturnOrExchange}
                 />
               )}
@@ -2059,6 +2232,8 @@ export default function App() {
               {activeTab === 'compras' && (
                 <PurchasesView
                   state={state}
+                  currentUser={currentUser}
+                  brandIdentity={generalConfig.brandIdentity}
                   activeSection={
                     activeSubModule === 'compras-transito'
                       ? 'transit'

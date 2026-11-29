@@ -28,10 +28,11 @@ import {
   round2,
 } from '../utils/finance';
 import {
-  VoucherReceiptModal,
+  buildCxcPaymentVoucher,
   type CxcPaymentVoucherData,
   type VoucherReceiptData,
-} from './VoucherReceiptModal';
+} from '../utils/voucherBuilders';
+import { VoucherReceiptModal } from './VoucherReceiptModal';
 
 interface ReceivablesViewProps {
   state: AppState;
@@ -89,40 +90,7 @@ function buildCxcVoucherData(
     paymentMethod: string;
   },
 ): CxcPaymentVoucherData {
-  const linkedSale = rec.saleId
-    ? state.sales.find((s) => s.id === rec.saleId)
-    : undefined;
-  const matchedCustomer = state.customers?.find(
-    (c) => c.name.trim().toLowerCase() === rec.debtor.trim().toLowerCase(),
-  );
-  const saleReference = linkedSale
-    ? `${linkedSale.invoiceNumber || '#0001'} · ${
-        linkedSale.items && linkedSale.items.length > 0
-          ? linkedSale.items
-              .map((l) => `${l.quantity}x ${l.modelLabel} (${l.size})`)
-              .join(', ')
-          : `${linkedSale.quantity}x ${linkedSale.modelLabel} (${linkedSale.size})`
-      }`
-    : rec.note || 'Cuenta por cobrar';
-  const saleTotal = linkedSale
-    ? round2(Math.max(0, linkedSale.finalPrice - (linkedSale.returnedAmount ?? 0)))
-    : round2(rec.originalAmount ?? rec.amount + (rec.paidAmount ?? 0));
-
-  return {
-    type: 'cxc_payment',
-    receiptCode: params.receiptCode,
-    createdAt: params.createdAt,
-    operatorName: params.operatorName,
-    customerName: rec.debtor,
-    customerPhone: linkedSale?.customerPhone || matchedCustomer?.phone,
-    saleReference,
-    saleTotal,
-    previousBalance: round2(params.previousBalance),
-    paidAmount: round2(params.paidAmount),
-    remainingBalance: round2(Math.max(0, params.remainingBalance)),
-    paymentMethod: params.paymentMethod,
-    bcvRate: state.exchangeRates.bcv,
-  };
+  return buildCxcPaymentVoucher(state, rec, params);
 }
 
 export function ReceivablesView({

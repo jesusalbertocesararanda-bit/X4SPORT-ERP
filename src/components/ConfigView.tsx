@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   FileSpreadsheet,
+  Fingerprint,
   Globe,
   KeyRound,
   Layers,
@@ -50,6 +51,13 @@ import {
   convertGoogleDriveUrlToDirect,
   getPublicCatalogShareUrl,
 } from '../utils/publicCatalog';
+import {
+  clearDeviceBiometric,
+  getRegisteredBiometricUser,
+  isBiometricAvailable,
+  registerDeviceBiometric,
+  type RegisteredBiometricUser,
+} from '../utils/biometricAuth';
 import { GoogleCalendarBanner } from './GoogleCalendarBanner';
 
 interface ConfigViewProps {
@@ -214,6 +222,28 @@ export function ConfigView({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [registeredBiometric, setRegisteredBiometric] =
+    useState<RegisteredBiometricUser | null>(() => getRegisteredBiometricUser());
+  const [biometricBusy, setBiometricBusy] = useState(false);
+  const [biometricFeedback, setBiometricFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void isBiometricAvailable().then((available) => {
+      if (!active) return;
+      setBiometricAvailable(available);
+      if (available) {
+        setRegisteredBiometric(getRegisteredBiometricUser());
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     setCommissionPct(String(generalConfig.matrixParams.commissionPct));
@@ -1652,6 +1682,95 @@ export function ConfigView({
           </button>
         </section>
       )}
+
+      {/* Seguridad Biométrica del Dispositivo Actual (localStorage únicamente) */}
+      <section
+        data-testid="config-biometric-security"
+        className="space-y-3 rounded-xl border border-slate-800 bg-[#0D1526] p-5"
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="flex items-center gap-2 font-display text-base font-semibold text-white">
+              <Fingerprint className="h-4 w-4 text-[#38bdf8]" aria-hidden="true" />
+              Seguridad Biométrica en este Dispositivo (Huella / Face ID)
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              {!biometricAvailable
+                ? 'Este navegador o dispositivo no reporta un sensor biométrico local disponible.'
+                : registeredBiometric
+                  ? `Huella vinculada localmente en este equipo para ${registeredBiometric.userName} (${registeredBiometric.username}). Nunca se envía a la nube.`
+                  : 'Vincula tu huella dactilar o Face ID únicamente en este dispositivo para ingresar en 1 toque sin reescribir tu contraseña.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {biometricAvailable && registeredBiometric ? (
+              <button
+                type="button"
+                data-testid="btn-config-disable-biometric"
+                onClick={() => {
+                  clearDeviceBiometric();
+                  setRegisteredBiometric(null);
+                  setBiometricFeedback({
+                    type: 'success',
+                    text: 'Huella desvinculada de este dispositivo.',
+                  });
+                }}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-4 py-2 text-xs font-semibold text-red-300 transition-colors hover:bg-red-500/20 hover:text-red-200 whitespace-nowrap"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                Desactivar Huella en este Equipo
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="btn-config-enable-biometric"
+                disabled={!biometricAvailable || !currentUser || biometricBusy}
+                onClick={async () => {
+                  if (!currentUser) return;
+                  setBiometricBusy(true);
+                  setBiometricFeedback(null);
+                  try {
+                    const result = await registerDeviceBiometric({
+                      id: currentUser.id,
+                      name: currentUser.name,
+                      username: currentUser.email,
+                    });
+                    if (!result.ok) {
+                      setBiometricFeedback({ type: 'error', text: result.error });
+                      return;
+                    }
+                    setRegisteredBiometric(result.data);
+                    setBiometricFeedback({
+                      type: 'success',
+                      text: `Huella activada en este dispositivo para ${result.data.userName}.`,
+                    });
+                  } finally {
+                    setBiometricBusy(false);
+                  }
+                }}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#38bdf8] hover:bg-sky-300 px-4 py-2 text-xs font-bold text-slate-950 transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <Fingerprint className="h-4 w-4" aria-hidden="true" />
+                {biometricBusy ? 'Activando...' : 'Activar Huella en este Equipo'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {biometricFeedback && (
+          <div
+            role="status"
+            className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+              biometricFeedback.type === 'success'
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                : 'border-red-500/35 bg-red-500/10 text-red-200'
+            }`}
+          >
+            {biometricFeedback.text}
+          </div>
+        )}
+      </section>
       </>
       )}
 

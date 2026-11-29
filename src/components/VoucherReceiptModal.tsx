@@ -1,69 +1,51 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Loader2, X } from 'lucide-react';
+import { Download, Loader2, Share2, X } from 'lucide-react';
 import type { BrandIdentityConfig } from '../types/erp';
-import { DEFAULT_GENERAL_CONFIG, formatUSD, formatVES, round2 } from '../utils/finance';
+import { DEFAULT_GENERAL_CONFIG, formatUSD, formatVES } from '../utils/finance';
 import { convertGoogleDriveUrlToDirect } from '../utils/publicCatalog';
 import { downloadJpgDataUrl, X4SPORT_LOGO_SRC } from '../utils/receiptJpg';
+import {
+  formatVoucherNetAmount,
+  formatVoucherSignedAmount,
+  getVoucherFilename,
+  isCxcVoucherPaidInFull,
+  safeNonNegAmount,
+  safeNumber,
+  toVoucherDateIso,
+  type CapitalInjectionVoucherData,
+  type CxcPaymentVoucherData,
+  type ExchangeItemVoucherData,
+  type ExpenseVoucherData,
+  type PartnerPayoutVoucherData,
+  type PartnerReinvestmentVoucherData,
+  type PurchaseDirectVoucherData,
+  type PurchaseReceivedVoucherData,
+  type PurchaseTransitVoucherData,
+  type ReturnRefundVoucherData,
+  type VoucherReceiptData,
+} from '../utils/voucherBuilders';
 
-export interface CxcPaymentVoucherData {
-  type: 'cxc_payment';
-  receiptCode: string;
-  createdAt: string;
-  operatorName: string;
-  customerName: string;
-  customerPhone?: string;
-  saleReference: string;
-  saleTotal: number;
-  previousBalance: number;
-  paidAmount: number;
-  remainingBalance: number;
-  paymentMethod: string;
-  bcvRate?: number;
-}
+export type {
+  CapitalInjectionVoucherData,
+  CxcPaymentVoucherData,
+  ExchangeItemVoucherData,
+  ExpenseVoucherData,
+  PartnerPayoutVoucherData,
+  PartnerReinvestmentVoucherData,
+  PurchaseDirectVoucherData,
+  PurchaseReceivedVoucherData,
+  PurchaseTransitVoucherData,
+  ReturnRefundVoucherData,
+  VoucherReceiptData,
+};
 
-export interface PartnerPayoutVoucherData {
-  type: 'partner_payout';
-  receiptCode: string;
-  createdAt: string;
-  authorizedBy: string;
-  partnerName: string;
-  concept: string;
-  previousBalance?: number;
-  paidAmount: number;
-  remainingBalance?: number;
-  paymentMethod: string;
-}
-
-export interface PartnerReinvestmentVoucherData {
-  type: 'partner_reinvestment';
-  receiptCode: string;
-  createdAt: string;
-  partnerName: string;
-  reinvestedAmount: number;
-  destinationFund: string;
-  concept: string;
-  updatedDetailLabel?: string;
-}
-
-export interface ExpenseVoucherData {
-  type: 'expense';
-  receiptCode: string;
-  createdAt: string;
-  recordedBy: string;
-  concept: string;
-  category: string;
-  amount: number;
-  paymentMethod: string;
-  debitedFundsLabel: string;
-  bridgeOrOverdraftDetail?: string;
-  resultingCashBalance?: number;
-}
-
-export type VoucherReceiptData =
-  | CxcPaymentVoucherData
-  | PartnerPayoutVoucherData
-  | PartnerReinvestmentVoucherData
-  | ExpenseVoucherData;
+export {
+  formatVoucherSignedAmount,
+  getVoucherFilename,
+  isCxcVoucherPaidInFull,
+  safeNonNegAmount,
+  toVoucherDateIso,
+};
 
 interface VoucherReceiptModalProps {
   voucher: VoucherReceiptData | null;
@@ -71,49 +53,7 @@ interface VoucherReceiptModalProps {
   onClose: () => void;
 }
 
-export function toVoucherDateIso(createdAt?: string): string {
-  const date = createdAt ? new Date(createdAt) : new Date();
-  const safe = Number.isNaN(date.getTime()) ? new Date() : date;
-  const year = safe.getFullYear();
-  const month = String(safe.getMonth() + 1).padStart(2, '0');
-  const day = String(safe.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-export function safeNonNegAmount(value: number | undefined): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
-  return round2(Math.max(0, value));
-}
-
-export function isCxcVoucherPaidInFull(remainingBalance: number): boolean {
-  return safeNonNegAmount(remainingBalance) <= 0.009;
-}
-
-export function formatVoucherSignedAmount(
-  sign: '+' | '-',
-  amount: number,
-  currencySuffix = ' USDT',
-): string {
-  const clean =
-    typeof amount === 'number' && Number.isFinite(amount)
-      ? round2(Math.abs(amount))
-      : 0;
-  return `${sign}${formatUSD(clean)}${currencySuffix}`;
-}
-
-export function getVoucherFilename(voucher: VoucherReceiptData): string {
-  const dateIso = toVoucherDateIso(voucher.createdAt);
-  switch (voucher.type) {
-    case 'cxc_payment':
-      return `X4SPORT_Abono_CxC_${dateIso}.jpg`;
-    case 'partner_payout':
-      return `X4SPORT_Pago_Socio_${dateIso}.jpg`;
-    case 'partner_reinvestment':
-      return `X4SPORT_Reinversion_Socio_${dateIso}.jpg`;
-    case 'expense':
-      return `X4SPORT_Gasto_${dateIso}.jpg`;
-  }
-}
+const JPEG_QUALITY = 0.86;
 
 function formatVoucherDateTime(createdAt: string): string {
   const date = new Date(createdAt);
@@ -132,13 +72,25 @@ function formatVoucherDateTime(createdAt: string): string {
 function getHeaderTitle(voucher: VoucherReceiptData): string {
   switch (voucher.type) {
     case 'cxc_payment':
-      return 'X4SPORT — COMPROBANTE DE PAGO / ABONO CxC';
+      return 'COMPROBANTE DE PAGO / ABONO CxC';
+    case 'purchase_direct':
+      return 'COMPROBANTE DE COMPRA · INGRESO FIFO';
+    case 'purchase_transit':
+      return 'ORDEN DE IMPORTACIÓN EN TRÁNSITO';
+    case 'purchase_received':
+      return 'COMPROBANTE DE RECEPCIÓN Y PRORRATEO';
+    case 'return_refund':
+      return 'COMPROBANTE DE DEVOLUCIÓN';
+    case 'exchange_item':
+      return 'COMPROBANTE DE CAMBIO DE MERCANCÍA';
+    case 'capital_injection':
+      return 'COMPROBANTE DE INYECCIÓN DE CAPITAL';
     case 'partner_payout':
-      return 'X4SPORT — COMPROBANTE DE PAGO A SOCIO';
+      return 'COMPROBANTE DE PAGO A SOCIO';
     case 'partner_reinvestment':
-      return 'X4SPORT — COMPROBANTE DE REINVERSIÓN DE SOCIO';
+      return 'COMPROBANTE DE REINVERSIÓN DE SOCIO';
     case 'expense':
-      return 'X4SPORT — COMPROBANTE DE EGRESO / GASTO';
+      return 'COMPROBANTE DE EGRESO / GASTO';
   }
 }
 
@@ -146,6 +98,18 @@ function getModalLabel(voucher: VoucherReceiptData): string {
   switch (voucher.type) {
     case 'cxc_payment':
       return `Comprobante CxC · ${voucher.receiptCode}`;
+    case 'purchase_direct':
+      return `Compra Directa · ${voucher.referenceName}`;
+    case 'purchase_transit':
+      return `Orden en Tránsito · ${voucher.referenceName}`;
+    case 'purchase_received':
+      return `Recepción de Carga · ${voucher.referenceName}`;
+    case 'return_refund':
+      return `Devolución · ${voucher.receiptCode}`;
+    case 'exchange_item':
+      return `Cambio de Prenda · ${voucher.receiptCode}`;
+    case 'capital_injection':
+      return `Inyección de Capital · ${voucher.receiptCode}`;
     case 'partner_payout':
       return `Pago a Socio · ${voucher.partnerName}`;
     case 'partner_reinvestment':
@@ -161,7 +125,7 @@ export function VoucherReceiptModal({
   onClose,
 }: VoucherReceiptModalProps) {
   const ticketRef = useRef<HTMLDivElement | null>(null);
-  const [isDownloading, setIsDownloading] = useState(false);
+  const [isExporting, setIsExporting] = useState<'download' | 'share' | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
 
@@ -194,26 +158,33 @@ export function VoucherReceiptModal({
   const storeLocation =
     brand.storeLocation?.trim() || 'Guacara, Edo. Carabobo · Venezuela';
 
+  const captureTicketCanvas = async () => {
+    if (!ticketRef.current) {
+      throw new Error('No se encontró el comprobante en pantalla.');
+    }
+    const html2canvas = (await import('html2canvas')).default;
+    return html2canvas(ticketRef.current, {
+      scale: 2,
+      backgroundColor: '#ffffff',
+      useCORS: true,
+      logging: false,
+      onclone: (clonedDoc) => {
+        // Tailwind v4 injects oklch() tokens in stylesheets; strip them in the clone
+        // because the captured ticket uses 100% inline hex styles.
+        clonedDoc
+          .querySelectorAll('style, link[rel="stylesheet"]')
+          .forEach((node) => node.remove());
+      },
+    });
+  };
+
   const handleDownloadJpg = async () => {
-    if (!ticketRef.current || isDownloading) return;
-    setIsDownloading(true);
+    if (isExporting) return;
+    setIsExporting('download');
     setDownloadError(null);
     try {
-      const html2canvas = (await import('html2canvas')).default;
-      const canvas = await html2canvas(ticketRef.current, {
-        scale: 2,
-        backgroundColor: '#ffffff',
-        useCORS: true,
-        logging: false,
-        onclone: (clonedDoc) => {
-          // Tailwind v4 injects oklch() tokens in stylesheets; strip them in the clone
-          // because the captured ticket uses 100% inline hex styles.
-          clonedDoc
-            .querySelectorAll('style, link[rel="stylesheet"]')
-            .forEach((node) => node.remove());
-        },
-      });
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+      const canvas = await captureTicketCanvas();
+      const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
       downloadJpgDataUrl(dataUrl, getVoucherFilename(voucher));
     } catch (err) {
       setDownloadError(
@@ -222,7 +193,53 @@ export function VoucherReceiptModal({
           : 'No se pudo generar el comprobante .JPG.',
       );
     } finally {
-      setIsDownloading(false);
+      setIsExporting(null);
+    }
+  };
+
+  const handleShareJpg = async () => {
+    if (isExporting) return;
+    setIsExporting('share');
+    setDownloadError(null);
+    try {
+      const canvas = await captureTicketCanvas();
+      const filename = getVoucherFilename(voucher);
+      const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', JPEG_QUALITY),
+      );
+
+      if (blob && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        const file = new File([blob], filename, { type: 'image/jpeg' });
+        const canShareFiles =
+          typeof navigator.canShare !== 'function' ||
+          navigator.canShare({ files: [file] });
+        if (canShareFiles) {
+          try {
+            await navigator.share({
+              files: [file],
+              title: getModalLabel(voucher),
+              text: `${storeName} · ${getHeaderTitle(voucher)}`,
+            });
+            return;
+          } catch (shareErr) {
+            if (shareErr instanceof Error && shareErr.name === 'AbortError') {
+              return;
+            }
+            // Fallback to direct download if browser rejects file sharing
+          }
+        }
+      }
+
+      downloadJpgDataUrl(dataUrl, filename);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error
+          ? `No se pudo compartir el comprobante .JPG: ${err.message}`
+          : 'No se pudo compartir el comprobante .JPG.',
+      );
+    } finally {
+      setIsExporting(null);
     }
   };
 
@@ -232,8 +249,14 @@ export function VoucherReceiptModal({
       : 0;
   const isCxcPaidInFull =
     voucher.type === 'cxc_payment' && isCxcVoucherPaidInFull(cxcRemainingClean);
-  const showBcvEquivalent =
+  const showCxcBcv =
     voucher.type === 'cxc_payment' &&
+    voucher.paymentMethod === 'Pago Móvil / Bs' &&
+    typeof voucher.bcvRate === 'number' &&
+    Number.isFinite(voucher.bcvRate) &&
+    voucher.bcvRate > 0;
+  const showReturnBcv =
+    (voucher.type === 'return_refund' || voucher.type === 'exchange_item') &&
     voucher.paymentMethod === 'Pago Móvil / Bs' &&
     typeof voucher.bcvRate === 'number' &&
     Number.isFinite(voucher.bcvRate) &&
@@ -262,7 +285,7 @@ export function VoucherReceiptModal({
               {getModalLabel(voucher)}
             </h3>
             <p className="text-[11px] sm:text-xs text-slate-400">
-              Comprobante gráfico .JPG (400px) listo para compartir por WhatsApp.
+              Comprobante gráfico .JPG (400px) listo para descargar o compartir por WhatsApp.
             </p>
           </div>
           <button
@@ -403,7 +426,7 @@ export function VoucherReceiptModal({
                     textTransform: 'uppercase',
                   }}
                 >
-                  RECIBO N°
+                  COMPROBANTE
                 </div>
                 <div
                   style={{
@@ -436,7 +459,7 @@ export function VoucherReceiptModal({
               {getHeaderTitle(voucher)}
             </div>
 
-            {/* Sello / Estado destacado según tipo */}
+            {/* Sello / Estado destacado según operación */}
             {voucher.type === 'cxc_payment' && (
               <div
                 style={{
@@ -454,8 +477,116 @@ export function VoucherReceiptModal({
                 }}
               >
                 {isCxcPaidInFull
-                  ? 'CUENTA CANCELADA POR COMPLETO ($0.00 PENDIENTE)'
+                  ? 'CUENTA CANCELADA POR COMPLETO ($0.00)'
                   : `ABONO PARCIAL RECIBIDO · PENDIENTE ${formatUSD(cxcRemainingClean)}`}
+              </div>
+            )}
+
+            {voucher.type === 'purchase_direct' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  borderRadius: '8px',
+                  padding: '7px 10px',
+                  textAlign: 'center',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  backgroundColor: '#ecfdf5',
+                  color: '#047857',
+                  border: '1.5px solid #10b981',
+                }}
+              >
+                RECIBIDO EN BODEGA · INGRESO FIFO ({voucher.totalUnits} UDS)
+              </div>
+            )}
+
+            {voucher.type === 'purchase_transit' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  borderRadius: '8px',
+                  padding: '7px 10px',
+                  textAlign: 'center',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  backgroundColor: '#fffbeb',
+                  color: '#b45309',
+                  border: '1.5px solid #f59e0b',
+                }}
+              >
+                EN TRÁNSITO · FLETE PENDIENTE
+              </div>
+            )}
+
+            {voucher.type === 'purchase_received' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  borderRadius: '8px',
+                  padding: '7px 10px',
+                  textAlign: 'center',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  backgroundColor: '#ecfdf5',
+                  color: '#047857',
+                  border: '1.5px solid #10b981',
+                }}
+              >
+                INGRESADO A BODEGA FIFO ({voucher.totalUnits} UDS)
+              </div>
+            )}
+
+            {voucher.type === 'return_refund' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  borderRadius: '8px',
+                  padding: '7px 10px',
+                  textAlign: 'center',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  backgroundColor: '#fef2f2',
+                  color: '#b91c1c',
+                  border: '1.5px solid #f59e0b',
+                }}
+              >
+                DEVOLUCIÓN · REINGRESO A STOCK FIFO
+              </div>
+            )}
+
+            {voucher.type === 'exchange_item' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  borderRadius: '8px',
+                  padding: '7px 10px',
+                  textAlign: 'center',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  backgroundColor: '#e0f2fe',
+                  color: '#0369a1',
+                  border: '1.5px solid #38bdf8',
+                }}
+              >
+                CAMBIO · PERMUTA DE INVENTARIO FIFO
+              </div>
+            )}
+
+            {voucher.type === 'capital_injection' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  borderRadius: '8px',
+                  padding: '7px 10px',
+                  textAlign: 'center',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  backgroundColor: '#ecfdf5',
+                  color: '#047857',
+                  border: '1.5px solid #10b981',
+                }}
+              >
+                INGRESO DE CAPITAL (+$)
               </div>
             )}
 
@@ -473,7 +604,7 @@ export function VoucherReceiptModal({
                   border: '1.5px solid #38bdf8',
                 }}
               >
-                DESEMBOLSO A SOCIO
+                DESEMBOLSO A SOCIO (-$)
               </div>
             )}
 
@@ -491,7 +622,7 @@ export function VoucherReceiptModal({
                   border: '1.5px solid #38bdf8',
                 }}
               >
-                CAPITAL REINVERTIDO EN EMPRESA
+                CAPITAL REINVERTIDO (+$)
               </div>
             )}
 
@@ -513,7 +644,7 @@ export function VoucherReceiptModal({
               </div>
             )}
 
-            {/* Meta Fecha & Operador */}
+            {/* Metadatos comunes + específicos */}
             <div
               style={{
                 marginTop: '10px',
@@ -583,10 +714,240 @@ export function VoucherReceiptModal({
                   )}
                   <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed #cbd5e1' }}>
                     <div style={{ color: '#64748b', fontWeight: 700, fontSize: '10px', marginBottom: '2px' }}>
-                      REFERENCIA DE VENTA ORIGINAL
+                      FACTURA / VENTA ASOCIADA
                     </div>
                     <div style={{ color: '#0f172a', fontWeight: 600, fontSize: '11px', wordBreak: 'break-word' }}>
                       {voucher.saleReference}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {(voucher.type === 'purchase_direct' ||
+                voucher.type === 'purchase_transit' ||
+                voucher.type === 'purchase_received') && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Operador:</span>
+                    <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
+                      {voucher.operatorName}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Lote / Referencia:</span>
+                    <span style={{ color: '#0f172a', fontWeight: 800, textAlign: 'right' }}>
+                      {voucher.referenceName}
+                    </span>
+                  </div>
+                  {voucher.supplier && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        marginBottom: '5px',
+                      }}
+                    >
+                      <span style={{ color: '#64748b', fontWeight: 600 }}>Proveedor:</span>
+                      <span style={{ color: '#334155', fontWeight: 700, textAlign: 'right' }}>
+                        {voucher.supplier}
+                      </span>
+                    </div>
+                  )}
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Modalidad:</span>
+                    <span style={{ color: '#0284c7', fontWeight: 800, textAlign: 'right' }}>
+                      {voucher.type === 'purchase_direct'
+                        ? `Compra Directa · ${voucher.shippingType}`
+                        : voucher.modalityLabel}
+                    </span>
+                  </div>
+                  {voucher.type === 'purchase_direct' && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                      }}
+                    >
+                      <span style={{ color: '#64748b', fontWeight: 600 }}>Ingreso a bodega:</span>
+                      <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
+                        {voucher.receivedDate}
+                      </span>
+                    </div>
+                  )}
+                  {voucher.type === 'purchase_transit' && (
+                    <>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          marginBottom: '5px',
+                        }}
+                      >
+                        <span style={{ color: '#64748b', fontWeight: 600 }}>Fecha orden:</span>
+                        <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
+                          {voucher.entryDate}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                        }}
+                      >
+                        <span style={{ color: '#64748b', fontWeight: 600 }}>Llegada estimada:</span>
+                        <span style={{ color: '#b45309', fontWeight: 800, textAlign: 'right' }}>
+                          {voucher.estimatedArrivalDate || 'Por confirmar'}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                  {voucher.type === 'purchase_received' && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                      }}
+                    >
+                      <span style={{ color: '#64748b', fontWeight: 600 }}>Tránsito:</span>
+                      <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
+                        {voucher.entryDate} → {voucher.receivedDate} ({voucher.elapsedDays}d)
+                      </span>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {(voucher.type === 'return_refund' || voucher.type === 'exchange_item') && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Operador:</span>
+                    <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
+                      {voucher.operatorName}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Cliente:</span>
+                    <span style={{ color: '#0f172a', fontWeight: 800, textAlign: 'right' }}>
+                      {voucher.customerName}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Factura original:</span>
+                    <span
+                      style={{
+                        color: '#0284c7',
+                        fontWeight: 800,
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      {voucher.invoiceReference}
+                    </span>
+                  </div>
+                  <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed #cbd5e1' }}>
+                    <div style={{ color: '#64748b', fontWeight: 700, fontSize: '10px', marginBottom: '2px' }}>
+                      MOTIVO
+                    </div>
+                    <div style={{ color: '#0f172a', fontWeight: 600, fontSize: '11px', wordBreak: 'break-word' }}>
+                      {voucher.reason}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {voucher.type === 'capital_injection' && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Registrado por:</span>
+                    <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
+                      {voucher.operatorName}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Aportante / Origen:</span>
+                    <span style={{ color: '#0f172a', fontWeight: 800, textAlign: 'right' }}>
+                      {voucher.contributor}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Vía de ingreso:</span>
+                    <span style={{ color: '#334155', fontWeight: 700, textAlign: 'right' }}>
+                      {voucher.paymentMethod}
+                    </span>
+                  </div>
+                  <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed #cbd5e1' }}>
+                    <div style={{ color: '#64748b', fontWeight: 700, fontSize: '10px', marginBottom: '2px' }}>
+                      CONCEPTO DEL APORTE
+                    </div>
+                    <div style={{ color: '#0f172a', fontWeight: 700, fontSize: '11px', wordBreak: 'break-word' }}>
+                      {voucher.concept}
                     </div>
                   </div>
                 </>
@@ -740,6 +1101,190 @@ export function VoucherReceiptModal({
               )}
             </div>
 
+            {/* Tabla compacta de prendas (Compras / Importaciones / Recepción) */}
+            {(voucher.type === 'purchase_direct' ||
+              voucher.type === 'purchase_transit' ||
+              voucher.type === 'purchase_received') && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '10px',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    backgroundColor: '#0f172a',
+                    color: '#ffffff',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    padding: '6px 10px',
+                    fontSize: '9px',
+                    fontWeight: 800,
+                    letterSpacing: '0.03em',
+                  }}
+                >
+                  <span style={{ flex: 1 }}>PRENDA / TALLA</span>
+                  <span style={{ width: '36px', textAlign: 'center' }}>CANT</span>
+                  <span style={{ width: '62px', textAlign: 'right' }}>
+                    {voucher.type === 'purchase_received' ? 'PUESTO' : 'COSTO'}
+                  </span>
+                  <span style={{ width: '68px', textAlign: 'right' }}>SUBTOTAL</span>
+                </div>
+                {voucher.items.map((item, idx) => (
+                  <div
+                    key={`${item.modelLabel}-${item.size}-${idx}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '6px 10px',
+                      fontSize: '10px',
+                      backgroundColor: idx % 2 === 0 ? '#ffffff' : '#f8fafc',
+                      borderTop: idx === 0 ? 'none' : '1px solid #e2e8f0',
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0, paddingRight: '6px' }}>
+                      <div style={{ fontWeight: 700, color: '#0f172a', wordBreak: 'break-word' }}>
+                        {item.modelLabel}
+                      </div>
+                      <div style={{ fontSize: '9px', color: '#0284c7', fontWeight: 700 }}>
+                        Talla {item.size}
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        width: '36px',
+                        textAlign: 'center',
+                        fontWeight: 800,
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      {item.quantity}
+                    </span>
+                    <span
+                      style={{
+                        width: '62px',
+                        textAlign: 'right',
+                        color: '#334155',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      {formatUSD(
+                        voucher.type === 'purchase_received'
+                          ? (item.landedUnitCost ?? item.unitCost)
+                          : item.unitCost,
+                      )}
+                    </span>
+                    <span
+                      style={{
+                        width: '68px',
+                        textAlign: 'right',
+                        fontWeight: 700,
+                        color: '#0f172a',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      {formatUSD(item.subtotal)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Bloques de movimiento de inventario para Devolución / Cambio */}
+            {voucher.type === 'return_refund' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  backgroundColor: '#fffbeb',
+                  border: '1px solid #fcd34d',
+                  borderRadius: '10px',
+                  padding: '9px 12px',
+                  fontSize: '11px',
+                }}
+              >
+                <div style={{ fontSize: '10px', fontWeight: 800, color: '#92400e', marginBottom: '3px' }}>
+                  PRENDA QUE REINGRESA A BODEGA (FIFO)
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                  <span style={{ fontWeight: 700, color: '#0f172a' }}>
+                    +{voucher.returnedQuantity}x {voucher.returnedModelLabel} · Talla {voucher.returnedSize}
+                  </span>
+                  <span
+                    style={{
+                      fontWeight: 800,
+                      color: '#0f172a',
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    }}
+                  >
+                    {formatUSD(voucher.returnedUnitPrice)}/ud
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {voucher.type === 'exchange_item' && (
+              <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div
+                  style={{
+                    backgroundColor: '#ecfdf5',
+                    border: '1px solid #6ee7b7',
+                    borderRadius: '9px',
+                    padding: '8px 11px',
+                    fontSize: '11px',
+                  }}
+                >
+                  <div style={{ fontSize: '9px', fontWeight: 800, color: '#047857', marginBottom: '2px' }}>
+                    ENTRA A BODEGA (DEVUELTA AL STOCK FIFO)
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                    <span style={{ fontWeight: 700, color: '#0f172a' }}>
+                      +{voucher.returnedQuantity}x {voucher.returnedModelLabel} · Talla {voucher.returnedSize}
+                    </span>
+                    <span
+                      style={{
+                        fontWeight: 700,
+                        color: '#047857',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      {formatUSD(voucher.returnedTotal)}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    backgroundColor: '#eff6ff',
+                    border: '1px solid #38bdf8',
+                    borderRadius: '9px',
+                    padding: '8px 11px',
+                    fontSize: '11px',
+                  }}
+                >
+                  <div style={{ fontSize: '9px', fontWeight: 800, color: '#0369a1', marginBottom: '2px' }}>
+                    SALE DE BODEGA (ENTREGADA AL CLIENTE)
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                    <span style={{ fontWeight: 700, color: '#0f172a' }}>
+                      -{voucher.replacementQuantity}x {voucher.replacementModelLabel} · Talla {voucher.replacementSize}
+                    </span>
+                    <span
+                      style={{
+                        fontWeight: 700,
+                        color: '#0369a1',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      {formatUSD(voucher.replacementTotal)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Desglose Financiero */}
             <div
               style={{
@@ -819,7 +1364,7 @@ export function VoucherReceiptModal({
                           color: '#047857',
                         }}
                       >
-                        {formatUSD(safeNonNegAmount(voucher.paidAmount))}
+                        {formatVoucherSignedAmount('+', voucher.paidAmount)}
                       </span>
                     </div>
                     <div
@@ -833,7 +1378,7 @@ export function VoucherReceiptModal({
                       }}
                     >
                       <span>Método: {voucher.paymentMethod}</span>
-                      {showBcvEquivalent && voucher.bcvRate && (
+                      {showCxcBcv && voucher.bcvRate && (
                         <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
                           {formatVES(safeNonNegAmount(voucher.paidAmount) * voucher.bcvRate)} BCV
                         </span>
@@ -864,6 +1409,355 @@ export function VoucherReceiptModal({
                 </>
               )}
 
+              {voucher.type === 'purchase_direct' && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'baseline',
+                      paddingBottom: '8px',
+                      borderBottom: '1px solid #cbd5e1',
+                    }}
+                  >
+                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>
+                      Total Pagado
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: '18px',
+                        fontWeight: 800,
+                        color: '#b91c1c',
+                      }}
+                    >
+                      {formatVoucherSignedAmount('-', voucher.totalPaid)}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: '11px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Fondo debitado:</span>
+                    <span style={{ color: '#0284c7', fontWeight: 800 }}>
+                      {voucher.debitedFundLabel}
+                    </span>
+                  </div>
+                </>
+              )}
+
+              {voucher.type === 'purchase_transit' && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'baseline',
+                      paddingBottom: '8px',
+                      borderBottom: '1px solid #cbd5e1',
+                    }}
+                  >
+                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>
+                      Inversión en Fábrica Pagada
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: '18px',
+                        fontWeight: 800,
+                        color: '#b91c1c',
+                      }}
+                    >
+                      {formatVoucherSignedAmount('-', voucher.totalFactoryPaid)}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
+                      fontSize: '11px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#64748b', fontWeight: 600 }}>Flete estimado (pendiente):</span>
+                      <span
+                        style={{
+                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                          fontWeight: 700,
+                          color: '#334155',
+                        }}
+                      >
+                        {formatUSD(safeNonNegAmount(voucher.estimatedFreightCost))} USDT
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#64748b', fontWeight: 600 }}>Fondo debitado:</span>
+                      <span style={{ color: '#0284c7', fontWeight: 800 }}>
+                        {voucher.debitedFundLabel}
+                      </span>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {voucher.type === 'purchase_received' && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: '11px',
+                      color: '#475569',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span>Costo Fábrica</span>
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontWeight: 700,
+                        color: '#0f172a',
+                      }}
+                    >
+                      {formatUSD(safeNonNegAmount(voucher.totalFactoryCost))} USDT
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: '11px',
+                      color: '#475569',
+                      marginBottom: '8px',
+                    }}
+                  >
+                    <span>
+                      + Flete Internacional Prorrateado ({formatUSD(safeNonNegAmount(voucher.freightPerUnit))}/ud)
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontWeight: 700,
+                        color: '#0284c7',
+                      }}
+                    >
+                      {formatUSD(safeNonNegAmount(voucher.totalFreightCost))} USDT
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'baseline',
+                      paddingTop: '8px',
+                      borderTop: '1px solid #cbd5e1',
+                    }}
+                  >
+                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>
+                      = Costo Base Final
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: '18px',
+                        fontWeight: 800,
+                        color: '#b91c1c',
+                      }}
+                    >
+                      {formatVoucherSignedAmount('-', voucher.totalLandedCost)}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      marginTop: '6px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: '10px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Fondo debitado:</span>
+                    <span style={{ color: '#334155', fontWeight: 700 }}>
+                      {voucher.debitedFundLabel}
+                    </span>
+                  </div>
+                </>
+              )}
+
+              {voucher.type === 'return_refund' && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'baseline',
+                      paddingBottom: '8px',
+                      borderBottom: '1px solid #cbd5e1',
+                    }}
+                  >
+                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>
+                      Monto Reembolsado
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: '18px',
+                        fontWeight: 800,
+                        color: '#b91c1c',
+                      }}
+                    >
+                      {formatVoucherSignedAmount('-', voucher.refundedAmount)}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: '10px',
+                      color: '#0284c7',
+                      fontWeight: 700,
+                    }}
+                  >
+                    <span>Vía de reembolso: {voucher.paymentMethod}</span>
+                    {showReturnBcv && voucher.bcvRate && (
+                      <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                        {formatVES(safeNonNegAmount(voucher.refundedAmount) * voucher.bcvRate)} BCV
+                      </span>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {voucher.type === 'exchange_item' && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'baseline',
+                      paddingBottom: '8px',
+                      borderBottom: '1px solid #cbd5e1',
+                    }}
+                  >
+                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>
+                      {safeNumber(voucher.differenceUsd) > 0
+                        ? 'Diferencia Cobrada al Cliente'
+                        : safeNumber(voucher.differenceUsd) < 0
+                          ? 'Diferencia Reembolsada'
+                          : 'Ajuste Monetario'}
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: '17px',
+                        fontWeight: 800,
+                        color:
+                          safeNumber(voucher.differenceUsd) > 0
+                            ? '#047857'
+                            : safeNumber(voucher.differenceUsd) < 0
+                              ? '#b91c1c'
+                              : '#0f172a',
+                      }}
+                    >
+                      {safeNumber(voucher.differenceUsd) === 0
+                        ? '$0.00 SIN DIFERENCIA'
+                        : formatVoucherNetAmount(voucher.differenceUsd)}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: '10px',
+                      color: '#0284c7',
+                      fontWeight: 700,
+                    }}
+                  >
+                    <span>Vía: {voucher.paymentMethod}</span>
+                    {showReturnBcv && voucher.bcvRate && safeNumber(voucher.differenceUsd) !== 0 && (
+                      <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                        {formatVES(Math.abs(safeNumber(voucher.differenceUsd)) * voucher.bcvRate)} BCV
+                      </span>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {voucher.type === 'capital_injection' && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'baseline',
+                      paddingBottom: '8px',
+                      borderBottom: '1px solid #cbd5e1',
+                    }}
+                  >
+                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>
+                      Monto Inyectado
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: '19px',
+                        fontWeight: 800,
+                        color: '#047857',
+                      }}
+                    >
+                      {formatVoucherSignedAmount('+', voucher.amount)}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      fontSize: '11px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '5px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                      <span style={{ color: '#64748b', fontWeight: 600 }}>Destino contable:</span>
+                      <span style={{ color: '#0284c7', fontWeight: 800, textAlign: 'right' }}>
+                        {voucher.destinationLabel}
+                      </span>
+                    </div>
+                    {voucher.resultingCashBalance !== undefined && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          paddingTop: '4px',
+                          borderTop: '1px dashed #cbd5e1',
+                        }}
+                      >
+                        <span style={{ color: '#64748b', fontWeight: 700 }}>
+                          Saldo Resultante en Caja:
+                        </span>
+                        <span
+                          style={{
+                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                            fontWeight: 800,
+                            color: '#0f172a',
+                          }}
+                        >
+                          {formatUSD(safeNonNegAmount(voucher.resultingCashBalance))} USDT
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
               {voucher.type === 'partner_payout' && (
                 <>
                   {voucher.previousBalance !== undefined && (
@@ -884,7 +1778,7 @@ export function VoucherReceiptModal({
                           color: '#0f172a',
                         }}
                       >
-                        {formatUSD(voucher.previousBalance)} USDT
+                        {formatUSD(safeNonNegAmount(voucher.previousBalance))} USDT
                       </span>
                     </div>
                   )}
@@ -916,7 +1810,7 @@ export function VoucherReceiptModal({
                         color: '#b91c1c',
                       }}
                     >
-                      -{formatUSD(Math.abs(safeNonNegAmount(voucher.paidAmount)))} USDT
+                      {formatVoucherSignedAmount('-', voucher.paidAmount)}
                     </span>
                   </div>
 
@@ -1077,7 +1971,7 @@ export function VoucherReceiptModal({
                             color: '#0f172a',
                           }}
                         >
-                          {formatUSD(voucher.resultingCashBalance)} USDT
+                          {formatUSD(safeNonNegAmount(voucher.resultingCashBalance))} USDT
                         </span>
                       </div>
                     )}
@@ -1123,27 +2017,41 @@ export function VoucherReceiptModal({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-slate-800 px-4 py-3 sm:px-5">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-800 px-4 py-3 sm:px-5">
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[40px] rounded-lg border border-slate-700 bg-[#080E1C] px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="min-h-[40px] rounded-lg border border-slate-700 bg-[#080E1C] px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
           >
             Cerrar
           </button>
           <button
             type="button"
+            data-testid="btn-share-voucher-jpg"
+            disabled={isExporting !== null}
+            onClick={() => void handleShareJpg()}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-sky-500/50 bg-[#080E1C] px-3.5 py-2 text-xs font-semibold text-sky-300 transition-colors hover:bg-sky-500/15 hover:text-white disabled:opacity-60"
+          >
+            {isExporting === 'share' ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Share2 className="h-4 w-4" aria-hidden="true" />
+            )}
+            {isExporting === 'share' ? 'Preparando...' : 'Compartir'}
+          </button>
+          <button
+            type="button"
             data-testid="btn-download-voucher-jpg"
-            disabled={isDownloading}
+            disabled={isExporting !== null}
             onClick={() => void handleDownloadJpg()}
             className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#38bdf8] px-4 py-2 text-xs font-bold text-slate-950 transition-colors hover:bg-sky-300 disabled:opacity-60"
           >
-            {isDownloading ? (
+            {isExporting === 'download' ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
               <Download className="h-4 w-4" aria-hidden="true" />
             )}
-            {isDownloading ? 'Generando .JPG...' : 'Descargar Comprobante (.JPG)'}
+            {isExporting === 'download' ? 'Generando .JPG...' : 'Descargar JPG'}
           </button>
         </div>
       </div>

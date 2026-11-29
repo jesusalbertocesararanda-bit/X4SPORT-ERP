@@ -11,6 +11,7 @@ import {
   Lock,
   PackageCheck,
   Plus,
+  Receipt,
   Search,
   ShoppingCart,
   Trash2,
@@ -22,6 +23,7 @@ import { getDefaultSalePrice } from '../data/initialState';
 import type {
   AlertThresholdsConfig,
   AppState,
+  BrandIdentityConfig,
   JerseySize,
   JerseyVersion,
   PurchaseBatchRecord,
@@ -30,6 +32,7 @@ import type {
   ShippingType,
   TeamCategory,
 } from '../types/erp';
+import type { ERPUser } from '../utils/auth';
 import type {
   ReceiveImportBatchInput,
   RegisterImportBatchInput,
@@ -61,6 +64,11 @@ import {
   parseCatalogImageList,
   resolveModelPhotoAnywhere,
 } from '../utils/publicCatalog';
+import {
+  buildPurchaseVoucher,
+  type VoucherReceiptData,
+} from '../utils/voucherBuilders';
+import { VoucherReceiptModal } from './VoucherReceiptModal';
 
 export interface RegisterImportBatchWithPhotosInput extends RegisterImportBatchInput {
   modelPhotos?: Record<
@@ -77,6 +85,8 @@ export interface PurchaseOperationOutcome {
 
 interface PurchasesViewProps {
   state: AppState;
+  currentUser?: ERPUser | null;
+  brandIdentity?: BrandIdentityConfig;
   activeSection?: 'create' | 'transit';
   alertThresholds?: AlertThresholdsConfig;
   calendarAuth?: GoogleCalendarAuthState;
@@ -145,6 +155,8 @@ function normalizeModelSearchText(value: string): string {
 
 export function PurchasesView({
   state,
+  currentUser,
+  brandIdentity,
   activeSection,
   alertThresholds,
   calendarAuth,
@@ -156,6 +168,9 @@ export function PurchasesView({
   onReceiveImportBatch,
 }: PurchasesViewProps) {
   const todayStr = getTodayLocalDateIso();
+  const operatorName = currentUser?.name?.trim() || 'Jesús César';
+  const [activeVoucher, setActiveVoucher] =
+    useState<VoucherReceiptData | null>(null);
 
   const [subView, setSubView] = useState<PurchasesSubView>(activeSection ?? 'all');
 
@@ -889,6 +904,10 @@ export function PurchasesView({
         res.createdBatch &&
         shouldSchedulePurchaseCalendarEvent(res.createdBatch);
 
+      if (res.createdBatch) {
+        setActiveVoucher(buildPurchaseVoucher(res.createdBatch, operatorName));
+      }
+
       setFeedback({
         type: 'success',
         text: isDirect
@@ -1103,6 +1122,10 @@ export function PurchasesView({
           : diff > 0
             ? `ajuste adicional de +${formatUSD(diff)} descontado`
             : `reembolso de ${formatUSD(Math.abs(diff))} devuelto`;
+
+      if (res.createdBatch) {
+        setActiveVoucher(buildPurchaseVoucher(res.createdBatch, operatorName));
+      }
 
       setFeedback({
         type: 'success',
@@ -2768,15 +2791,30 @@ export function PurchasesView({
                         </p>
                       </div>
 
-                      <button
-                        type="button"
-                        data-testid={`btn-open-receive-${batch.id}`}
-                        onClick={() => openReceiveModal(batch)}
-                        className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-                      >
-                        <PackageCheck className="h-4 w-4" aria-hidden="true" />
-                        Confirmar Recepción
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          data-testid={`btn-purchase-voucher-${batch.id}`}
+                          title="Ver / descargar orden en tránsito .JPG"
+                          aria-label={`Ver comprobante de orden en tránsito ${batch.referenceName}`}
+                          onClick={() =>
+                            setActiveVoucher(buildPurchaseVoucher(batch, operatorName))
+                          }
+                          className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white whitespace-nowrap"
+                        >
+                          <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
+                          JPG
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`btn-open-receive-${batch.id}`}
+                          onClick={() => openReceiveModal(batch)}
+                          className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                        >
+                          <PackageCheck className="h-4 w-4" aria-hidden="true" />
+                          Confirmar Recepción
+                        </button>
+                      </div>
                     </div>
 
                     <div className="overflow-x-auto rounded-lg border border-slate-800/80 bg-[#080E1C] px-4 py-2.5">
@@ -2854,6 +2892,7 @@ export function PurchasesView({
                       <th className="px-4 py-3 text-right">Fábrica</th>
                       <th className="px-4 py-3 text-right">Flete Real</th>
                       <th className="px-4 py-3 text-right">Total Lote</th>
+                      <th className="px-4 py-3 text-right">Comprobante</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
@@ -2985,6 +3024,21 @@ export function PurchasesView({
                           <td className="px-4 py-3 text-right font-mono-num font-bold text-red-300 whitespace-nowrap">
                             -{formatUSD(b.totalLandedCost)}
                           </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              data-testid={`btn-purchase-voucher-${b.id}`}
+                              title="Ver / descargar comprobante .JPG"
+                              aria-label={`Ver comprobante de compra ${b.referenceName}`}
+                              onClick={() =>
+                                setActiveVoucher(buildPurchaseVoucher(b, operatorName))
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                            >
+                              <Receipt className="h-3 w-3" aria-hidden="true" />
+                              JPG
+                            </button>
+                          </td>
                         </tr>
                       );
                     })}
@@ -3038,9 +3092,24 @@ export function PurchasesView({
                               : `Recibido en ${dias} ${dias === 1 ? 'día' : 'días'} · ${b.shippingType}`}
                           </span>
                         </div>
-                        <span className="font-mono-num text-sm font-bold text-red-300 shrink-0">
-                          -{formatUSD(b.totalLandedCost)}
-                        </span>
+                        <div className="flex flex-col items-end gap-1.5 shrink-0">
+                          <span className="font-mono-num text-sm font-bold text-red-300">
+                            -{formatUSD(b.totalLandedCost)}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`btn-purchase-voucher-mobile-${b.id}`}
+                            title="Ver / descargar comprobante .JPG"
+                            aria-label={`Ver comprobante de compra ${b.referenceName}`}
+                            onClick={() =>
+                              setActiveVoucher(buildPurchaseVoucher(b, operatorName))
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                          >
+                            <Receipt className="h-3 w-3" aria-hidden="true" />
+                            JPG
+                          </button>
+                        </div>
                       </div>
                       <ul className="space-y-1 text-slate-300">
                         {b.items.map((item, idx) => (
@@ -3442,6 +3511,12 @@ export function PurchasesView({
           </div>
         </div>
       )}
+
+      <VoucherReceiptModal
+        voucher={activeVoucher}
+        brandIdentity={brandIdentity}
+        onClose={() => setActiveVoucher(null)}
+      />
     </div>
   );
 }

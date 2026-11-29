@@ -3,16 +3,20 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   Loader2,
+  Receipt,
   RotateCcw,
   Search,
   X,
 } from 'lucide-react';
 import type {
   AppState,
+  BrandIdentityConfig,
+  ReturnExchangeRecord,
   ReturnExchangeType,
   SaleRecord,
   SinglePaymentMethod,
 } from '../types/erp';
+import type { ERPUser } from '../utils/auth';
 import type { ProcessReturnExchangeInput } from '../utils/finance';
 import {
   compareJerseySizes,
@@ -23,12 +27,29 @@ import {
   normalizeVersionDisplay,
   round2,
 } from '../utils/finance';
+import {
+  buildReturnOrExchangeVoucher,
+  type VoucherReceiptData,
+} from '../utils/voucherBuilders';
+import { VoucherReceiptModal } from './VoucherReceiptModal';
 
 interface ReturnsViewProps {
   state: AppState;
+  currentUser?: ERPUser | null;
+  brandIdentity?: BrandIdentityConfig;
   onProcessReturnOrExchange: (
     input: ProcessReturnExchangeInput,
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  ) =>
+    | Promise<{
+        ok: boolean;
+        error?: string;
+        createdReturn?: ReturnExchangeRecord;
+      }>
+    | {
+        ok: boolean;
+        error?: string;
+        createdReturn?: ReturnExchangeRecord;
+      };
 }
 
 const SINGLE_PAYMENT_METHODS: SinglePaymentMethod[] = [
@@ -55,6 +76,8 @@ function formatSaleDisplayDate(sale: SaleRecord): string {
 
 export function ReturnsView({
   state,
+  currentUser,
+  brandIdentity,
   onProcessReturnOrExchange,
 }: ReturnsViewProps) {
   const [operationType, setOperationType] =
@@ -80,10 +103,14 @@ export function ReturnsView({
   const [customerName, setCustomerName] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [draftOpId, setDraftOpId] = useState<string>(() => createReturnOpId());
+  const [activeVoucher, setActiveVoucher] =
+    useState<VoucherReceiptData | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  const operatorName = currentUser?.name?.trim() || 'Jesús César';
 
   const allCatalogSkus = useMemo(
     () =>
@@ -270,6 +297,54 @@ export function ReturnsView({
         });
         return;
       }
+
+      const returnedItemMeta = allCatalogSkus.find(
+        (s) => s.id === effectiveReturnedSkuId,
+      );
+      const fallbackRecord: ReturnExchangeRecord = {
+        id: draftOpId,
+        type: operationType,
+        saleId: selectedSale?.id,
+        invoiceNumber: selectedSale?.invoiceNumber,
+        returnedSkuId: effectiveReturnedSkuId,
+        returnedModelLabel: returnedItemMeta?.model ?? 'Prenda devuelta',
+        returnedVersion: returnedItemMeta?.version ?? 'Fans',
+        returnedSize: returnedItemMeta?.size ?? 'M',
+        returnedQuantity: parsedRetQty,
+        returnedUnitPrice: parsedRetPrice,
+        returnedTotal,
+        ...(operationType === 'Cambio'
+          ? {
+              replacementSkuId: effectiveReplacementSkuId,
+              replacementModelLabel:
+                activeReplacementSku?.model ?? 'Prenda reemplazo',
+              replacementVersion: activeReplacementSku?.version ?? 'Fans',
+              replacementSize: activeReplacementSku?.size ?? 'M',
+              replacementQuantity: parsedRepQty,
+              replacementUnitPrice: effectiveReplacementPrice,
+              replacementTotal,
+            }
+          : {}),
+        differenceUsd,
+        paymentMethod,
+        reason:
+          reason.trim() ||
+          (operationType === 'Cambio'
+            ? 'Cambio de talla o modelo'
+            : 'Devolución de mercancía'),
+        customerName:
+          customerName.trim() || selectedSale?.customerName || 'Cliente Mostrador',
+        clientOperationId: draftOpId,
+        createdAt: new Date().toISOString(),
+      };
+
+      const confirmedRecord = res.createdReturn ?? fallbackRecord;
+      setActiveVoucher(
+        buildReturnOrExchangeVoucher(confirmedRecord, {
+          operatorName,
+          bcvRate: state.exchangeRates.bcv,
+        }),
+      );
 
       setReason('');
       setSelectedSaleId('');
@@ -860,6 +935,7 @@ export function ReturnsView({
                   <th className="px-4 py-3">Prenda Reemplazo</th>
                   <th className="px-4 py-3">Motivo</th>
                   <th className="px-4 py-3 text-right">Diferencia (USDT)</th>
+                  <th className="px-4 py-3 text-right">Comprobante</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -945,6 +1021,26 @@ export function ReturnsView({
                         {rec.paymentMethod}
                       </span>
                     </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        data-testid={`btn-return-voucher-${rec.id}`}
+                        title="Ver / descargar comprobante .JPG"
+                        aria-label={`Ver comprobante de ${rec.type} ${rec.returnedModelLabel}`}
+                        onClick={() =>
+                          setActiveVoucher(
+                            buildReturnOrExchangeVoucher(rec, {
+                              operatorName,
+                              bcvRate: state.exchangeRates.bcv,
+                            }),
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                      >
+                        <Receipt className="h-3 w-3" aria-hidden="true" />
+                        JPG
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -952,6 +1048,12 @@ export function ReturnsView({
           </div>
         )}
       </section>
+
+      <VoucherReceiptModal
+        voucher={activeVoucher}
+        brandIdentity={brandIdentity}
+        onClose={() => setActiveVoucher(null)}
+      />
     </div>
   );
 }

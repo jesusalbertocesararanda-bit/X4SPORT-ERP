@@ -12,6 +12,7 @@ import {
   Percent,
   Plus,
   Search,
+  Share2,
   ShoppingBag,
   Star,
   Tag,
@@ -2787,6 +2788,42 @@ export function SalesView({
                 className="min-h-[40px] rounded-lg border border-slate-700 bg-[#080E1C] px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
               >
                 Cerrar
+              </button>
+              <button
+                type="button"
+                data-testid="btn-share-receipt-jpg"
+                onClick={() => {
+                  const filename = `${(receiptPreview.sale.invoiceNumber || receiptPreview.sale.id).replace(/^#/, 'Factura-')}.jpg`;
+                  void (async () => {
+                    try {
+                      const response = await fetch(receiptPreview.dataUrl);
+                      const blob = await response.blob();
+                      const file = new File([blob], filename, { type: 'image/jpeg' });
+                      if (
+                        typeof navigator !== 'undefined' &&
+                        typeof navigator.share === 'function' &&
+                        (typeof navigator.canShare !== 'function' ||
+                          navigator.canShare({ files: [file] }))
+                      ) {
+                        await navigator.share({
+                          files: [file],
+                          title: `Factura ${receiptPreview.sale.invoiceNumber || receiptPreview.sale.id}`,
+                          text: `Comprobante de compra X4SPORT ${receiptPreview.sale.invoiceNumber || ''}`.trim(),
+                        });
+                        return;
+                      }
+                    } catch (err) {
+                      if (err instanceof Error && err.name === 'AbortError') {
+                        return;
+                      }
+                    }
+                    downloadJpgDataUrl(receiptPreview.dataUrl, filename);
+                  })();
+                }}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-sky-500/50 bg-[#080E1C] px-4 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/15 hover:text-white"
+              >
+                <Share2 className="h-4 w-4" aria-hidden="true" />
+                Compartir
               </button>
               <button
                 type="button"

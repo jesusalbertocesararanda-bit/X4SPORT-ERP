@@ -30,6 +30,14 @@ import {
   verifyOtpCode,
   type ERPUser,
 } from './auth';
+import {
+  authenticateWithDeviceBiometric,
+  BIOMETRIC_CREDENTIAL_STORAGE_KEY,
+  clearDeviceBiometric,
+  getRegisteredBiometricUser,
+  isBiometricAvailable,
+  registerDeviceBiometric,
+} from './biometricAuth';
 import type { AuthorizedUserRecord } from '../types/erp';
 
 test('auth: MAIN_ADMIN_EMAIL is jesusalbertocesararanda@gmail.com', () => {
@@ -735,5 +743,178 @@ test('auth: adminResetUserPassword strictly enforces admin permission and update
     }
   }
 });
+
+test('biometricAuth: registers credential in localStorage, authenticates with WebAuthn mock, and clears device link', async () => {
+  const store = new Map<string, string>();
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const rawCredentialBytes = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80]);
+
+  let capturedCreateOptions: CredentialCreationOptions | undefined;
+  let capturedGetOptions: CredentialRequestOptions | undefined;
+
+  const mockWindow = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+    PublicKeyCredential: {
+      isUserVerifyingPlatformAuthenticatorAvailable: async () => true,
+    },
+    navigator: {
+      credentials: {
+        create: async (options?: CredentialCreationOptions) => {
+          capturedCreateOptions = options;
+          return {
+            id: 'mock-cred-id',
+            type: 'public-key',
+            rawId: rawCredentialBytes.buffer,
+          };
+        },
+        get: async (options?: CredentialRequestOptions) => {
+          capturedGetOptions = options;
+          return {
+            id: 'mock-cred-id',
+            type: 'public-key',
+            rawId: rawCredentialBytes.buffer,
+          };
+        },
+      },
+    },
+  };
+
+  (globalThis as { window?: unknown }).window = mockWindow;
+
+  try {
+    assert.equal(await isBiometricAvailable(), true);
+    assert.equal(getRegisteredBiometricUser(), null);
+
+    const regResult = await registerDeviceBiometric({
+      id: 'user-jesus-main',
+      name: 'Jesús César',
+      username: MAIN_ADMIN_EMAIL,
+    });
+
+    assert.equal(regResult.ok, true);
+    if (!regResult.ok) return;
+
+    assert.equal(regResult.data.userId, 'user-jesus-main');
+    assert.equal(regResult.data.userName, 'Jesús César');
+    assert.equal(regResult.data.username, MAIN_ADMIN_EMAIL);
+    assert.ok(regResult.data.credentialId.length > 0);
+    assert.ok(regResult.data.registeredAt.length > 0);
+    assert.equal(
+      capturedCreateOptions?.publicKey?.authenticatorSelection?.userVerification,
+      'required',
+    );
+    assert.equal(
+      capturedCreateOptions?.publicKey?.authenticatorSelection?.authenticatorAttachment,
+      'platform',
+    );
+
+    const persistedRaw = store.get(BIOMETRIC_CREDENTIAL_STORAGE_KEY);
+    assert.ok(persistedRaw, 'Biometric credential must persist in localStorage');
+    const persistedUser = getRegisteredBiometricUser();
+    assert.deepEqual(persistedUser, regResult.data);
+
+    const authResult = await authenticateWithDeviceBiometric();
+    assert.equal(authResult.ok, true);
+    if (!authResult.ok) return;
+    assert.equal(authResult.data.username, MAIN_ADMIN_EMAIL);
+    assert.equal(capturedGetOptions?.publicKey?.userVerification, 'required');
+    assert.equal(capturedGetOptions?.publicKey?.allowCredentials?.length, 1);
+
+    clearDeviceBiometric();
+    assert.equal(getRegisteredBiometricUser(), null);
+    assert.equal(store.get(BIOMETRIC_CREDENTIAL_STORAGE_KEY), undefined);
+
+    const afterClear = await authenticateWithDeviceBiometric();
+    assert.equal(afterClear.ok, false);
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
+test('biometricAuth: handles NotAllowedError and SecurityError cleanly without throwing', async () => {
+  const store = new Map<string, string>();
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let errorToThrow: Error = Object.assign(new Error('User cancelled'), {
+    name: 'NotAllowedError',
+  });
+
+  const mockWindow = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+    PublicKeyCredential: {
+      isUserVerifyingPlatformAuthenticatorAvailable: async () => true,
+    },
+    navigator: {
+      credentials: {
+        create: async () => {
+          throw errorToThrow;
+        },
+        get: async () => {
+          throw errorToThrow;
+        },
+      },
+    },
+  };
+
+  (globalThis as { window?: unknown }).window = mockWindow;
+
+  try {
+    const cancelRes = await registerDeviceBiometric({
+      id: 'user-josue',
+      name: 'Josué Ojeda',
+      username: 'josue@x4sport.app',
+    });
+    assert.equal(cancelRes.ok, false);
+    if (cancelRes.ok) return;
+    assert.equal(cancelRes.code, 'NotAllowedError');
+    assert.match(cancelRes.error, /cancelada/i);
+
+    store.set(
+      BIOMETRIC_CREDENTIAL_STORAGE_KEY,
+      JSON.stringify({
+        credentialId: 'AQIDBA',
+        userId: 'user-josue',
+        userName: 'Josué Ojeda',
+        username: 'josue@x4sport.app',
+        registeredAt: '2026-11-29T12:00:00.000Z',
+      }),
+    );
+
+    errorToThrow = Object.assign(new Error('Blocked in iframe'), {
+      name: 'SecurityError',
+    });
+    const secRes = await authenticateWithDeviceBiometric();
+    assert.equal(secRes.ok, false);
+    if (secRes.ok) return;
+    assert.equal(secRes.code, 'SecurityError');
+    assert.match(secRes.error, /Cloudflare Workers|app instalada/i);
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
 
 

@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Fingerprint,
   KeyRound,
   Lock,
   Mail,
@@ -16,6 +17,7 @@ import {
   authenticateByPassword,
   clearOtpEntry,
   completeFirstTimeLogin,
+  DEFAULT_AUTHORIZED_USERS,
   findAuthorizedUser,
   generateOtpCode,
   isAiStudioPreviewEnvironment,
@@ -26,9 +28,16 @@ import {
   verifyOtpCode,
   type ERPUser,
 } from '../utils/auth';
+import {
+  authenticateWithDeviceBiometric,
+  clearDeviceBiometric,
+  getRegisteredBiometricUser,
+  isBiometricAvailable,
+  type RegisteredBiometricUser,
+} from '../utils/biometricAuth';
 
 interface LoginModalProps {
-  onLoginSuccess: (user: ERPUser) => void;
+  onLoginSuccess: (user: ERPUser, method?: 'password' | 'otp' | 'biometric') => void;
   authorizedUsers?: AuthorizedUserRecord[];
   onUpdateAuthorizedUsers?: (users: AuthorizedUserRecord[]) => void;
   otpEmailConfig?: OtpEmailConfig;
@@ -57,8 +66,84 @@ export function LoginModal({
     code: string;
     message: string;
   } | null>(null);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [registeredBiometric, setRegisteredBiometric] =
+    useState<RegisteredBiometricUser | null>(() => getRegisteredBiometricUser());
+  const [biometricLoading, setBiometricLoading] = useState(false);
 
   const inPreview = isAiStudioPreviewEnvironment();
+
+  useEffect(() => {
+    let active = true;
+    void isBiometricAvailable().then((available) => {
+      if (!active) return;
+      setBiometricAvailable(available);
+      if (available) {
+        setRegisteredBiometric(getRegisteredBiometricUser());
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleBiometricLogin = async () => {
+    setError(null);
+    setInfoMessage(null);
+    setTemporaryOtpNotice(null);
+    setBiometricLoading(true);
+
+    try {
+      const authResult = await authenticateWithDeviceBiometric();
+      if (!authResult.ok) {
+        setError(authResult.error);
+        return;
+      }
+
+      const linked = authResult.data;
+      const record =
+        findAuthorizedUser(linked.username, authorizedUsers) ??
+        authorizedUsers?.find((u) => u.id === linked.userId) ??
+        DEFAULT_AUTHORIZED_USERS.find((u) => u.id === linked.userId);
+
+      if (!record) {
+        setError('El usuario vinculado ya no se encuentra autorizado en el ERP.');
+        return;
+      }
+
+      if (record.firstLoginPending) {
+        setError('Este usuario requiere completar su primer ingreso con OTP y contraseña.');
+        return;
+      }
+
+      const user: ERPUser = {
+        id: record.id,
+        email: record.email,
+        name: record.name,
+        role: record.role,
+        title:
+          record.title ||
+          (record.role === 'admin' ? 'Administrador Principal' : 'Socio Operativo'),
+        phone: record.phone || '',
+        avatarBg:
+          record.avatarBg ||
+          (record.role === 'admin' ? 'bg-blue-600' : 'bg-emerald-600'),
+      };
+
+      onLoginSuccess(user, 'biometric');
+    } finally {
+      setBiometricLoading(false);
+    }
+  };
+
+  const handleUnlinkBiometric = () => {
+    clearDeviceBiometric();
+    setRegisteredBiometric(null);
+    setError(null);
+    setInfoMessage(
+      'Huella desvinculada de este equipo. Puedes iniciar sesión con correo y contraseña.',
+    );
+  };
 
   const startFirstTimeFlow = async (targetEmail: string, targetName?: string) => {
     setError(null);
@@ -141,7 +226,7 @@ export function LoginModal({
       return;
     }
 
-    onLoginSuccess(res.user);
+    onLoginSuccess(res.user, 'password');
   };
 
   const handleSendOtp = async (e: React.FormEvent) => {
@@ -243,7 +328,7 @@ export function LoginModal({
       avatarBg: record.avatarBg || (record.role === 'admin' ? 'bg-blue-600' : 'bg-emerald-600'),
     };
 
-    onLoginSuccess(user);
+    onLoginSuccess(user, 'otp');
   };
 
   const handleCompleteFirstTime = (e: React.FormEvent) => {
@@ -284,7 +369,7 @@ export function LoginModal({
       onUpdateAuthorizedUsers(result.updatedUsers);
     }
 
-    onLoginSuccess(result.user);
+    onLoginSuccess(result.user, 'password');
   };
 
   return (
@@ -308,6 +393,35 @@ export function LoginModal({
             Sistema de Autenticación Multi-Usuario y Control de Roles SAP
           </p>
         </div>
+
+        {tab !== 'first-time' && biometricAvailable && registeredBiometric && (
+          <div className="mb-5 rounded-xl border border-sky-400/30 bg-[#0D1526]/90 p-3.5">
+            <button
+              type="button"
+              data-testid="btn-biometric-login"
+              onClick={() => void handleBiometricLogin()}
+              disabled={biometricLoading || sendingOtp}
+              className="w-full min-h-[48px] flex items-center justify-center gap-2.5 rounded-xl bg-[#38bdf8] hover:bg-sky-300 text-slate-950 text-xs sm:text-sm font-bold transition-colors shadow-lg shadow-sky-400/20 disabled:opacity-60 active:scale-[0.99]"
+            >
+              <Fingerprint className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span>
+                {biometricLoading
+                  ? 'Verificando huella...'
+                  : `Ingresar con Huella · ${registeredBiometric.userName}`}
+              </span>
+            </button>
+            <div className="mt-2.5 text-center">
+              <button
+                type="button"
+                data-testid="btn-unlink-biometric"
+                onClick={handleUnlinkBiometric}
+                className="text-[11px] font-medium text-slate-400 hover:text-sky-300 underline underline-offset-2 transition-colors"
+              >
+                Cambiar de usuario / Desvincular huella de este equipo
+              </button>
+            </div>
+          </div>
+        )}
 
         {tab !== 'first-time' && (
           <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#0D1526] p-1 border border-slate-800 mb-6">
