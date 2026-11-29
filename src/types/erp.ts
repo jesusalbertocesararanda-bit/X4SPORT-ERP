@@ -153,6 +153,7 @@ export interface ReceivableItem {
   paidAmount?: number;
   installments?: ReceivableInstallment[];
   createdAt: string;
+  settledAt?: string;
   note?: string;
   saleId?: string;
   paymentMethod?: PaymentMethod;
@@ -535,6 +536,7 @@ export interface AppState {
   exchangeRates: ExchangeRates;
   inventory: InventoryItem[];
   receivables: ReceivableItem[];
+  settledReceivables?: ReceivableItem[];
   collectedReceivablesCount: number;
   sales: SaleRecord[];
   nextInvoiceSeq?: number;

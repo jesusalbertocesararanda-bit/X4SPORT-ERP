@@ -9,7 +9,7 @@ import {
   INITIAL_RECEIVABLES,
   PARTNER_SHARES,
 } from '../data/initialState';
-import { getMergedAuthorizedUsers } from './auth';
+import { AUTHORIZED_ADMIN_EMAILS, getMergedAuthorizedUsers } from './auth';
 import type {
   AlertThresholdsConfig,
   AppState,
@@ -1099,6 +1099,105 @@ function deductReversedBreakdownFromFunds(
   };
 }
 
+/**
+ * Revierte una distribución de 4 capas respetando los saldos individuales y,
+ * si alguna capa fue gastada parcialmente después del cobro, absorbe el déficit
+ * usando el puente mutuo Reposición <-> Reinversión y prorrata sobre fondos positivos.
+ */
+function deductReversedBreakdownWithBridge(
+  funds: FinancialFunds,
+  delta: FourLayerBreakdown,
+  seller: SellerName,
+): FinancialFunds {
+  let nextFunds: FinancialFunds = {
+    ...funds,
+    commissionsBySeller: { ...funds.commissionsBySeller },
+    dividendsByPartner: { ...funds.dividendsByPartner },
+  };
+
+  let uncoveredRepo = 0;
+  let uncoveredGrowth = 0;
+  let uncoveredOther = 0;
+
+  // Capa 1: Reposición
+  const reqRepo = round2(Math.max(0, delta.layer1CostRecovery));
+  if (reqRepo > 0) {
+    const availRepo = round2(Math.max(0, nextFunds.replacement));
+    const takeRepo = round2(Math.min(availRepo, reqRepo));
+    nextFunds.replacement = round2(availRepo - takeRepo);
+    uncoveredRepo = round2(reqRepo - takeRepo);
+  }
+
+  // Capa 2: Comisiones por vendedor
+  const reqComm = round2(Math.max(0, delta.layer2Commission));
+  if (!isUnassignedSeller(seller) && reqComm > 0) {
+    const partner = seller as PartnerName;
+    const availComm = round2(Math.max(0, nextFunds.commissionsBySeller[partner] ?? 0));
+    const takeComm = round2(Math.min(availComm, reqComm));
+    nextFunds.commissionsBySeller[partner] = round2(availComm - takeComm);
+    uncoveredOther = round2(uncoveredOther + (reqComm - takeComm));
+  }
+  nextFunds.commissions = round2(
+    nextFunds.commissionsBySeller.Jesús +
+      nextFunds.commissionsBySeller.Josué +
+      nextFunds.commissionsBySeller.Gabriel,
+  );
+
+  // Capa 3: Operativo y Publicidad
+  const reqOp = round2(Math.max(0, delta.layer3OperatingFund));
+  if (reqOp > 0) {
+    const availOp = round2(Math.max(0, nextFunds.operatingAndAds));
+    const takeOp = round2(Math.min(availOp, reqOp));
+    nextFunds.operatingAndAds = round2(availOp - takeOp);
+    uncoveredOther = round2(uncoveredOther + (reqOp - takeOp));
+  }
+
+  // Capa 4a: Reinversión
+  const reqGrowth = round2(Math.max(0, delta.layer4GrowthReinvestment));
+  if (reqGrowth > 0) {
+    const availGrowth = round2(Math.max(0, nextFunds.growthReinvestment));
+    const takeGrowth = round2(Math.min(availGrowth, reqGrowth));
+    nextFunds.growthReinvestment = round2(availGrowth - takeGrowth);
+    uncoveredGrowth = round2(reqGrowth - takeGrowth);
+  }
+
+  // Capa 4b: Dividendos por socio
+  (['Jesús', 'Josué', 'Gabriel'] as const).forEach((partner) => {
+    const reqDiv = round2(Math.max(0, delta.partnerSplits[partner] ?? 0));
+    if (reqDiv > 0) {
+      const availDiv = round2(Math.max(0, nextFunds.dividendsByPartner[partner] ?? 0));
+      const takeDiv = round2(Math.min(availDiv, reqDiv));
+      nextFunds.dividendsByPartner[partner] = round2(availDiv - takeDiv);
+      uncoveredOther = round2(uncoveredOther + (reqDiv - takeDiv));
+    }
+  });
+
+  // Absorción de déficits por fondos ya consumidos usando puente Reposición <-> Reinversión y prorrata
+  if (uncoveredRepo > 0) {
+    nextFunds = deductWithRepoReinvestmentBridge(
+      nextFunds,
+      'replacement',
+      uncoveredRepo,
+    );
+  }
+  if (uncoveredGrowth > 0) {
+    nextFunds = deductWithRepoReinvestmentBridge(
+      nextFunds,
+      'growthReinvestment',
+      uncoveredGrowth,
+    );
+  }
+  if (uncoveredOther > 0) {
+    nextFunds = deductWithRepoReinvestmentBridge(
+      nextFunds,
+      'growthReinvestment',
+      uncoveredOther,
+    );
+  }
+
+  return nextFunds;
+}
+
 export interface CartSaleItemInput {
   skuId: string;
   quantity: number;
@@ -2060,6 +2159,9 @@ export function voidSaleTransaction(
   const nextReceivables = state.receivables.filter(
     (r) => r.saleId !== sale.id,
   );
+  const nextSettledReceivables = state.settledReceivables
+    ? state.settledReceivables.filter((r) => r.saleId !== sale.id)
+    : undefined;
   const nextSales = state.sales.map((s) =>
     s.id === sale.id
       ? {
@@ -2080,6 +2182,9 @@ export function voidSaleTransaction(
       cashOnHand: nextCash,
       inventory: workingInventory,
       receivables: nextReceivables,
+      ...(nextSettledReceivables
+        ? { settledReceivables: nextSettledReceivables }
+        : {}),
       sales: nextSales,
       funds: nextFunds,
       movements: [
@@ -2875,6 +2980,7 @@ export function collectReceivable(
     createdAt: now,
   };
 
+  const nextInstallments = [installment, ...(target.installments ?? [])];
   const nextReceivables = isFullLiquidation
     ? state.receivables.filter((r) => r.id !== receivableId)
     : state.receivables.map((r) =>
@@ -2884,11 +2990,26 @@ export function collectReceivable(
               amount: remainingAmount,
               originalAmount,
               paidAmount: nextPaid,
-              installments: [installment, ...(r.installments ?? [])],
+              installments: nextInstallments,
               ...(opId ? { clientLastOpId: opId } : {}),
             }
           : r,
       );
+
+  const nextSettledReceivables = isFullLiquidation
+    ? [
+        {
+          ...target,
+          amount: 0,
+          originalAmount,
+          paidAmount: nextPaid,
+          installments: nextInstallments,
+          settledAt: now,
+          ...(opId ? { clientLastOpId: opId } : {}),
+        },
+        ...(state.settledReceivables ?? []).filter((r) => r.id !== receivableId),
+      ]
+    : state.settledReceivables;
 
   // Sincronizar estado de liquidación y monto abonado de la venta asociada
   const nextSales = target.saleId
@@ -2933,6 +3054,9 @@ export function collectReceivable(
     ...state,
     cashOnHand: round2(state.cashOnHand + effectivePayment),
     receivables: nextReceivables,
+    ...(nextSettledReceivables !== undefined
+      ? { settledReceivables: nextSettledReceivables }
+      : {}),
     sales: nextSales,
     collectedReceivablesCount: isFullLiquidation
       ? state.collectedReceivablesCount + 1
@@ -2951,6 +3075,208 @@ export function collectReceivable(
   };
 
   return { ok: true, state: nextState };
+}
+
+export interface RevertReceivablePaymentInput {
+  receivableId: string;
+  paymentId: string;
+  deletedBy: string;
+  actorRole?: 'admin' | 'partner';
+}
+
+/**
+ * Elimina de forma atómica un abono o pago de Cuenta por Cobrar (exclusivo Admin):
+ * 1) Remueve únicamente el pago seleccionado del historial (`installments`).
+ * 2) Restaura el saldo pendiente de la deuda del cliente y reabre la cuenta si estaba liquidada.
+ * 3) Sincroniza la factura vinculada (`paymentStatus: 'Pendiente'` y `paidAmount`).
+ * 4) Descuenta el monto de `cashOnHand` y revierte las 4 capas líquidas con puente
+ *    Reposición <-> Reinversión y prorrata, garantizando fondos >= 0 y SUM(fondos) <= cashOnHand.
+ */
+export function revertReceivablePayment(
+  state: AppState,
+  input: RevertReceivablePaymentInput,
+): ActionResult {
+  const cleanDeletedBy = input.deletedBy?.trim() ?? '';
+  if (input.actorRole !== undefined) {
+    if (input.actorRole !== 'admin') {
+      return {
+        ok: false,
+        error: 'Acceso restringido: Solo Administrador Principal (Jesús César).',
+        state,
+      };
+    }
+  } else {
+    const actorLower = cleanDeletedBy.toLowerCase();
+    const allUsers = getMergedAuthorizedUsers(state.authorizedUsers);
+    const isAdminActor =
+      Boolean(actorLower) &&
+      (AUTHORIZED_ADMIN_EMAILS.includes(actorLower) ||
+        allUsers.some(
+          (u) =>
+            u.role === 'admin' &&
+            (u.name.toLowerCase() === actorLower ||
+              u.email.toLowerCase() === actorLower),
+        ) ||
+        actorLower === 'jesús césar' ||
+        actorLower === 'jesus cesar');
+    if (!isAdminActor) {
+      return {
+        ok: false,
+        error: 'Acceso restringido: Solo Administrador Principal (Jesús César).',
+        state,
+      };
+    }
+  }
+
+  const activeTarget = state.receivables.find(
+    (r) => r.id === input.receivableId,
+  );
+  const settledTarget = !activeTarget
+    ? (state.settledReceivables ?? []).find((r) => r.id === input.receivableId)
+    : undefined;
+  const target = activeTarget ?? settledTarget;
+
+  if (!target) {
+    return {
+      ok: false,
+      error: 'Cuenta por cobrar no encontrada.',
+      state,
+    };
+  }
+
+  const installments = target.installments ?? [];
+  const removedPayment = installments.find((inst) => inst.id === input.paymentId);
+  if (!removedPayment) {
+    return {
+      ok: false,
+      error: 'El abono seleccionado no existe en el historial de esta cuenta.',
+      state,
+    };
+  }
+
+  const removedAmount = round2(Math.max(0, removedPayment.amount));
+  if (removedAmount <= 0) {
+    return {
+      ok: false,
+      error: 'El monto del abono a revertir debe ser mayor a $0.00.',
+      state,
+    };
+  }
+
+  const isReopeningSettled = !activeTarget && Boolean(settledTarget);
+  const remainingInstallments = installments.filter(
+    (inst) => inst.id !== input.paymentId,
+  );
+
+  const basePending = round2(Math.max(0, target.amount));
+  const restoredPending = round2(basePending + removedAmount);
+  const inferredOriginal = round2(
+    target.originalAmount ?? basePending + (target.paidAmount ?? 0),
+  );
+  const previousPaid = round2(
+    target.paidAmount ?? Math.max(0, inferredOriginal - basePending),
+  );
+  const nextPaid = round2(Math.max(0, previousPaid - removedAmount));
+  const nextOriginalAmount = round2(
+    Math.max(inferredOriginal, restoredPending + nextPaid),
+  );
+
+  const { settledAt: _ignoredSettledAt, clientLastOpId: _ignoredOpId, ...baseRec } =
+    target;
+  void _ignoredSettledAt;
+  void _ignoredOpId;
+
+  const updatedRec: ReceivableItem = {
+    ...baseRec,
+    amount: restoredPending,
+    originalAmount: nextOriginalAmount,
+    paidAmount: nextPaid,
+    ...(remainingInstallments.length > 0
+      ? { installments: remainingInstallments }
+      : { installments: undefined }),
+  };
+
+  const nextReceivables = isReopeningSettled
+    ? [updatedRec, ...state.receivables.filter((r) => r.id !== target.id)]
+    : state.receivables.map((r) => (r.id === target.id ? updatedRec : r));
+
+  const nextSettledReceivables = isReopeningSettled
+    ? (state.settledReceivables ?? []).filter((r) => r.id !== target.id)
+    : state.settledReceivables;
+
+  const nextCollectedCount = isReopeningSettled
+    ? Math.max(0, state.collectedReceivablesCount - 1)
+    : state.collectedReceivablesCount;
+
+  const linkedSale = target.saleId
+    ? state.sales.find((s) => s.id === target.saleId)
+    : undefined;
+
+  const nextSales = target.saleId
+    ? state.sales.map((s) => {
+        if (s.id !== target.saleId || s.voided) return s;
+        const saleCurrentPaid = round2(
+          s.paidAmount ??
+            Math.max(0, s.finalPrice - (s.returnedAmount ?? 0) - basePending),
+        );
+        return {
+          ...s,
+          paymentStatus: 'Pendiente' as const,
+          paidAmount: round2(Math.max(0, saleCurrentPaid - removedAmount)),
+        };
+      })
+    : state.sales;
+
+  const nextCash = round2(Math.max(0, state.cashOnHand - removedAmount));
+  let nextFunds: FinancialFunds = {
+    ...state.funds,
+    commissionsBySeller: { ...state.funds.commissionsBySeller },
+    dividendsByPartner: { ...state.funds.dividendsByPartner },
+  };
+
+  if (linkedSale) {
+    const reversedBreakdown = scaleBreakdownToCashAmount(
+      linkedSale.breakdown,
+      removedAmount,
+    );
+    nextFunds = deductReversedBreakdownWithBridge(
+      nextFunds,
+      reversedBreakdown,
+      linkedSale.seller,
+    );
+  }
+  nextFunds = reconcileFundsToPhysicalCash(nextFunds, nextCash).funds;
+
+  const now = new Date().toISOString();
+  const actorLabel = cleanDeletedBy || 'Jesús César';
+  const invoiceTag = linkedSale?.invoiceNumber
+    ? ` · ${linkedSale.invoiceNumber}`
+    : '';
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      cashOnHand: nextCash,
+      receivables: nextReceivables,
+      ...(nextSettledReceivables !== undefined
+        ? { settledReceivables: nextSettledReceivables }
+        : {}),
+      collectedReceivablesCount: nextCollectedCount,
+      sales: nextSales,
+      funds: nextFunds,
+      movements: [
+        {
+          id: createUniqueMovementId('mov-cxc-rev'),
+          type: 'collection',
+          description: `Reverso abono CxC (${target.debtor}${invoiceTag}) · ${removedPayment.paymentMethod} · Resta ${formatUSD(restoredPending)} · Por ${actorLabel}`,
+          amount: -removedAmount,
+          createdAt: now,
+        },
+        ...state.movements.slice(0, MAX_RECENT_MOVEMENTS - 1),
+      ],
+    },
+  };
 }
 
 export function reinvestPartnerDividends(
@@ -5871,6 +6197,18 @@ export function normalizeAppState(raw: unknown): AppState {
           ? toArray<ReceivableInstallment>(r.installments)
           : undefined,
       })),
+      ...(parsed.settledReceivables
+        ? {
+            settledReceivables: toArray<ReceivableItem>(
+              parsed.settledReceivables,
+            ).map((r) => ({
+              ...r,
+              installments: r.installments
+                ? toArray<ReceivableInstallment>(r.installments)
+                : undefined,
+            })),
+          }
+        : {}),
       sales: (() => {
         const rawSales = toArray<SaleRecord>(parsed.sales);
         const totalSales = rawSales.length;

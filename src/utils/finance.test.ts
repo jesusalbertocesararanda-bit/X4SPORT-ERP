@@ -63,6 +63,7 @@ import {
   registerPurchase,
   registerSale,
   reinvestPartnerDividends,
+  revertReceivablePayment,
   round2,
   sanitizeForFirebase,
   scaleBreakdownToCashAmount,
@@ -3254,4 +3255,149 @@ test('movements always receive unique IDs in same-ms mutations and normalizeAppS
   assert.equal(new Set(hydratedIds).size, 3);
   assert.equal(hydratedIds[0], 'mov-1795074669804');
 });
+
+test('revertReceivablePayment enforces admin role, reopens settled CxC, and preserves 4-layer funds === cashOnHand with bridge fallback', () => {
+  let state = createDemoSeedState();
+  state = reconcileCashOnHand(state, { countedCash: 0, reason: 'Base cero test' }).state;
+  assert.equal(getTotalAllocatedFunds(state.funds), 0);
+
+  // Create credit sale of $30.00 (no initial payment)
+  const saleRes = registerMultiItemSale(state, {
+    items: [{ skuId: 'sku-fcb-1', quantity: 1, unitPrice: 30 }],
+    customerName: 'Carlos Méndez',
+    seller: 'Jesús',
+    paymentStatus: 'Pendiente',
+    debtorName: 'Carlos Méndez',
+  });
+  assert.equal(saleRes.ok, true);
+  state = saleRes.state;
+  const sale = saleRes.createdSale!;
+  const rec = state.receivables.find((r) => r.saleId === sale.id)!;
+  assert.ok(rec);
+
+  // Abono 1: $10.00 Zelle
+  const abono1Res = collectReceivable(state, rec.id, 'Zelle', 10);
+  assert.equal(abono1Res.ok, true);
+  state = abono1Res.state;
+  const abono1Id = state.receivables.find((r) => r.id === rec.id)!.installments![0].id;
+
+  // Abono 2: $20.00 Binance USDT (settles account completely!)
+  const abono2Res = collectReceivable(state, rec.id, 'Binance USDT', 20);
+  assert.equal(abono2Res.ok, true);
+  state = abono2Res.state;
+
+  assert.equal(state.cashOnHand, 30);
+  assert.equal(getTotalAllocatedFunds(state.funds), 30);
+  assert.equal(state.collectedReceivablesCount, 1);
+  assert.equal(state.receivables.find((r) => r.id === rec.id), undefined);
+  assert.equal(state.settledReceivables?.length, 1);
+  assert.equal(state.sales.find((s) => s.id === sale.id)?.paymentStatus, 'Cobrado');
+
+  const settledRec = state.settledReceivables![0];
+  const abono2Id = settledRec.installments![0].id;
+
+  // Non-admin partner MUST be blocked (both via actorRole and via deletedBy name)
+  const partnerBlocked = revertReceivablePayment(state, {
+    receivableId: rec.id,
+    paymentId: abono2Id,
+    deletedBy: 'Josué Ojeda',
+    actorRole: 'partner',
+  });
+  assert.equal(partnerBlocked.ok, false);
+
+  const partnerNameBlocked = revertReceivablePayment(state, {
+    receivableId: rec.id,
+    paymentId: abono2Id,
+    deletedBy: 'Gabriel Guevara',
+  });
+  assert.equal(partnerNameBlocked.ok, false);
+
+  // Admin deletes final $20.00 payment -> reopens settled CxC, reverts sale to Pendiente, preserves parity
+  const revertSettledRes = revertReceivablePayment(state, {
+    receivableId: rec.id,
+    paymentId: abono2Id,
+    deletedBy: 'Jesús César',
+    actorRole: 'admin',
+  });
+  assert.equal(revertSettledRes.ok, true);
+  state = revertSettledRes.state;
+
+  assert.equal(state.cashOnHand, 10);
+  assert.equal(getTotalAllocatedFunds(state.funds), 10);
+  assert.equal(state.collectedReceivablesCount, 0);
+  assert.equal(state.settledReceivables?.length, 0);
+
+  const reopenedRec = state.receivables.find((r) => r.id === rec.id)!;
+  assert.ok(reopenedRec);
+  assert.equal(reopenedRec.amount, 20);
+  assert.equal(reopenedRec.paidAmount, 10);
+  assert.equal(reopenedRec.installments?.length, 1);
+  assert.equal(reopenedRec.installments![0].id, abono1Id);
+
+  const reopenedSale = state.sales.find((s) => s.id === sale.id)!;
+  assert.equal(reopenedSale.paymentStatus, 'Pendiente');
+  assert.equal(reopenedSale.paidAmount, 10);
+  assert.equal(state.movements[0].amount, -20);
+
+  // Verify sanitizeForFirebase & normalizeAppState roundtrip
+  const hydrated = normalizeAppState(sanitizeForFirebase(state));
+  assert.equal(
+    hydrated.receivables.find((r) => r.id === rec.id)?.amount,
+    20,
+  );
+
+  // Add another cash sale ($30) and drain replacement completely so bridge fallback is exercised
+  const secondCashSale = registerMultiItemSale(state, {
+    items: [{ skuId: 'sku-fcb-1', quantity: 1, unitPrice: 30 }],
+    customerName: 'Venta Contado Extra',
+    seller: 'Jesús',
+    paymentStatus: 'Cobrado',
+  });
+  assert.equal(secondCashSale.ok, true);
+  state = secondCashSale.state;
+  assert.equal(state.cashOnHand, 40);
+  assert.equal(getTotalAllocatedFunds(state.funds), 40);
+
+  const replacementTotal = state.funds.replacement;
+  assert.ok(replacementTotal > 0);
+  const drainReplacement = registerOperatingExpense(state, {
+    concept: 'Compra insumos desde Reposición',
+    category: 'Logística/Producción',
+    amount: replacementTotal,
+    source: 'replacement',
+    paymentMethod: 'Efectivo ($)',
+  });
+  assert.equal(drainReplacement.ok, true);
+  state = drainReplacement.state;
+  assert.equal(state.funds.replacement, 0);
+  const cashBeforeBridgeRevert = state.cashOnHand;
+  assert.equal(getTotalAllocatedFunds(state.funds), cashBeforeBridgeRevert);
+
+  // Now admin deletes remaining $10.00 abono even though replacement is $0.00
+  const revertWithBridge = revertReceivablePayment(state, {
+    receivableId: rec.id,
+    paymentId: abono1Id,
+    deletedBy: 'Jesús César',
+    actorRole: 'admin',
+  });
+  assert.equal(revertWithBridge.ok, true);
+  state = revertWithBridge.state;
+
+  const expectedCashAfter = round2(cashBeforeBridgeRevert - 10);
+  assert.equal(state.cashOnHand, expectedCashAfter);
+  assert.equal(getTotalAllocatedFunds(state.funds), expectedCashAfter);
+  assert.ok(state.funds.replacement >= 0);
+  assert.ok(state.funds.growthReinvestment >= 0);
+  assert.ok(state.funds.operatingAndAds >= 0);
+  assert.ok(state.funds.commissions >= 0);
+  assert.ok(state.funds.dividendsByPartner.Jesús >= 0);
+
+  const finalRec = state.receivables.find((r) => r.id === rec.id)!;
+  assert.equal(finalRec.amount, 30);
+  assert.equal(finalRec.paidAmount, 0);
+  assert.equal(finalRec.installments, undefined);
+  assert.equal(state.sales.find((s) => s.id === sale.id)?.paidAmount, 0);
+  assert.equal(state.sales.find((s) => s.id === sale.id)?.paymentStatus, 'Pendiente');
+});
+
 

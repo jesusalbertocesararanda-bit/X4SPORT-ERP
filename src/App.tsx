@@ -85,6 +85,7 @@ import {
   registerMultiItemSale,
   registerOperatingExpense,
   reinvestPartnerDividends,
+  revertReceivablePayment,
   round2,
   saveAuditProgress,
   startNewAuditSession,
@@ -988,6 +989,27 @@ export default function App() {
         amountPaid,
         clientOperationId,
       ),
+    );
+  };
+
+  const handleRevertReceivablePayment = async (
+    receivableId: string,
+    paymentId: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!checkAdminPermission('Eliminar Abono de CxC')) {
+      return {
+        ok: false,
+        error: 'Acceso restringido: Solo Administrador Principal (Jesús César)',
+      };
+    }
+    const opKey = `revert-cxc-${receivableId}-${paymentId}`;
+    return runAtomicErpOperation(opKey, (current) =>
+      revertReceivablePayment(current, {
+        receivableId,
+        paymentId,
+        deletedBy: currentUser?.name?.trim() || 'Jesús César',
+        actorRole: currentUser?.role,
+      }),
     );
   };
 
@@ -2062,6 +2084,7 @@ export default function App() {
                   brandIdentity={generalConfig.brandIdentity}
                   receivableOverdueDays={generalConfig.alertThresholds.receivableOverdueDays}
                   onCollectReceivable={handleCollectReceivable}
+                  onRevertReceivablePayment={handleRevertReceivablePayment}
                 />
               )}
 
