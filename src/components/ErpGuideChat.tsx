@@ -1,0 +1,517 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import { Bot, MessageCircle, Minus, Send, Sparkles } from 'lucide-react';
+import type { SubModuleId } from '../types/erp';
+import type { ERPUser } from '../utils/auth';
+import {
+  askErpGuideAssistant,
+  buildInitialGreeting,
+  clampBubblePosition,
+  clearGuideChatSession,
+  computeAdaptiveChatWindowRect,
+  ERP_GUIDE_QUICK_CHIPS,
+  GUIDE_DRAG_THRESHOLD_PX,
+  isGuideSessionExpired,
+  loadGuideBubblePosition,
+  loadGuideChatSession,
+  resolveRestingBubbleCoords,
+  saveGuideBubblePosition,
+  saveGuideChatSession,
+  snapBubbleToEdge,
+  type ErpGuideBubblePosition,
+  type ErpGuideMessage,
+  type ErpGuideSessionState,
+} from '../utils/erpGuideAssistant';
+
+interface ErpGuideChatProps {
+  currentUser: ERPUser;
+  activeSubModule: SubModuleId;
+  visible: boolean;
+}
+
+interface ActiveDragState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  originLeft: number;
+  originTop: number;
+  maxDistance: number;
+  lastLeft: number;
+  lastTop: number;
+}
+
+function getViewportDimensions(): { width: number; height: number } {
+  if (typeof window === 'undefined') {
+    return { width: 1280, height: 800 };
+  }
+  return {
+    width: window.innerWidth,
+    height: window.innerHeight,
+  };
+}
+
+export function ErpGuideChat({
+  currentUser,
+  activeSubModule,
+  visible,
+}: ErpGuideChatProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [inputValue, setInputValue] = useState('');
+  const [isReplying, setIsReplying] = useState(false);
+  const [session, setSession] = useState<ErpGuideSessionState>(() =>
+    loadGuideChatSession(currentUser.id, currentUser.name, currentUser.role),
+  );
+
+  const [viewport, setViewport] = useState<{ width: number; height: number }>(
+    () => getViewportDimensions(),
+  );
+  const [savedBubblePos, setSavedBubblePos] =
+    useState<ErpGuideBubblePosition | null>(() => loadGuideBubblePosition());
+  const [dragCoords, setDragCoords] = useState<{
+    left: number;
+    top: number;
+  } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const dragRef = useRef<ActiveDragState | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  // Sync / reload session when authenticated user changes
+  useEffect(() => {
+    setSession(
+      loadGuideChatSession(currentUser.id, currentUser.name, currentUser.role),
+    );
+  }, [currentUser.id, currentUser.name, currentUser.role]);
+
+  // Collapse chat window cleanly if Sidebar toggle hides the bubble
+  useEffect(() => {
+    if (!visible) {
+      setIsOpen(false);
+    }
+  }, [visible]);
+
+  // Keep bubble & adaptive chat window inside visible bounds on resize / rotation
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleResize = () => {
+      const nextViewport = getViewportDimensions();
+      setViewport(nextViewport);
+      setSavedBubblePos((prev) => {
+        if (!prev) return prev;
+        const clamped = clampBubblePosition(
+          prev.side === 'left' ? 12 : nextViewport.width - 68,
+          prev.top,
+          nextViewport.width,
+          nextViewport.height,
+        );
+        if (clamped.top === prev.top) return prev;
+        const updated: ErpGuideBubblePosition = {
+          side: prev.side,
+          top: clamped.top,
+        };
+        saveGuideBubblePosition(updated);
+        return updated;
+      });
+    };
+
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // 30-minute inactivity auto-cleanup check every 30s
+  useEffect(() => {
+    const checkExpiration = () => {
+      setSession((prev) => {
+        if (!isGuideSessionExpired(prev.lastInteractionAt, Date.now())) {
+          return prev;
+        }
+        clearGuideChatSession(currentUser.id);
+        return {
+          messages: [buildInitialGreeting(currentUser.name, currentUser.role)],
+          lastInteractionAt: null,
+        };
+      });
+    };
+
+    const intervalId = window.setInterval(checkExpiration, 30_000);
+    return () => window.clearInterval(intervalId);
+  }, [currentUser.id, currentUser.name, currentUser.role]);
+
+  // Scroll to newest message when open
+  useEffect(() => {
+    if (!isOpen) return;
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [isOpen, session.messages, isReplying]);
+
+  if (!visible) {
+    return null;
+  }
+
+  const restingCoords = resolveRestingBubbleCoords(
+    savedBubblePos,
+    viewport.width,
+    viewport.height,
+  );
+  const currentBubbleCoords = dragCoords ?? restingCoords;
+  const adaptiveWindowRect = computeAdaptiveChatWindowRect(
+    restingCoords,
+    viewport.width,
+    viewport.height,
+  );
+
+  const handleOpenChat = () => {
+    setSession((prev) => {
+      if (isGuideSessionExpired(prev.lastInteractionAt, Date.now())) {
+        clearGuideChatSession(currentUser.id);
+        return {
+          messages: [buildInitialGreeting(currentUser.name, currentUser.role)],
+          lastInteractionAt: null,
+        };
+      }
+      return prev;
+    });
+    setIsOpen(true);
+    window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 60);
+  };
+
+  const handleBubblePointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    const originLeft = restingCoords.left;
+    const originTop = restingCoords.top;
+
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originLeft,
+      originTop,
+      maxDistance: 0,
+      lastLeft: originLeft,
+      lastTop: originTop,
+    };
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable in synthetic test DOM
+    }
+  };
+
+  const handleBubblePointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - active.startX;
+    const dy = e.clientY - active.startY;
+    const distance = Math.hypot(dx, dy);
+    if (distance > active.maxDistance) {
+      active.maxDistance = distance;
+    }
+
+    if (active.maxDistance > GUIDE_DRAG_THRESHOLD_PX) {
+      const clamped = clampBubblePosition(
+        active.originLeft + dx,
+        active.originTop + dy,
+        viewport.width,
+        viewport.height,
+      );
+      active.lastLeft = clamped.left;
+      active.lastTop = clamped.top;
+      setIsDragging(true);
+      setDragCoords(clamped);
+    }
+  };
+
+  const handleBubblePointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore capture release errors
+    }
+
+    const dx = e.clientX - active.startX;
+    const dy = e.clientY - active.startY;
+    const endDistance = Math.hypot(dx, dy);
+    const wasDrag =
+      active.maxDistance > GUIDE_DRAG_THRESHOLD_PX ||
+      endDistance > GUIDE_DRAG_THRESHOLD_PX;
+
+    const finalLeft = active.lastLeft;
+    const finalTop = active.lastTop;
+    dragRef.current = null;
+    setIsDragging(false);
+    setDragCoords(null);
+
+    // Prevent synthetic browser click after pointerUp from double-firing or opening after drag
+    suppressNextClickRef.current = true;
+    window.setTimeout(() => {
+      suppressNextClickRef.current = false;
+    }, 300);
+
+    if (wasDrag) {
+      const snapped = snapBubbleToEdge(
+        finalLeft,
+        finalTop,
+        viewport.width,
+        viewport.height,
+      );
+      setSavedBubblePos(snapped);
+      saveGuideBubblePosition(snapped);
+      return;
+    }
+
+    handleOpenChat();
+  };
+
+  const handleBubblePointerCancel = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+  ) => {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    dragRef.current = null;
+    setIsDragging(false);
+    setDragCoords(null);
+  };
+
+  const handleBubbleClick = () => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    handleOpenChat();
+  };
+
+  const handleSendQuestion = async (rawQuestion: string) => {
+    const trimmed = rawQuestion.trim();
+    if (!trimmed || isReplying) return;
+
+    const nowMs = Date.now();
+    const baseMessages = isGuideSessionExpired(session.lastInteractionAt, nowMs)
+      ? [buildInitialGreeting(currentUser.name, currentUser.role)]
+      : session.messages;
+
+    const userMessage: ErpGuideMessage = {
+      id: `user-${nowMs}`,
+      role: 'user',
+      text: trimmed,
+      timestamp: nowMs,
+    };
+
+    const optimisticSession: ErpGuideSessionState = {
+      messages: [...baseMessages, userMessage],
+      lastInteractionAt: nowMs,
+    };
+
+    setSession(optimisticSession);
+    saveGuideChatSession(currentUser.id, optimisticSession);
+    setInputValue('');
+    setIsReplying(true);
+
+    try {
+      const reply = await askErpGuideAssistant({
+        question: trimmed,
+        userName: currentUser.name,
+        userRole: currentUser.role,
+        activeSubModule,
+        history: baseMessages.slice(-6),
+      });
+
+      const replyTimestamp = Date.now();
+      const assistantMessage: ErpGuideMessage = {
+        id: `assistant-${replyTimestamp}`,
+        role: 'assistant',
+        text: reply.text,
+        timestamp: replyTimestamp,
+        source: reply.source,
+      };
+
+      const nextSession: ErpGuideSessionState = {
+        messages: [...optimisticSession.messages, assistantMessage],
+        lastInteractionAt: replyTimestamp,
+      };
+      setSession(nextSession);
+      saveGuideChatSession(currentUser.id, nextSession);
+    } finally {
+      setIsReplying(false);
+    }
+  };
+
+  return (
+    <div data-testid="erp-guide-container" className="print:hidden">
+      {!isOpen ? (
+        <button
+          type="button"
+          data-testid="erp-guide-bubble"
+          onPointerDown={handleBubblePointerDown}
+          onPointerMove={handleBubblePointerMove}
+          onPointerUp={handleBubblePointerUp}
+          onPointerCancel={handleBubblePointerCancel}
+          onClick={handleBubbleClick}
+          style={{
+            left: `${currentBubbleCoords.left}px`,
+            top: `${currentBubbleCoords.top}px`,
+          }}
+          aria-label="Abrir Guía X4SPORT ERP"
+          title="Guía X4SPORT ERP (arrastra para mover)"
+          className={`fixed z-40 flex h-14 w-14 touch-none select-none items-center justify-center rounded-full border border-[#38bdf8]/60 bg-[#0B1222] text-[#38bdf8] shadow-xl shadow-slate-950/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8] ${
+            isDragging
+              ? 'cursor-grabbing scale-105 border-[#38bdf8] bg-[#111C33] transition-none'
+              : 'cursor-grab transition-all duration-200 ease-out hover:scale-105 hover:border-[#38bdf8] hover:bg-[#111C33]'
+          }`}
+        >
+          <MessageCircle className="h-6 w-6" aria-hidden="true" />
+        </button>
+      ) : (
+        <section
+          data-testid="erp-guide-window"
+          aria-label="Asistente Guía X4SPORT ERP"
+          style={{
+            left: `${adaptiveWindowRect.left}px`,
+            top: `${adaptiveWindowRect.top}px`,
+            width: `${adaptiveWindowRect.width}px`,
+            height: `${adaptiveWindowRect.height}px`,
+          }}
+          className="fixed z-40 flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl dark:border-slate-700/80 dark:bg-[#0B1222] dark:text-slate-100"
+        >
+          {/* Messenger Header */}
+          <header className="flex items-center justify-between border-b border-slate-800 bg-[#0B1222] px-3.5 py-2.5 text-white">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#38bdf8]/40 bg-[#38bdf8]/15 text-[#38bdf8]">
+                <Bot className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-xs font-bold tracking-tight text-white">
+                  Guía X4SPORT
+                </p>
+                <p className="flex items-center gap-1.5 text-[11px] text-sky-300">
+                  <span
+                    className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    En línea ·{' '}
+                    {currentUser.role === 'admin' ? 'Admin' : 'Socio'}
+                  </span>
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="erp-guide-minimize-btn"
+              onClick={() => setIsOpen(false)}
+              aria-label="Minimizar chat a burbuja"
+              title="Minimizar a burbuja"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-300 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]"
+            >
+              <Minus className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </header>
+
+          {/* Messages Feed */}
+          <div
+            data-testid="erp-guide-messages"
+            className="flex-1 space-y-2.5 overflow-y-auto px-3 py-3"
+          >
+            {session.messages.map((msg) => {
+              const isUser = msg.role === 'user';
+              return (
+                <div
+                  key={msg.id}
+                  className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
+                >
+                  <div
+                    className={`max-w-[85%] rounded-2xl px-3 py-2 text-xs leading-relaxed whitespace-pre-line ${
+                      isUser
+                        ? 'rounded-tr-sm bg-[#38bdf8] font-medium text-slate-950'
+                        : 'rounded-tl-sm border border-slate-200 bg-slate-100 text-slate-800 dark:border-slate-800 dark:bg-[#131F38] dark:text-slate-100'
+                    }`}
+                  >
+                    {msg.text}
+                  </div>
+                </div>
+              );
+            })}
+
+            {isReplying && (
+              <div className="flex justify-start">
+                <div className="inline-flex items-center gap-1.5 rounded-2xl rounded-tl-sm border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-[#131F38] dark:text-slate-300">
+                  <Sparkles className="h-3.5 w-3.5 text-[#38bdf8]" aria-hidden="true" />
+                  <span>Buscando ruta exacta...</span>
+                </div>
+              </div>
+            )}
+            <div ref={messagesEndRef} />
+          </div>
+
+          {/* Quick Question Chips */}
+          <div className="border-t border-slate-200/80 bg-slate-50/90 px-2.5 py-2 dark:border-slate-800/80 dark:bg-[#080E1C]">
+            <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+              {ERP_GUIDE_QUICK_CHIPS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  disabled={isReplying}
+                  onClick={() => void handleSendQuestion(chip)}
+                  className="shrink-0 rounded-full border border-sky-500/30 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-[#38bdf8] hover:text-sky-700 disabled:opacity-50 dark:bg-[#0D1526] dark:text-sky-200 dark:hover:bg-sky-500/15 dark:hover:text-white"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Input Composer */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSendQuestion(inputValue);
+            }}
+            className="flex items-center gap-2 border-t border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-[#0B1222]"
+          >
+            <input
+              ref={inputRef}
+              type="text"
+              data-testid="erp-guide-input"
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+              placeholder="Ej: ¿Dónde elimino un abono?"
+              aria-label="Escribe tu consulta sobre X4SPORT ERP"
+              className="h-10 min-w-0 flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#38bdf8] focus:outline-none dark:border-slate-700 dark:bg-[#080E1C] dark:text-slate-100 dark:placeholder:text-slate-500"
+            />
+            <button
+              type="submit"
+              data-testid="erp-guide-send-btn"
+              disabled={isReplying || !inputValue.trim()}
+              aria-label="Enviar pregunta"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#38bdf8] text-slate-950 transition-colors hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8]"
+            >
+              <Send className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </form>
+        </section>
+      )}
+    </div>
+  );
+}

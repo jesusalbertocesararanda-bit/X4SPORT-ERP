@@ -7,6 +7,7 @@ import {
   FileText,
   LayoutDashboard,
   LogOut,
+  MessageCircle,
   Monitor,
   Moon,
   Package,
@@ -34,6 +35,8 @@ interface SidebarProps {
   storeName?: string;
   themePreference?: ThemePreference;
   onChangeThemePreference?: (next: ThemePreference) => void;
+  guideBubbleEnabled?: boolean;
+  onToggleGuideBubble?: (next: boolean) => void;
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
   onSelectSubModule: (subModule: SubModuleId) => void;
@@ -151,6 +154,8 @@ export function Sidebar({
   storeName = 'X4SPORT',
   themePreference,
   onChangeThemePreference,
+  guideBubbleEnabled = true,
+  onToggleGuideBubble,
   onToggleCollapse,
   onCloseMobile,
   onSelectSubModule,
@@ -576,11 +581,41 @@ export function Sidebar({
                   fullWidth
                   testIdPrefix="sidebar-theme-selector"
                 />
+                {onToggleGuideBubble && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/90 px-2.5 py-2 dark:border-slate-800/80 dark:bg-[#0D1526]">
+                    <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                      <MessageCircle
+                        className="h-3.5 w-3.5 shrink-0 text-[#38bdf8]"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">Burbuja Guía ERP</span>
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={guideBubbleEnabled}
+                      aria-label="Burbuja Guía ERP"
+                      data-testid="toggle-erp-guide-bubble"
+                      onClick={() => onToggleGuideBubble(!guideBubbleEnabled)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8] ${
+                        guideBubbleEnabled
+                          ? 'border-[#38bdf8] bg-[#38bdf8]'
+                          : 'border-slate-300 bg-slate-200 dark:border-slate-700 dark:bg-slate-800'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                          guideBubbleEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <div
                 data-testid="sidebar-appearance-collapsed"
-                className="hidden lg:flex justify-center mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-800/80"
+                className="hidden lg:flex flex-col items-center gap-2 mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-800/80"
               >
                 <button
                   type="button"
@@ -608,6 +643,24 @@ export function Sidebar({
                     <Monitor className="h-4 w-4 text-emerald-400" aria-hidden="true" />
                   )}
                 </button>
+                {onToggleGuideBubble && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={guideBubbleEnabled}
+                    data-testid="toggle-erp-guide-bubble-collapsed"
+                    onClick={() => onToggleGuideBubble(!guideBubbleEnabled)}
+                    title={`Burbuja Guía ERP: ${guideBubbleEnabled ? 'Activa' : 'Oculta'}`}
+                    aria-label="Burbuja Guía ERP"
+                    className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38bdf8] ${
+                      guideBubbleEnabled
+                        ? 'border-[#38bdf8]/50 bg-[#38bdf8]/15 text-[#38bdf8]'
+                        : 'border-slate-200 bg-slate-50 text-slate-400 dark:border-slate-800 dark:bg-[#0D1526] dark:text-slate-500'
+                    }`}
+                  >
+                    <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
               </div>
             )
           )}

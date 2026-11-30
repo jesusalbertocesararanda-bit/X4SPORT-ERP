@@ -1,0 +1,1584 @@
+import type { SubModuleId } from '../types/erp';
+import type { ERPUser } from './auth';
+import { getBreadcrumbParts } from './navigation';
+
+type UserRole = ERPUser['role'];
+
+export const GUIDE_BUBBLE_STORAGE_KEY = 'x4sport_erp_guide_bubble_enabled';
+export const GUIDE_BUBBLE_POS_STORAGE_KEY = 'x4sport_erp_guide_bubble_pos';
+export const GUIDE_CHAT_STORAGE_KEY_PREFIX = 'x4sport_erp_guide_chat_v1';
+export const GUIDE_INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutos
+export const GUIDE_MODEL_NAME = 'gemini-2.5-flash';
+export const GUIDE_CHAT_API_PATH = '/api/guide-chat';
+
+export const GUIDE_BUBBLE_SIZE = 56;
+export const GUIDE_VIEWPORT_MARGIN = 12;
+export const GUIDE_DEFAULT_EDGE_OFFSET = 16;
+export const GUIDE_DRAG_THRESHOLD_PX = 6;
+
+export interface ErpGuideBubblePosition {
+  side: 'left' | 'right';
+  top: number;
+}
+
+export const ERP_GUIDE_QUICK_CHIPS: readonly string[] = [
+  '¿Cómo recibo un pedido en tránsito?',
+  '¿Dónde elimino un abono CxC?',
+  '¿Cómo funciona la Matriz de 4 Capas?',
+  '¿Cómo comparto el catálogo por WhatsApp?',
+] as const;
+
+export interface ErpGuideMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp: number;
+  source?: 'local' | 'gemini';
+}
+
+export interface ErpGuideSessionState {
+  messages: ErpGuideMessage[];
+  lastInteractionAt: number | null;
+}
+
+export interface StorageLike {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+  removeItem: (key: string) => void;
+}
+
+export interface ErpKnowledgeEntry {
+  id: string;
+  title: string;
+  route: string;
+  subModuleId?: SubModuleId;
+  requiredRole?: 'all' | 'admin';
+  buttons: string[];
+  summary: string;
+  steps: string[];
+  keywords: string[];
+  phrases: string[];
+}
+
+function getSafeLocalStorage(customStorage?: StorageLike): StorageLike | null {
+  if (customStorage) return customStorage;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function getGuideBubbleEnabled(customStorage?: StorageLike): boolean {
+  const storage = getSafeLocalStorage(customStorage);
+  if (!storage) return true;
+  try {
+    const raw = storage.getItem(GUIDE_BUBBLE_STORAGE_KEY);
+    if (raw === null) return true;
+    return raw !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function setGuideBubbleEnabled(
+  enabled: boolean,
+  customStorage?: StorageLike,
+): void {
+  const storage = getSafeLocalStorage(customStorage);
+  if (!storage) return;
+  try {
+    storage.setItem(GUIDE_BUBBLE_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadGuideBubblePosition(
+  customStorage?: StorageLike,
+): ErpGuideBubblePosition | null {
+  const storage = getSafeLocalStorage(customStorage);
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(GUIDE_BUBBLE_POS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ErpGuideBubblePosition>;
+    if (
+      (parsed.side === 'left' || parsed.side === 'right') &&
+      typeof parsed.top === 'number' &&
+      Number.isFinite(parsed.top)
+    ) {
+      return {
+        side: parsed.side,
+        top: Math.round(parsed.top),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveGuideBubblePosition(
+  pos: ErpGuideBubblePosition,
+  customStorage?: StorageLike,
+): void {
+  const storage = getSafeLocalStorage(customStorage);
+  if (!storage) return;
+  try {
+    storage.setItem(
+      GUIDE_BUBBLE_POS_STORAGE_KEY,
+      JSON.stringify({
+        side: pos.side,
+        top: Math.round(pos.top),
+      }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clampBubblePosition(
+  left: number,
+  top: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  bubbleSize: number = GUIDE_BUBBLE_SIZE,
+  margin: number = GUIDE_VIEWPORT_MARGIN,
+): { left: number; top: number } {
+  const maxLeft = Math.max(margin, viewportWidth - bubbleSize - margin);
+  const maxTop = Math.max(margin, viewportHeight - bubbleSize - margin);
+  return {
+    left: Math.min(Math.max(margin, Math.round(left)), maxLeft),
+    top: Math.min(Math.max(margin, Math.round(top)), maxTop),
+  };
+}
+
+export function resolveRestingBubbleCoords(
+  savedPos: ErpGuideBubblePosition | null,
+  viewportWidth: number,
+  viewportHeight: number,
+  bubbleSize: number = GUIDE_BUBBLE_SIZE,
+): { left: number; top: number; side: 'left' | 'right' } {
+  if (!savedPos) {
+    const defaultLeft = Math.max(
+      GUIDE_VIEWPORT_MARGIN,
+      viewportWidth - bubbleSize - GUIDE_DEFAULT_EDGE_OFFSET,
+    );
+    const defaultTop = Math.max(
+      GUIDE_VIEWPORT_MARGIN,
+      viewportHeight - bubbleSize - GUIDE_DEFAULT_EDGE_OFFSET,
+    );
+    return {
+      left: defaultLeft,
+      top: defaultTop,
+      side: 'right',
+    };
+  }
+
+  const edgeLeft =
+    savedPos.side === 'left'
+      ? GUIDE_VIEWPORT_MARGIN
+      : Math.max(
+          GUIDE_VIEWPORT_MARGIN,
+          viewportWidth - bubbleSize - GUIDE_VIEWPORT_MARGIN,
+        );
+  const clamped = clampBubblePosition(
+    edgeLeft,
+    savedPos.top,
+    viewportWidth,
+    viewportHeight,
+    bubbleSize,
+    GUIDE_VIEWPORT_MARGIN,
+  );
+  return {
+    left: clamped.left,
+    top: clamped.top,
+    side: savedPos.side,
+  };
+}
+
+export function snapBubbleToEdge(
+  currentLeft: number,
+  currentTop: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  bubbleSize: number = GUIDE_BUBBLE_SIZE,
+  margin: number = GUIDE_VIEWPORT_MARGIN,
+): ErpGuideBubblePosition {
+  const centerX = currentLeft + bubbleSize / 2;
+  const side: 'left' | 'right' = centerX < viewportWidth / 2 ? 'left' : 'right';
+  const clamped = clampBubblePosition(
+    currentLeft,
+    currentTop,
+    viewportWidth,
+    viewportHeight,
+    bubbleSize,
+    margin,
+  );
+  return {
+    side,
+    top: clamped.top,
+  };
+}
+
+export function computeAdaptiveChatWindowRect(
+  bubbleCoords: { left: number; top: number; side: 'left' | 'right' },
+  viewportWidth: number,
+  viewportHeight: number,
+  bubbleSize: number = GUIDE_BUBBLE_SIZE,
+  margin: number = GUIDE_VIEWPORT_MARGIN,
+): { left: number; top: number; width: number; height: number } {
+  const maxAvailableWidth = Math.max(200, viewportWidth - margin * 2);
+  const width = Math.min(340, maxAvailableWidth);
+
+  const maxAvailableHeight = Math.max(220, viewportHeight - margin * 2);
+  const height = Math.min(
+    450,
+    Math.max(220, Math.floor(viewportHeight * 0.74)),
+    maxAvailableHeight,
+  );
+
+  const idealLeft =
+    bubbleCoords.side === 'left'
+      ? margin
+      : viewportWidth - width - margin;
+  const maxLeft = Math.max(margin, viewportWidth - width - margin);
+  const left = Math.min(Math.max(margin, idealLeft), maxLeft);
+
+  const bubbleCenterY = bubbleCoords.top + bubbleSize / 2;
+  const idealTop =
+    bubbleCenterY >= viewportHeight / 2
+      ? bubbleCoords.top + bubbleSize - height
+      : bubbleCoords.top;
+  const maxTop = Math.max(margin, viewportHeight - height - margin);
+  const top = Math.min(Math.max(margin, idealTop), maxTop);
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+export function getGuideChatStorageKey(userId?: string): string {
+  const safeId = (userId ?? 'anon').trim() || 'anon';
+  return `${GUIDE_CHAT_STORAGE_KEY_PREFIX}_${safeId}`;
+}
+
+export function buildInitialGreeting(
+  userName: string,
+  userRole: UserRole = 'partner',
+): ErpGuideMessage {
+  const cleanName = userName.trim() || 'Usuario';
+  const roleHint =
+    userRole === 'admin'
+      ? ' Tienes acceso de Administrador (incluye Configuración y reversos en CxC).'
+      : ' Tienes acceso de Socio operativo (las acciones exclusivas de Admin te las indicaré con claridad).';
+
+  return {
+    id: 'guide-greeting',
+    role: 'assistant',
+    text: `Hola, ${cleanName} 👋 Soy tu guía de X4SPORT ERP. Pregúntame dónde está cualquier botón, ruta o cómo hacer una operación.${roleHint}`,
+    timestamp: Date.now(),
+    source: 'local',
+  };
+}
+
+export function isGuideSessionExpired(
+  lastInteractionAt: number | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (typeof lastInteractionAt !== 'number' || !Number.isFinite(lastInteractionAt)) {
+    return false;
+  }
+  return nowMs - lastInteractionAt >= GUIDE_INACTIVITY_TIMEOUT_MS;
+}
+
+export function loadGuideChatSession(
+  userId: string,
+  userName: string,
+  userRole: UserRole = 'partner',
+  nowMs: number = Date.now(),
+  customStorage?: StorageLike,
+): ErpGuideSessionState {
+  const greeting = buildInitialGreeting(userName, userRole);
+  const storage = getSafeLocalStorage(customStorage);
+  if (!storage) {
+    return { messages: [greeting], lastInteractionAt: null };
+  }
+
+  const key = getGuideChatStorageKey(userId);
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) {
+      return { messages: [greeting], lastInteractionAt: null };
+    }
+    const parsed = JSON.parse(raw) as Partial<ErpGuideSessionState>;
+    if (isGuideSessionExpired(parsed.lastInteractionAt, nowMs)) {
+      storage.removeItem(key);
+      return { messages: [greeting], lastInteractionAt: null };
+    }
+    const validMessages = Array.isArray(parsed.messages)
+      ? parsed.messages.filter(
+          (m): m is ErpGuideMessage =>
+            Boolean(m) &&
+            typeof m.id === 'string' &&
+            (m.role === 'user' || m.role === 'assistant') &&
+            typeof m.text === 'string' &&
+            typeof m.timestamp === 'number',
+        )
+      : [];
+
+    if (validMessages.length === 0) {
+      return { messages: [greeting], lastInteractionAt: null };
+    }
+
+    return {
+      messages: validMessages,
+      lastInteractionAt:
+        typeof parsed.lastInteractionAt === 'number'
+          ? parsed.lastInteractionAt
+          : null,
+    };
+  } catch {
+    return { messages: [greeting], lastInteractionAt: null };
+  }
+}
+
+export function saveGuideChatSession(
+  userId: string,
+  session: ErpGuideSessionState,
+  customStorage?: StorageLike,
+): void {
+  const storage = getSafeLocalStorage(customStorage);
+  if (!storage) return;
+  try {
+    storage.setItem(
+      getGuideChatStorageKey(userId),
+      JSON.stringify({
+        messages: session.messages.slice(-40),
+        lastInteractionAt: session.lastInteractionAt,
+      }),
+    );
+  } catch {
+    // Ignore storage write failure
+  }
+}
+
+export function clearGuideChatSession(
+  userId: string,
+  customStorage?: StorageLike,
+): void {
+  const storage = getSafeLocalStorage(customStorage);
+  if (!storage) return;
+  try {
+    storage.removeItem(getGuideChatStorageKey(userId));
+  } catch {
+    // Ignore storage removal failure
+  }
+}
+
+export const ERP_KNOWLEDGE_BASE: ErpKnowledgeEntry[] = [
+  {
+    id: 'dashboard',
+    title: 'Panel Principal (KPIs y Notificaciones)',
+    route: 'Menú > Panel Principal',
+    subModuleId: 'dashboard',
+    requiredRole: 'all',
+    buttons: ['Activar Notificaciones', 'Sincronizar Tasas', 'Ver Stock', 'Ver CxC'],
+    summary:
+      'Muestra los indicadores en tiempo real: Efectivo Físico en Caja, Cuentas por Cobrar, Valor Inventario FIFO, Unidades en Stock, Utilidad Neta y alertas de descuadre.',
+    steps: [
+      'En el Panel Principal revisas la salud financiera y el estado de las tasas (BCV, Binance, Paralelo).',
+      'En la barra superior derecha, toca la campana de alertas y pulsa "Activar Notificaciones" para recibir avisos push del sistema en tu dispositivo.',
+    ],
+    keywords: [
+      'panel',
+      'dashboard',
+      'inicio',
+      'kpi',
+      'efectivo fisico',
+      'notificaciones',
+      'campana',
+      'push',
+      'descuadre',
+      'alerta',
+    ],
+    phrases: ['panel principal', 'activar notificaciones', 'campana de alertas'],
+  },
+  {
+    id: 'ventas-registrar',
+    title: 'Registrar Venta (Contado y Crédito)',
+    route: 'Menú > Ventas > Registrar Venta',
+    subModuleId: 'ventas-registrar',
+    requiredRole: 'all',
+    buttons: ['Agregar al Carrito', 'Confirmar Venta', 'Factura .JPG'],
+    summary:
+      'Permite vender múltiples prendas y tallas (S–XXXL) en un solo carrito, elegir vendedor, aplicar descuento global ($ o %) y cobrar al Contado o a Crédito.',
+    steps: [
+      'Ve a Menú > Ventas > Registrar Venta.',
+      'Agrega las camisas y tallas (S a XXXL) al carrito multi-talla.',
+      'Selecciona el vendedor (Jesús César, Josué Ojeda, Gabriel Guevara o Sin Asignar) y aplica descuento global ($ o %) si corresponde.',
+      'Elige modalidad Contado (Efectivo USD, Zelle, Transferencia BS a tasa BCV, USDT Binance) o Crédito (crea cuenta en CxC).',
+      'Al confirmar, el sistema descuenta inventario FIFO, reparte la Matriz de 4 Capas y genera automáticamente la factura .JPG (FAC-XXXX).',
+    ],
+    keywords: [
+      'venta',
+      'vender',
+      'registrar venta',
+      'carrito',
+      'talla',
+      'descuento',
+      'contado',
+      'credito',
+      'zelle',
+      'binance',
+      'transferencia',
+      'bcv',
+      'factura',
+      'fac-',
+      'vendedor',
+    ],
+    phrases: ['registrar venta', 'hacer una venta', 'venta a credito', 'vender prenda'],
+  },
+  {
+    id: 'ventas-historial',
+    title: 'Historial de Ventas y Reimpresión JPG',
+    route: 'Menú > Ventas > Historial de Ventas',
+    subModuleId: 'ventas-historial',
+    requiredRole: 'all',
+    buttons: ['JPG', 'Ver Detalle FIFO', 'Anular Venta'],
+    summary:
+      'Consulta todas las ventas registradas con filtros multicriterio, auditoría del costo FIFO por lote y reimpresión de factura gráfica.',
+    steps: [
+      'Entra en Menú > Ventas > Historial de Ventas.',
+      'Filtra por fecha, cliente, vendedor, método de pago o número de factura.',
+      'Pulsa el botón "JPG" en cualquier fila para reimprimir al instante el comprobante gráfico .JPG.',
+    ],
+    keywords: [
+      'historial ventas',
+      'reimprimir',
+      'factura jpg',
+      'auditoria fifo',
+      'anular venta',
+      'buscar venta',
+    ],
+    phrases: ['historial de ventas', 'reimprimir factura', 'buscar una venta'],
+  },
+  {
+    id: 'ventas-devoluciones',
+    title: 'Devoluciones y Cambios',
+    route: 'Menú > Ventas > Devoluciones y Cambios',
+    subModuleId: 'ventas-devoluciones',
+    requiredRole: 'all',
+    buttons: ['Procesar Devolución', 'Procesar Cambio', 'JPG'],
+    summary:
+      'Registra devoluciones con reingreso al lote FIFO original y reembolso, o cambios comparando prenda que Entra vs prenda que Sale.',
+    steps: [
+      'Ve a Menú > Ventas > Devoluciones y Cambios.',
+      'Selecciona la venta original e indica si es Devolución (reingresa al lote FIFO original y devuelve monto) o Cambio (prenda que Entra vs prenda que Sale).',
+      'Al confirmar se recalcula la diferencia y se genera el comprobante .JPG.',
+    ],
+    keywords: [
+      'devolucion',
+      'devoluciones',
+      'cambio',
+      'cambios',
+      'entra',
+      'sale',
+      'reembolso',
+      'reingreso',
+    ],
+    phrases: ['hacer una devolucion', 'cambiar talla', 'devoluciones y cambios'],
+  },
+  {
+    id: 'ventas-cxc',
+    title: 'Cuentas por Cobrar (CxC) y Eliminación de Abonos',
+    route: 'Menú > Ventas > Cuentas por Cobrar (CxC)',
+    subModuleId: 'ventas-cxc',
+    requiredRole: 'all',
+    buttons: [
+      'Abonar',
+      'Cobrar',
+      'Historial de abonos',
+      'Papelera roja (Eliminar abono — solo Admin)',
+      'Cancelar',
+      'Aceptar',
+      'JPG',
+    ],
+    summary:
+      'Gestiona deudas de clientes: registrar abonos parciales, cobrar saldo total (con sello verde CUENTA CANCELADA POR COMPLETO $0.00 en el .JPG) y revertir abonos (solo Administrador).',
+    steps: [
+      'Ve a Menú > Ventas > Cuentas por Cobrar (CxC).',
+      'Para registrar un pago usa el botón "Abonar" (pago parcial) o "Cobrar" (liquidar deuda completa).',
+      'Para eliminar/revertir un abono (EXCLUSIVO usuario Administrador Jesús César): despliega "Historial de abonos" dentro de la cuenta del cliente.',
+      'Pulsa el botón rojo de papelera junto al abono que deseas revertir.',
+      'Confirma en la ventana flotante pulsando "Aceptar" (o "Cancelar" para abortar). Esto restaura la deuda pendiente y revierte la distribución en las 4 capas financieras.',
+    ],
+    keywords: [
+      'cxc',
+      'cuentas por cobrar',
+      'abono',
+      'abonar',
+      'cobrar',
+      'eliminar abono',
+      'borrar abono',
+      'revertir pago',
+      'papelera',
+      'historial de abonos',
+      'deuda',
+      'cancelada por completo',
+    ],
+    phrases: [
+      'eliminar un abono',
+      'borrar abono',
+      'cuentas por cobrar',
+      'cobrar deuda',
+      'historial de abonos',
+    ],
+  },
+  {
+    id: 'compras-registrar',
+    title: 'Registrar Compra Directa / Recepción en Bodega',
+    route: 'Menú > Compras > Registrar Compra / Recepción',
+    subModuleId: 'compras-registrar',
+    requiredRole: 'all',
+    buttons: ['Registrar Compra', 'Subir Foto', 'JPG'],
+    summary:
+      'Registra compras recibidas directo en bodega (RECIBIDO EN BODEGA) usando respaldo cruzado Fondo de Reposición <-> Fondo de Reinversión y regla condicional de fotos.',
+    steps: [
+      'Ingresa a Menú > Compras > Registrar Compra / Recepción.',
+      'Indica modelo, versión, talla, cantidad, costo de fábrica y flete.',
+      'Regla de foto: si el modelo es nuevo sin foto previa en el Catálogo Público, puedes subirla aquí; si ya tiene foto cargada, el sistema la vincula automáticamente y bloquea sobrescribirla.',
+      'Si el Fondo de Reposición no alcanza, el sistema aplica respaldo cruzado automático con el Fondo de Reinversión.',
+      'Al guardar se crean lotes FIFO y se genera el comprobante .JPG.',
+    ],
+    keywords: [
+      'registrar compra',
+      'compra directa',
+      'recibido en bodega',
+      'respaldo cruzado',
+      'foto modelo',
+      'lote fifo',
+      'bodega',
+    ],
+    phrases: ['registrar compra', 'compra directa', 'subir foto en compra'],
+  },
+  {
+    id: 'compras-transito',
+    title: 'Pedidos en Tránsito y Confirmación de Recepción',
+    route: 'Menú > Compras > Pedidos en Tránsito e Historial',
+    subModuleId: 'compras-transito',
+    requiredRole: 'all',
+    buttons: ['Registrar en Tránsito', 'Recibido', 'Confirmar Recepción', 'JPG'],
+    summary:
+      'Controla importaciones en 2 etapas: envío EN TRÁNSITO (Aéreo ~18d o Marítimo ~90d) y recepción final con prorrateo real de flete y aduana.',
+    steps: [
+      'Ve a Menú > Compras > Pedidos en Tránsito e Historial.',
+      'Etapa 1 (EN TRÁNSITO): al crear el pedido aéreo (~18 días) o marítimo (~90 días), solo se descuenta el costo de fábrica sin sumar stock disponible.',
+      'Etapa 2 (Recibir pedido): ubica el lote en tránsito y pulsa el botón "Recibido" / "Confirmar Recepción".',
+      'Ingresa el flete real + aduana pagados; el sistema prorratea el costo unitario con la fórmula Costo Fábrica * (1 + Flete / Mercancía).',
+      'Fusiona la foto sin duplicados en el Catálogo Público, suma el stock FIFO y genera el comprobante .JPG.',
+    ],
+    keywords: [
+      'transito',
+      'pedido en transito',
+      'recibir pedido',
+      'confirmar recepcion',
+      'recibido',
+      'aereo',
+      'maritimo',
+      'flete',
+      'aduana',
+      'prorrateo',
+      'etapa 1',
+      'etapa 2',
+    ],
+    phrases: [
+      'pedido en transito',
+      'recibo un pedido',
+      'confirmar recepcion',
+      'prorrateo de flete',
+    ],
+  },
+  {
+    id: 'compras-precios',
+    title: 'Historial de Precios de Proveedores',
+    route: 'Menú > Compras > Historial de Precios',
+    subModuleId: 'compras-precios',
+    requiredRole: 'all',
+    buttons: ['Filtrar Proveedor', 'Exportar'],
+    summary:
+      'Consulta tarifas históricas compradas en 1688 o Alibaba para comparar costos de fábrica por modelo y versión.',
+    steps: [
+      'Abre Menú > Compras > Historial de Precios.',
+      'Compara el costo histórico de fábrica en plataformas como 1688 o Alibaba antes de cotizar una nueva reposición.',
+    ],
+    keywords: ['historial precios', '1688', 'alibaba', 'tarifa proveedor', 'costo fabrica'],
+    phrases: ['historial de precios', 'precios de 1688', 'precios alibaba'],
+  },
+  {
+    id: 'inventario-stock',
+    title: 'Stock Disponible (Matriz Tallas y Detalle FIFO)',
+    route: 'Menú > Inventario > Stock Disponible',
+    subModuleId: 'inventario-stock',
+    requiredRole: 'all',
+    buttons: ['Matriz Tallas', 'Detalle FIFO', 'Editar (Lápiz)'],
+    summary:
+      'Visualiza existencias por Matriz de Tallas (S–XXXL) o Detalle FIFO con clave única Modelo + Versión + Jugador y edición en bloque protegida.',
+    steps: [
+      'Ve a Menú > Inventario > Stock Disponible.',
+      'Alterna entre las vistas "Matriz Tallas" (columnas S–XXXL) y "Detalle FIFO" (lotes y costos).',
+      'La clave única de cada producto es Modelo + Versión + Jugador.',
+      'Pulsa el botón del lápiz ("Editar") para modificar atributos del modelo en bloque sin alterar cantidades ni costos FIFO históricos.',
+    ],
+    keywords: [
+      'stock',
+      'stock disponible',
+      'matriz tallas',
+      'detalle fifo',
+      'lapiz',
+      'editar modelo',
+      'clave unica',
+      'jugador',
+      'version',
+    ],
+    phrases: ['stock disponible', 'matriz de tallas', 'editar modelo en inventario'],
+  },
+  {
+    id: 'inventario-reposicion',
+    title: 'Reposición y Pedidos (Asesor y Descarga Excel)',
+    route: 'Menú > Inventario > Reposición y Pedidos',
+    subModuleId: 'inventario-reposicion',
+    requiredRole: 'all',
+    buttons: [
+      'Incluir / Excluir Modelo',
+      'Descargar para Cargas Masivas (.xlsx)',
+      'Descargar Lista Proveedor (.xlsx)',
+    ],
+    summary:
+      'Calcula necesidades de reposición cruzando Alta Rotación (>=1 ud/semana y >=3 uds vendidas) con pedidos en tránsito y tarifas Player, Fans y Retro.',
+    steps: [
+      'Entra en Menú > Inventario > Reposición y Pedidos.',
+      'Revisa los modelos marcados como "Alta Rotación" (>= 1 ud/semana y >= 3 uds vendidas) y el cruce logístico con tránsito (Aéreo ~18d vs Marítimo ~90d).',
+      'Ten en cuenta la alerta estacional de mayo a julio para clubes europeos.',
+      'Usa "Incluir / Excluir Modelo" y ajusta las 3 tarifas editables (Player, Fans, Retro) más el envío estimado separado.',
+      'Pulsa "Descargar Lista Proveedor (.xlsx)" para enviar el pedido al proveedor o "Descargar para Cargas Masivas (.xlsx)" para reimportarlo luego.',
+    ],
+    keywords: [
+      'reposicion',
+      'reponer',
+      'asesor',
+      'alta rotacion',
+      'lista proveedor',
+      'proveedor',
+      'descargar',
+      'descargo',
+      'descargar excel',
+      'excel',
+      'cargas masivas',
+      'player',
+      'fans',
+      'retro',
+      'estacional',
+      'mayo',
+      'julio',
+      'incluir',
+      'excluir',
+    ],
+    phrases: [
+      'lista proveedor',
+      'lista para el proveedor',
+      'descargar excel proveedor',
+      'reposicion y pedidos',
+      'alta rotacion',
+    ],
+  },
+  {
+    id: 'inventario-auditoria',
+    title: 'Auditoría y Conteos Físicos',
+    route: 'Menú > Inventario > Auditoría y Conteos',
+    subModuleId: 'inventario-auditoria',
+    requiredRole: 'all',
+    buttons: ['Iniciar Auditoría', 'Guardar Progreso', 'Descruzar Tallas', 'Cerrar Conteo'],
+    summary:
+      'Permite realizar conteo físico por talla y ejecutar descruce de tallas cruzadas sin afectar la caja ni las finanzas.',
+    steps: [
+      'Ve a Menú > Inventario > Auditoría y Conteos.',
+      'Registra el conteo físico real por talla y guarda el progreso si necesitas continuar después.',
+      'Si hubo tallas intercambiadas al despachar, ejecuta el descruce de tallas sin afectar la caja financiera.',
+    ],
+    keywords: ['auditoria', 'conteo', 'conteos', 'descruce', 'tallas cruzadas', 'fisico'],
+    phrases: ['auditoria y conteos', 'descruce de tallas', 'conteo fisico'],
+  },
+  {
+    id: 'inventario-ajustes',
+    title: 'Ajustes de Inventario (Entradas y Mermas)',
+    route: 'Menú > Inventario > Ajustes de Inventario',
+    subModuleId: 'inventario-ajustes',
+    requiredRole: 'all',
+    buttons: ['Registrar Ajuste', 'Entrada Justificada', 'Merma / Pérdida'],
+    summary:
+      'Registra entradas justificadas o mermas/pérdidas, deduciendo el costo de las mermas automáticamente del Fondo Operativo (10%).',
+    steps: [
+      'Entra a Menú > Inventario > Ajustes de Inventario.',
+      'Selecciona Entrada Justificada o Merma y escribe el motivo obligatorio.',
+      'Las mermas deducen su costo FIFO del Fondo Operativo (10%) manteniendo el cuadre de caja.',
+    ],
+    keywords: ['ajustes', 'ajuste de inventario', 'merma', 'perdida', 'entrada justificada'],
+    phrases: ['ajuste de inventario', 'registrar merma', 'ajustar stock'],
+  },
+  {
+    id: 'finanzas-matriz',
+    title: 'Matriz de 4 Capas Financieras',
+    route: 'Menú > Finanzas > Matriz de 4 Capas',
+    subModuleId: 'finanzas-matriz',
+    requiredRole: 'all',
+    buttons: ['Sincronizar Fondos', 'Ver Desglose'],
+    summary:
+      'Explica y muestra cómo se distribuye cada dólar cobrado en 4 capas: Costo FIFO (100%), Comisión (4%), Fondo Operativo (10%) y Reinversión/Dividendos (80% / 20%).',
+    steps: [
+      'Ve a Menú > Finanzas > Matriz de 4 Capas.',
+      'Capa 1 — Costo FIFO (100%): recupera el costo exacto del lote hacia el Fondo de Reposición.',
+      'Capa 2 — Comisión (4%): 4% de la venta neta para Josué Ojeda o Gabriel Guevara (si vende Jesús César o Sin Asignar, pasa al Fondo de Reinversión).',
+      'Capa 3 — Operativo (10%): 10% de la Utilidad Neta va al Fondo Operativo y Publicidad.',
+      'Capa 4 — Capital y Socios: el restante se divide en 80% Fondo de Reinversión y 20% Dividendos (Jesús César 53.65%, Josué Ojeda 40.43%, Gabriel Guevara 5.92%).',
+    ],
+    keywords: [
+      'matriz',
+      '4 capas',
+      'cuatro capas',
+      'capa 1',
+      'capa 2',
+      'capa 3',
+      'capa 4',
+      'comision',
+      '4%',
+      '10%',
+      '80%',
+      '20%',
+      '53.65',
+      '40.43',
+      '5.92',
+      'dividendos',
+      'reinversion',
+      'reposicion',
+      'operativo',
+    ],
+    phrases: ['matriz de 4 capas', 'como se reparten las ganancias', 'porcentaje socios'],
+  },
+  {
+    id: 'finanzas-gastos-capital',
+    title: 'Gastos e Inyección de Capital',
+    route: 'Menú > Finanzas > Gastos (Operativos y Producción) / Inyección de Capital',
+    subModuleId: 'finanzas-gastos',
+    requiredRole: 'all',
+    buttons: ['Registrar Gasto', 'Registrar Inyección', 'JPG'],
+    summary:
+      'Registra salidas de dinero con cascada puente/prorrateo (-$ .JPG) e inyecciones de capital con 3 destinos posibles (+$ .JPG).',
+    steps: [
+      'Para gastos: ve a Menú > Finanzas > Gastos (Operativos y Producción). Si el fondo elegido no cubre el gasto, se activa cascada puente/prorrateo y genera comprobante .JPG con monto negativo (-$).',
+      'Para aportes: ve a Menú > Finanzas > Inyección de Capital y elige uno de los 3 destinos: Solo Caja Operativa, Caja + Fondo Reinversión 80%, o Caja + Fondo Operativo 10% (genera comprobante +$ .JPG).',
+    ],
+    keywords: [
+      'gastos',
+      'gasto operativo',
+      'inyeccion',
+      'capital',
+      'cascada puente',
+      'caja operativa',
+      'publicidad',
+    ],
+    phrases: ['registrar un gasto', 'inyeccion de capital', 'aportar capital'],
+  },
+  {
+    id: 'finanzas-socios-caja',
+    title: 'Reparto de Socios y Cuadre de Caja',
+    route: 'Menú > Finanzas > Reparto de Socios / Cuadre de Caja',
+    subModuleId: 'finanzas-socios',
+    requiredRole: 'all',
+    buttons: ['Retirar Dividendos', 'Reinvertir Dividendos', 'Realizar Arqueo', 'JPG'],
+    summary:
+      'Permite liquidar o reinvertir dividendos/comisiones de socios y ejecutar el Arqueo de Caja verificando que Efectivo == Suma de Fondos.',
+    steps: [
+      'En Menú > Finanzas > Reparto de Socios puedes retirar dividendos (-$ .JPG) o reinvertirlos en el negocio (+$ .JPG).',
+      'En Menú > Finanzas > Cuadre de Caja ejecutas el Arqueo de Caja validando la regla contable exacta: cashOnHand == SUM(fondos).',
+    ],
+    keywords: [
+      'reparto socios',
+      'retirar dividendos',
+      'reinvertir',
+      'cuadre de caja',
+      'arqueo',
+      'cashonhand',
+    ],
+    phrases: ['reparto de socios', 'cuadre de caja', 'arqueo de caja', 'retirar dividendos'],
+  },
+  {
+    id: 'cargas-reportes-estadisticas',
+    title: 'Cargas Masivas, Reportes y Estadísticas',
+    route: 'Menú > Cargas Masivas / Reportes / Estadísticas',
+    subModuleId: 'cargas',
+    requiredRole: 'all',
+    buttons: [
+      'Descargar Plantilla',
+      'Importar Excel',
+      'Exportar PDF',
+      'Exportar Excel',
+    ],
+    summary:
+      'Carga masiva mediante 4 plantillas Excel, reportes contables (Libro Diario, valoración FIFO) y estadísticas de ventas por modelo y vendedor.',
+    steps: [
+      'En Menú > Cargas Masivas dispones de 4 plantillas Excel: Compras/Tránsito, Ventas, Ajustes y Gastos.',
+      'En Menú > Reportes generas PDF/Excel, Libro Diario y valoración FIFO.',
+      'En Menú > Estadísticas consultas Top productos y rendimiento por vendedor.',
+    ],
+    keywords: [
+      'cargas masivas',
+      'plantilla excel',
+      'reportes',
+      'libro diario',
+      'pdf',
+      'estadisticas',
+      'top productos',
+      'rendimiento',
+    ],
+    phrases: ['cargas masivas', 'plantillas excel', 'libro diario', 'estadisticas'],
+  },
+  {
+    id: 'catalogo-publico',
+    title: 'Catálogo Público y Enlace por WhatsApp',
+    route: 'Menú > Catálogo Público (URL pública ?catalogo=1)',
+    subModuleId: 'catalogo',
+    requiredRole: 'all',
+    buttons: ['Compartir por WhatsApp', 'Vista Previa', 'Agregar al Carrito', 'Enviar Pedido por WhatsApp'],
+    summary:
+      'Catálogo público sin inicio de sesión (solo lectura) en ?catalogo=1 con fuente única de fotos, carrito multi-prenda limitado al stock real y envío por WhatsApp en USD + Bs BCV.',
+    steps: [
+      'Abre Menú > Catálogo Público en el ERP para administrar las fotos y palabras clave.',
+      'Pulsa "Compartir por WhatsApp" para enviar el enlace público directo sin login: https://x4sport-erp.jesusalbertocesararanda.workers.dev/?catalogo=1.',
+      'Tus clientes pueden armar un carrito multi-prenda (limitado automáticamente al stock real disponible) y enviarte el pedido por WhatsApp con total en USD y Bs a tasa BCV.',
+    ],
+    keywords: [
+      'catalogo',
+      'catalogo publico',
+      'whatsapp',
+      'compartir',
+      'enlace',
+      'link',
+      'url',
+      'sin login',
+      'fotos',
+      'bs',
+    ],
+    phrases: [
+      'compartir el catalogo',
+      'catalogo por whatsapp',
+      'enlace del catalogo',
+      'catalogo publico',
+    ],
+  },
+  {
+    id: 'configuracion',
+    title: 'Configuración, Usuarios, Huella y Tasas',
+    route: 'Menú > Configuración > Usuarios y Seguridad (y submódulos de Configuración)',
+    subModuleId: 'config-usuarios-seguridad',
+    requiredRole: 'admin',
+    buttons: [
+      'Editar Correo',
+      'Reiniciar contraseña',
+      'Eliminar usuario (papelera)',
+      'Activar huella / Ingresar con Huella',
+      'Sincronizar Tasas',
+      'Exportar Respaldo (.xlsx / .json)',
+    ],
+    summary:
+      'Módulo exclusivo para Administrador (Jesús César): parámetros de Matriz/Alertas, Marca/Catálogo, Usuarios/Seguridad, Tasas de Cambio y Respaldo.',
+    steps: [
+      'Menú > Configuración solo está disponible para el usuario Administrador (Jesús César).',
+      'En Configuración > Usuarios y Seguridad usa "Editar Correo" para cambiar el email de un socio sin perder su historial (el nombre oficial queda bloqueado para proteger comisiones y dividendos).',
+      'También puedes usar "Reiniciar contraseña", eliminar cuentas ficticias @x4sport.app, y configurar "Ingresar con Huella" (WebAuthn guardado localmente en ese teléfono).',
+      'En los otros submódulos configuras Matriz y Alertas, Marca y Catálogo, Tasas de Cambio y Respaldo y Datos (.xlsx/.json).',
+    ],
+    keywords: [
+      'configuracion',
+      'usuarios',
+      'seguridad',
+      'editar correo',
+      'correo',
+      'email',
+      'reiniciar contrasena',
+      'contrasena',
+      'huella',
+      'face id',
+      'biometrico',
+      'webauthn',
+      'respaldo',
+      'backup',
+      'tasas',
+      'marca',
+      '@x4sport.app',
+    ],
+    phrases: [
+      'editar correo',
+      'cambiar correo',
+      'cambiar contrasena',
+      'activar huella',
+      'ingresar con huella',
+      'configuracion de usuarios',
+      'respaldo de datos',
+    ],
+  },
+];
+
+const ERP_DOMAIN_KEYWORDS = [
+  'x4sport',
+  'erp',
+  'panel',
+  'dashboard',
+  'venta',
+  'ventas',
+  'carrito',
+  'vender',
+  'factura',
+  'fac',
+  'compra',
+  'compras',
+  'transito',
+  'tránsito',
+  'recibir',
+  'recepcion',
+  'recepción',
+  'recibido',
+  'flete',
+  'aduana',
+  'prorrateo',
+  'aereo',
+  'aéreo',
+  'maritimo',
+  'marítimo',
+  'bodega',
+  'inventario',
+  'stock',
+  'fifo',
+  'talla',
+  'tallas',
+  'reposicion',
+  'reposición',
+  'proveedor',
+  'excel',
+  'xlsx',
+  'rotacion',
+  'rotación',
+  'auditoria',
+  'auditoría',
+  'conteo',
+  'descruce',
+  'ajuste',
+  'ajustes',
+  'merma',
+  'finanzas',
+  'matriz',
+  'capa',
+  'capas',
+  'comision',
+  'comisión',
+  'dividendo',
+  'dividendos',
+  'reinversion',
+  'reinversión',
+  'reparto',
+  'socio',
+  'socios',
+  'gasto',
+  'gastos',
+  'inyeccion',
+  'inyección',
+  'capital',
+  'caja',
+  'arqueo',
+  'cuadre',
+  'cxc',
+  'cobrar',
+  'abono',
+  'abonos',
+  'abonar',
+  'deuda',
+  'devolucion',
+  'devolución',
+  'devoluciones',
+  'cambio',
+  'carga',
+  'cargas',
+  'masiva',
+  'masivas',
+  'plantilla',
+  'reporte',
+  'reportes',
+  'libro',
+  'estadistica',
+  'estadísticas',
+  'catalogo',
+  'catálogo',
+  'whatsapp',
+  'compartir',
+  'foto',
+  'fotos',
+  'configuracion',
+  'configuración',
+  'usuario',
+  'usuarios',
+  'correo',
+  'email',
+  'contrasena',
+  'contraseña',
+  'clave',
+  'huella',
+  'biometrico',
+  'biométrico',
+  'face id',
+  'webauthn',
+  'tasa',
+  'tasas',
+  'bcv',
+  'binance',
+  'usdt',
+  'zelle',
+  'respaldo',
+  'backup',
+  'boton',
+  'botón',
+  'ruta',
+  'modulo',
+  'módulo',
+  'submodulo',
+  'submódulo',
+  'notificacion',
+  'notificación',
+  'notificaciones',
+  'campana',
+  'push',
+  'jpg',
+  'comprobante',
+  '1688',
+  'alibaba',
+  'player',
+  'fans',
+  'retro',
+  'jesus',
+  'jesús',
+  'josue',
+  'josué',
+  'gabriel',
+  'admin',
+  'administrador',
+  'precio',
+  'precios',
+  'permiso',
+  'permisos',
+  'papelera',
+  'descuento',
+  'fondo',
+  'fondos',
+  'saldo',
+  'cero',
+  '0.00',
+  'cascada',
+  'puente',
+  'diferencia',
+  'restringido',
+  'restriccion',
+  'restricciones',
+  'no-admin',
+  'no admin',
+  'eliminar',
+  'borrar',
+  'editar',
+  'guacara',
+  'masiva',
+  'modulo',
+  'pantalla',
+  'cuenta',
+  'cliente',
+  'producto',
+  'camisa',
+  'camiseta',
+  'camisetas',
+  'modelo',
+  'modelos',
+  'vendedor',
+  'reimprimir',
+  'sesion',
+  'lote',
+  'lotes',
+  'envio',
+  'envío',
+  'devolver',
+  'cambiar',
+  'pagar',
+  'pago',
+  'pagos',
+  'inversion',
+  'inversión',
+  'retiro',
+  'retirar',
+  'ganancia',
+  'ganancias',
+  'utilidad',
+  'costo',
+];
+
+const OUT_OF_SCOPE_PATTERNS: RegExp[] = [
+  /\b(clima|temperatura|lluvia|pronostico del tiempo|va a llover)\b/i,
+  /\b(receta|cocinar|ingredientes|pizza|pasta|hamburguesa|pastel)\b/i,
+  /\b(chiste|poema|cancion|horoscopo|zodiaco|tarot)\b/i,
+  /\b(quien gano el partido|resultado del partido|marcador|champions|mundial|la liga)\b/i,
+  /\b(noticias|politica|presidente|elecciones|guerra)\b/i,
+  /\b(capital de |traduce |codigo en python|programa en java|ecuacion|derivada|integral)\b/i,
+  /\b(sintoma|medicina|dolor de cabeza|doctor|enfermedad)\b/i,
+];
+
+function normalizeText(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isOutOfErpScopeQuery(question: string): boolean {
+  const norm = normalizeText(question);
+  if (!norm) return false;
+
+  const hasErpKeyword = ERP_DOMAIN_KEYWORDS.some((kw) =>
+    norm.includes(normalizeText(kw)),
+  );
+  if (hasErpKeyword) return false;
+
+  if (OUT_OF_SCOPE_PATTERNS.some((pattern) => pattern.test(norm))) {
+    return true;
+  }
+
+  // If no ERP keyword matches at all and it's not a simple greeting/help request
+  const isGreetingOrHelp =
+    /^(hola|buenos dias|buenas tardes|buenas noches|ayuda|que puedes hacer|que haces|gracias|ok|menu)\b/.test(
+      norm,
+    );
+  return !isGreetingOrHelp;
+}
+
+export function buildOutOfScopeResponse(userName?: string): string {
+  const prefix = userName?.trim() ? `${userName.trim()}, soy` : 'Soy';
+  return (
+    `${prefix} el asistente guía exclusivo para el uso de **X4SPORT ERP**, por lo que no respondo consultas fuera del sistema.\n\n` +
+    `Puedo indicarte rutas exactas, botones literales y reglas de operación, por ejemplo:\n` +
+    `• ¿Cómo recibo un pedido en tránsito?\n` +
+    `• ¿Dónde elimino un abono CxC?\n` +
+    `• ¿Cómo funciona la Matriz de 4 Capas?`
+  );
+}
+
+const QUERY_STOPWORDS = new Set([
+  'como',
+  'donde',
+  'cual',
+  'para',
+  'por',
+  'con',
+  'sin',
+  'una',
+  'uno',
+  'unos',
+  'unas',
+  'que',
+  'del',
+  'los',
+  'las',
+  'esta',
+  'este',
+  'estos',
+  'estas',
+  'puedo',
+  'hago',
+  'hacer',
+  'sobre',
+]);
+
+function scoreEntry(normQuery: string, entry: ErpKnowledgeEntry): number {
+  let score = 0;
+  const queryTokens = normQuery
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 3 && !QUERY_STOPWORDS.has(tok));
+
+  for (const phrase of entry.phrases) {
+    const normPhrase = normalizeText(phrase);
+    if (normQuery.includes(normPhrase)) {
+      score += 14;
+    }
+  }
+
+  for (const kw of entry.keywords) {
+    const normKw = normalizeText(kw);
+    if (normQuery.includes(normKw)) {
+      score += normKw.includes(' ') ? 8 : 4;
+    } else if (normKw.includes(' ')) {
+      const kwTokens = normKw.split(/\s+/);
+      const matchedCount = kwTokens.filter((kt) =>
+        queryTokens.some((qt) => qt === kt || (qt.length >= 5 && kt.startsWith(qt.slice(0, 5)))),
+      ).length;
+      if (matchedCount >= 2) {
+        score += matchedCount * 3;
+      }
+    }
+  }
+
+  const normTitle = normalizeText(entry.title);
+  if (normQuery.includes(normTitle)) score += 12;
+
+  return score;
+}
+
+function formatConversationalEntry(
+  entry: ErpKnowledgeEntry,
+  userRole: UserRole,
+  userName?: string,
+  asksWhereOrButton?: boolean,
+): string {
+  const cleanName = userName?.trim() || 'compañero';
+  const parts: string[] = [];
+
+  if (entry.requiredRole === 'admin' && userRole !== 'admin') {
+    parts.push(
+      `${cleanName}, esta sección (${entry.route}) está reservada únicamente para el Administrador Principal (Jesús César). Como socio operativo no puedes modificar esos parámetros ni gestionar usuarios.`,
+    );
+  } else if (asksWhereOrButton) {
+    parts.push(
+      `Lo encuentras en **${entry.route}** (botones clave: ${entry.buttons.join(', ')}).`,
+    );
+  } else {
+    parts.push(`En **${entry.route}** puedes manejar esto directamente.`);
+  }
+
+  parts.push(entry.steps.join(' '));
+
+  if (entry.id === 'ventas-cxc' && userRole !== 'admin') {
+    parts.push(
+      'Nota importante para tu rol: puedes usar "Abonar", "Cobrar" y revisar el "Historial de abonos", pero eliminar un abono ya asentado con la papelera roja es exclusivo de Jesús César.',
+    );
+  }
+
+  return parts.join('\n\n');
+}
+
+export interface GuideQueryContext {
+  question: string;
+  userName: string;
+  userRole?: UserRole;
+  activeSubModule?: SubModuleId;
+  history?: ErpGuideMessage[];
+}
+
+function resolveIntentSpecificAnswer(
+  norm: string,
+  userName: string,
+  userRole: UserRole,
+): string | null {
+  const cleanName = userName.trim() || 'compañero';
+
+  // 1. Permisos y restricciones de socios no-admin vs Admin
+  const asksPermissions =
+    /(no[- ]?admin|no pueden|no puedo|restricci|permiso|que puede|que no puede|solo admin|exclusivo|bloqued|bloqueado)/i.test(
+      norm,
+    ) && !/(abono|cxc|papelera)/.test(norm);
+  if (asksPermissions) {
+    if (userRole === 'admin') {
+      return (
+        `${cleanName}, como Administrador Principal (53.65%) tienes acceso total al sistema. ` +
+        'Los socios operativos no-admin (Josué Ojeda · 40.43% y Gabriel Guevara · 5.92%) sí pueden vender (4% comisión), cobrar/abonar en CxC, registrar compras directas o pedidos EN TRÁNSITO, recibir cargas en Guacara, consultar stock/reposición, registrar gastos y emitir comprobantes .JPG; ' +
+        'pero NO pueden entrar a Menú > Configuración para cambiar porcentajes de la Matriz de 4 Capas, usar "Editar Correo" / "Reiniciar contraseña" / eliminar usuarios, ejecutar Cargas Masivas (.xlsx) ni eliminar abonos ya asentados en CxC (esa papelera roja es exclusiva tuya).'
+      );
+    }
+    return (
+      `${cleanName}, con tu perfil de Socio Operativo puedes operar el día a día sin trabas: registrar ventas (con tu 4% de comisión), cobrar y abonar en CxC, registrar compras directas y pedidos EN TRÁNSITO, recibir cargas en Guacara, consultar stock/reposición, cargar gastos operativos y emitir comprobantes .JPG.\n\n` +
+      'Lo que está restringido exclusivamente al Administrador (Jesús César) es: eliminar abonos ya asentados en Ventas > Cuentas por Cobrar (CxC), entrar a Menú > Configuración (cambiar porcentajes de la Matriz de 4 Capas, editar correos, reiniciar contraseñas o eliminar usuarios) y ejecutar Cargas Masivas (.xlsx) o ajustes críticos de fondos.'
+    );
+  }
+
+  // 2. Por qué un fondo queda en $0.00 / Cascada Puente
+  const asksFundZero =
+    /(fondo|reposicion|reinversion|operativo)/.test(norm) &&
+    /(0\.00|\$0|cero|vacio|agot|cascada|puente|alcanza|cubr)/.test(norm);
+  if (asksFundZero) {
+    return (
+      'Cuando un fondo aparece en $0.00 es porque una compra directa o un gasto superó su saldo disponible y el sistema activó la **cascada puente** automática (por ejemplo, entre Fondo de Reposición <-> Fondo de Reinversión o prorrateo hacia Reinversión).\n\n' +
+      'Para no descuadrar la caja ni mostrar negativos, el fondo origen se consume hasta quedar exactamente en $0.00 y el monto restante se cubre automáticamente desde el fondo de respaldo. Puedes comprobar el desglose y validar que el efectivo físico siga cuadrado en **Finanzas > Matriz de 4 Capas** o **Finanzas > Cuadre de Caja**.'
+    );
+  }
+
+  // 3. Diferencia entre Venta y Abono CxC
+  const asksSaleVsCxc =
+    /diferencia/.test(norm) &&
+    /venta/.test(norm) &&
+    /(abono|cxc|cobrar|credito)/.test(norm);
+  if (asksSaleVsCxc) {
+    return (
+      'La diferencia clave está en cuándo entra el dinero a caja y se reparte en la Matriz de 4 Capas:\n\n' +
+      '• Una **Venta** (en **Ventas > Registrar Venta**) siempre descuenta las unidades del inventario FIFO al momento. Si es de **Contado**, el dinero entra enseguida a caja, reparte las 4 capas y genera factura .JPG (FAC-XXXX). Si es a **Crédito**, sale la mercancía pero la caja no suma nada todavía: pasa como deuda pendiente a CxC.\n' +
+      '• Un **Abono CxC** (en **Ventas > Cuentas por Cobrar (CxC)** con los botones "Abonar" o "Cobrar") no vuelve a descontar inventario; simplemente cobra parcial o totalmente esa deuda y distribuye proporcionalmente ese dinero cobrado en las 4 capas financieras, emitiendo su comprobante .JPG (con el sello verde CUENTA CANCELADA POR COMPLETO ($0.00) al saldarla).'
+    );
+  }
+
+  // 4. Eliminar abono CxC (pregunta directa sobre CxC / borrar abono)
+  if (
+    /(cxc|abono|abonar|cobrar)/.test(norm) &&
+    /(elimin|borr|revert|anular|papelera|quitar)/.test(norm)
+  ) {
+    const roleNote =
+      userRole === 'admin'
+        ? `${cleanName}, como Administrador Principal eres el único habilitado para hacerlo.`
+        : `${cleanName}, ten en cuenta que esta acción es exclusiva del Administrador (Jesús César); con rol de Socio Operativo no podrás ver ni ejecutar el borrado.`;
+    return (
+      `Para eliminar o revertir un abono ya asentado ve a **Ventas > Cuentas por Cobrar (CxC)**, abre la cuenta del cliente y despliega **Historial de abonos**. ${roleNote}\n\n` +
+      'Junto al pago verás el botón rojo de **papelera**: al pulsarlo se abrirá una ventana flotante de confirmación con los botones **Cancelar** y **Aceptar**. Al confirmar con **Aceptar**, el sistema restaura el saldo pendiente del cliente y revierte automáticamente los montos en las 4 capas financieras.'
+    );
+  }
+
+  // 5. Recibir mercancía / pedido en tránsito
+  if (
+    /(transito|mercancia en camino|pedido en camino)/.test(norm) &&
+    /(recib|lleg|confirm|recepcion|guacara|flete|aduana|como)/.test(norm)
+  ) {
+    return (
+      'Los pedidos que vienen de afuera trabajan en 2 etapas dentro de **Compras > Pedidos en Tránsito e Historial**:\n\n' +
+      '1. Mientras está **EN TRÁNSITO** (Aéreo ~18d o Marítimo ~90d), el sistema solo descontó el costo de fábrica sin sumar camisas al stock.\n' +
+      '2. Cuando llega la carga a Guacara, ubica el pedido y pulsa **Recibido** (o **Confirmar Recepción**). Ingresa el flete real y aduana pagados: el ERP prorratea el costo real con la fórmula `Costo Fábrica * (1 + Flete / Mercancía)`, fusiona la foto sin duplicar en el Catálogo Público, suma los lotes al inventario FIFO y genera el comprobante .JPG.'
+    );
+  }
+
+  // 6. Editar correo de un socio sin perder historial
+  if (
+    /(correo|email)/.test(norm) &&
+    /(editar|cambi|actualiz|socio|usuario)/.test(norm)
+  ) {
+    const adminPrefix =
+      userRole === 'admin'
+        ? 'Como Administrador puedes cambiarlo en segundos'
+        : 'Esta gestión solo puede realizarla el Administrador (Jesús César)';
+    return (
+      `${adminPrefix} entrando en **Configuración > Usuarios y Seguridad** y pulsando **Editar Correo** sobre la cuenta del socio.\n\n` +
+      'El nombre oficial (Jesús César, Josué Ojeda o Gabriel Guevara) se mantiene bloqueado intencionalmente para proteger sus comisiones del 4% y dividendos, pero el correo de acceso se actualiza al instante sin borrar ni alterar ningún historial.'
+    );
+  }
+
+  // 7. Descargar lista proveedor o cargas masivas en Reposición
+  if (
+    /(proveedor|reposicion|alta rotacion)/.test(norm) &&
+    /(excel|xlsx|descarg|lista)/.test(norm)
+  ) {
+    return (
+      'Eso lo generas desde **Inventario > Reposición y Pedidos**. Allí el asesor marca los modelos de **Alta Rotación** (>= 1 ud/semana y >= 3 uds vendidas), cruza lo que ya viene en tránsito (Aéreo ~18d vs Marítimo ~90d) y te permite usar **Incluir / Excluir Modelo** con 3 tarifas editables (Player, Fans, Retro).\n\n' +
+      'Cuando tengas tu selección lista, pulsa **Descargar Lista Proveedor (.xlsx)** para enviársela directo al proveedor o **Descargar para Cargas Masivas (.xlsx)** para reimportar el pedido luego sin tipear todo de nuevo.'
+    );
+  }
+
+  // 8. Huella biométrica
+  if (/(huella|face id|biometric|webauthn)/.test(norm)) {
+    return (
+      'Puedes activar el acceso rápido con **Ingresar con Huella** desde el aviso al entrar al sistema o en **Configuración > Usuarios y Seguridad**.\n\n' +
+      'La huella o Face ID usa WebAuthn local en tu propio teléfono (`localStorage` de ese dispositivo): ningún dato biométrico se sube a la nube ni a Firebase, y siempre puedes seguir entrando con tu contraseña tradicional.'
+    );
+  }
+
+  // 9. Comprobantes .JPG
+  if (/(jpg|comprobante|factura|recibo|reimprimir)/.test(norm) && !/venta/.test(norm)) {
+    return (
+      'Todas las operaciones clave (Ventas, Abonos CxC, Compras Directas, Órdenes en Tránsito, Recepciones, Devoluciones, Cambios, Inyecciones de Capital +$, Gastos -$ y Pagos/Reinversiones de Socios) emiten su comprobante gráfico **.JPG** al confirmar.\n\n' +
+      'Si necesitas enviárselo de nuevo a un cliente o socio, ve al historial del módulo correspondiente y pulsa el botón **JPG** en esa fila.'
+    );
+  }
+
+  return null;
+}
+
+export function resolveErpGuideLocalQuery(context: GuideQueryContext): string {
+  const { question, userName, userRole = 'partner', activeSubModule } = context;
+  const norm = normalizeText(question);
+
+  if (
+    /^(hola|buenos dias|buenas tardes|buenas noches|ayuda|que puedes hacer|que haces)\b/.test(
+      norm,
+    )
+  ) {
+    const activeRoute = activeSubModule
+      ? getBreadcrumbParts(activeSubModule)
+      : null;
+    const currentWhere = activeRoute
+      ? ` Veo que estás en **${activeRoute.moduleLabel} > ${activeRoute.subModuleLabel}**.`
+      : '';
+    return (
+      `¡Hola, ${userName.trim() || 'Usuario'}! Estoy aquí para echarte una mano con X4SPORT ERP.${currentWhere}\n\n` +
+      'Pregúntame con confianza cómo hacer cualquier movimiento, qué permisos tiene tu rol, cómo funciona la Matriz de 4 Capas o dónde queda cualquier botón.'
+    );
+  }
+
+  if (isOutOfErpScopeQuery(question)) {
+    return buildOutOfScopeResponse(userName);
+  }
+
+  const intentAnswer = resolveIntentSpecificAnswer(norm, userName, userRole);
+  if (intentAnswer) {
+    return intentAnswer;
+  }
+
+  let bestEntry: ErpKnowledgeEntry | null = null;
+  let bestScore = 0;
+
+  for (const entry of ERP_KNOWLEDGE_BASE) {
+    const score = scoreEntry(norm, entry);
+    if (score > bestScore) {
+      bestScore = score;
+      bestEntry = entry;
+    }
+  }
+
+  if (!bestEntry || bestScore < 3) {
+    return buildOutOfScopeResponse(userName);
+  }
+
+  const asksWhereOrButton = /\b(donde|queda|esta|boton|menu|ruta|ubico|encuentro)\b/.test(
+    norm,
+  );
+  return formatConversationalEntry(
+    bestEntry,
+    userRole,
+    userName,
+    asksWhereOrButton,
+  );
+}
+
+export interface GuideApiRequestPayload {
+  message: string;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  userName: string;
+  userRole: UserRole;
+  activeModule: string;
+}
+
+export type GuideApiCaller = (
+  payload: GuideApiRequestPayload,
+) => Promise<{ reply?: string; fallback?: boolean } | null>;
+
+async function defaultWorkerGuideApiCaller(
+  payload: GuideApiRequestPayload,
+): Promise<{ reply?: string; fallback?: boolean } | null> {
+  if (typeof fetch !== 'function') return { fallback: true };
+
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId =
+    controller && typeof setTimeout === 'function'
+      ? setTimeout(() => controller.abort(), 12000)
+      : null;
+
+  try {
+    const res = await fetch(GUIDE_CHAT_API_PATH, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || !contentType.includes('application/json')) {
+      return { fallback: true };
+    }
+
+    const data = (await res.json()) as {
+      reply?: unknown;
+      fallback?: unknown;
+    };
+    if (data?.fallback === true) {
+      return { fallback: true };
+    }
+    if (typeof data?.reply === 'string' && data.reply.trim().length > 0) {
+      return { reply: data.reply.trim() };
+    }
+    return { fallback: true };
+  } catch {
+    return { fallback: true };
+  } finally {
+    if (timeoutId !== null && typeof clearTimeout === 'function') {
+      clearTimeout(timeoutId);
+    }
+  }
+}
+
+export async function askErpGuideAssistant(
+  context: GuideQueryContext,
+  options?: {
+    apiCaller?: GuideApiCaller;
+  },
+): Promise<{ text: string; source: 'local' | 'gemini' }> {
+  // Reject clearly non-ERP topics immediately
+  if (isOutOfErpScopeQuery(context.question)) {
+    return {
+      text: buildOutOfScopeResponse(context.userName),
+      source: 'local',
+    };
+  }
+
+  const activeRoute = context.activeSubModule
+    ? getBreadcrumbParts(context.activeSubModule)
+    : null;
+  const activeModule = activeRoute
+    ? `${activeRoute.moduleLabel} > ${activeRoute.subModuleLabel}`
+    : 'Panel Principal';
+
+  const rawHistory = context.history ?? [];
+  const trimmedHistory = rawHistory.filter(
+    (msg, index) =>
+      !(
+        index === rawHistory.length - 1 &&
+        msg.role === 'user' &&
+        msg.text.trim() === context.question.trim()
+      ),
+  );
+
+  const payload: GuideApiRequestPayload = {
+    message: context.question.trim(),
+    history: trimmedHistory.slice(-6).map((msg) => ({
+      role: msg.role,
+      text: msg.text,
+    })),
+    userName: context.userName,
+    userRole: context.userRole ?? 'partner',
+    activeModule,
+  };
+
+  try {
+    const caller = options?.apiCaller ?? defaultWorkerGuideApiCaller;
+    const response = await caller(payload);
+    if (
+      response &&
+      !response.fallback &&
+      typeof response.reply === 'string' &&
+      response.reply.trim().length > 0
+    ) {
+      return { text: response.reply.trim(), source: 'gemini' };
+    }
+  } catch {
+    // Seamless fallback to local conversational intent engine
+  }
+
+  return {
+    text: resolveErpGuideLocalQuery(context),
+    source: 'local',
+  };
+}

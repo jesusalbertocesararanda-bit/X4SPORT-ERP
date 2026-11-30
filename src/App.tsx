@@ -8,6 +8,7 @@ import { CatalogAdminView } from './components/CatalogAdminView';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { ConfigView } from './components/ConfigView';
 import { DashboardView } from './components/DashboardView';
+import { ErpGuideChat } from './components/ErpGuideChat';
 import {
   ExcelImportModal,
   type BulkImportMetaPayload,
@@ -73,6 +74,10 @@ import type {
   SubModuleId,
   TabId,
 } from './types/erp';
+import {
+  getGuideBubbleEnabled,
+  setGuideBubbleEnabled,
+} from './utils/erpGuideAssistant';
 import { fetchVenezuelaExchangeRates } from './utils/exchangeRatesApi';
 import {
   adjustInventoryPhysicalCount,
@@ -256,6 +261,13 @@ export default function App() {
   });
   const { themePreference, resolvedTheme, setThemePreference } =
     useThemePreference({ forceSystemTheme: isPublicCatalogRoute });
+  const [guideBubbleEnabled, setGuideBubbleEnabledState] = useState<boolean>(() =>
+    getGuideBubbleEnabled(),
+  );
+  const handleToggleGuideBubble = useCallback((next: boolean) => {
+    setGuideBubbleEnabledState(next);
+    setGuideBubbleEnabled(next);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -2415,6 +2427,8 @@ export default function App() {
         storeName={generalConfig.brandIdentity.storeName}
         themePreference={themePreference}
         onChangeThemePreference={setThemePreference}
+        guideBubbleEnabled={guideBubbleEnabled}
+        onToggleGuideBubble={handleToggleGuideBubble}
         onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
         onCloseMobile={() => setMobileSidebarOpen(false)}
         onSelectSubModule={handleSelectSubModule}
@@ -2762,6 +2776,12 @@ export default function App() {
           handleUpdateAuthorizedUsers(users);
           setLoginToast('Tu contraseña ha sido actualizada y sincronizada.');
         }}
+      />
+
+      <ErpGuideChat
+        currentUser={currentUser}
+        activeSubModule={activeSubModule}
+        visible={guideBubbleEnabled}
       />
     </div>
   );
