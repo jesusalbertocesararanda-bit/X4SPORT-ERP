@@ -7,6 +7,7 @@ import {
   ClipboardList,
   Download,
   FileSpreadsheet,
+  FileText,
   Filter,
   PackageCheck,
   RotateCcw,
@@ -15,7 +16,8 @@ import {
   ShoppingCart,
   Users,
 } from 'lucide-react';
-import type { AppState } from '../types/erp';
+import type { AppState, BrandIdentityConfig } from '../types/erp';
+import type { ERPUser } from '../utils/auth';
 import { formatUSD } from '../utils/finance';
 import {
   buildReportExcelSheetData,
@@ -33,9 +35,12 @@ import {
   type ReportSummaryTotals,
   type ReportType,
 } from '../utils/reports';
+import { ReportDocumentModal } from './ReportDocumentModal';
 
 interface ReportsViewProps {
   state: AppState;
+  currentUser?: ERPUser | null;
+  brandIdentity?: BrandIdentityConfig;
 }
 
 interface ReportTabMeta {
@@ -205,9 +210,14 @@ const REPORT_TABS: ReportTabMeta[] = [
 
 const STANDARD_SIZES = ['S', 'M', 'L', 'XL', 'XXL'] as const;
 
-export function ReportsView({ state }: ReportsViewProps) {
+export function ReportsView({
+  state,
+  currentUser,
+  brandIdentity,
+}: ReportsViewProps) {
   const [reportType, setReportType] = useState<ReportType>('ventas');
   const [filters, setFilters] = useState<ReportFilters>(DEFAULT_REPORT_FILTERS);
+  const [isDocModalOpen, setIsDocModalOpen] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -389,15 +399,30 @@ export function ReportsView({ state }: ReportsViewProps) {
           </p>
         </div>
 
-        <button
-          type="button"
-          data-testid="btn-download-report-excel"
-          onClick={handleExportExcel}
-          className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-lg transition-colors hover:bg-emerald-500"
-        >
-          <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-          Descargar Reporte en Excel (.xlsx)
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="btn-view-report-document"
+            onClick={() => {
+              setFeedback(null);
+              setIsDocModalOpen(true);
+            }}
+            className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-xl border border-sky-500/50 bg-sky-500/15 px-4 py-2.5 text-xs font-semibold text-sky-300 shadow-md transition-colors hover:bg-sky-500/25 hover:text-white"
+          >
+            <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
+            Ver Documento
+          </button>
+
+          <button
+            type="button"
+            data-testid="btn-download-report-excel"
+            onClick={handleExportExcel}
+            className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-lg transition-colors hover:bg-emerald-500"
+          >
+            <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+            Descargar Reporte en Excel (.xlsx)
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -1416,6 +1441,22 @@ export function ReportsView({ state }: ReportsViewProps) {
           </div>
         </div>
       )}
+      <ReportDocumentModal
+        isOpen={isDocModalOpen}
+        reportType={reportType}
+        reportTitle={activeTabMeta.label}
+        reportDescription={activeTabMeta.description}
+        state={state}
+        filters={filters}
+        applicableFilters={activeTabMeta.applicableFilters}
+        totals={activeTotals}
+        totalUnitsLabel={activeTabMeta.totalUnitsLabel}
+        totalUsdLabel={activeTabMeta.totalUsdLabel}
+        currentUserName={currentUser?.name}
+        brandIdentity={brandIdentity}
+        onExportExcel={handleExportExcel}
+        onClose={() => setIsDocModalOpen(false)}
+      />
     </div>
   );
 }

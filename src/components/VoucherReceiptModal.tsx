@@ -12,6 +12,7 @@ import {
   safeNonNegAmount,
   safeNumber,
   toVoucherDateIso,
+  type AdminMovementVoucherData,
   type CapitalInjectionVoucherData,
   type CxcPaymentVoucherData,
   type ExchangeItemVoucherData,
@@ -22,10 +23,12 @@ import {
   type PurchaseReceivedVoucherData,
   type PurchaseTransitVoucherData,
   type ReturnRefundVoucherData,
+  type SaleVoucherData,
   type VoucherReceiptData,
 } from '../utils/voucherBuilders';
 
 export type {
+  AdminMovementVoucherData,
   CapitalInjectionVoucherData,
   CxcPaymentVoucherData,
   ExchangeItemVoucherData,
@@ -36,6 +39,7 @@ export type {
   PurchaseReceivedVoucherData,
   PurchaseTransitVoucherData,
   ReturnRefundVoucherData,
+  SaleVoucherData,
   VoucherReceiptData,
 };
 
@@ -91,6 +95,14 @@ function getHeaderTitle(voucher: VoucherReceiptData): string {
       return 'COMPROBANTE DE REINVERSIÓN DE SOCIO';
     case 'expense':
       return 'COMPROBANTE DE EGRESO / GASTO';
+    case 'sale':
+      if (voucher.isVoided) return 'COMPROBANTE DE VENTA ANULADA';
+      if (voucher.convertedToCredit || voucher.paymentStatus === 'Pendiente') {
+        return 'FACTURA DE VENTA · CRÉDITO (CxC)';
+      }
+      return 'FACTURA OFICIAL DE VENTA';
+    case 'admin_movement':
+      return voucher.headerTitle;
   }
 }
 
@@ -116,6 +128,10 @@ function getModalLabel(voucher: VoucherReceiptData): string {
       return `Reinversión de Socio · ${voucher.partnerName}`;
     case 'expense':
       return `Comprobante de Gasto · ${voucher.receiptCode}`;
+    case 'sale':
+      return `Factura de Venta · ${voucher.invoiceNumber}`;
+    case 'admin_movement':
+      return voucher.modalLabel;
   }
 }
 
@@ -261,6 +277,13 @@ export function VoucherReceiptModal({
     typeof voucher.bcvRate === 'number' &&
     Number.isFinite(voucher.bcvRate) &&
     voucher.bcvRate > 0;
+  const showSaleBcv =
+    voucher.type === 'sale' &&
+    typeof voucher.bcvRate === 'number' &&
+    Number.isFinite(voucher.bcvRate) &&
+    voucher.bcvRate > 0 &&
+    (voucher.paymentMethod === 'Pago Móvil / Bs' ||
+      Boolean(voucher.paymentSplits?.some((s) => s.method === 'Pago Móvil / Bs')));
 
   return (
     <div
@@ -641,6 +664,85 @@ export function VoucherReceiptModal({
                 }}
               >
                 GASTO · SALIDA DE DINERO (RESTA DE CAJA)
+              </div>
+            )}
+
+            {voucher.type === 'sale' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  borderRadius: '8px',
+                  padding: '7px 10px',
+                  textAlign: 'center',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  backgroundColor: voucher.isVoided
+                    ? '#fef2f2'
+                    : voucher.paymentStatus === 'Pendiente'
+                      ? '#fffbeb'
+                      : '#ecfdf5',
+                  color: voucher.isVoided
+                    ? '#b91c1c'
+                    : voucher.paymentStatus === 'Pendiente'
+                      ? '#b45309'
+                      : '#047857',
+                  border: voucher.isVoided
+                    ? '1.5px solid #ef4444'
+                    : voucher.paymentStatus === 'Pendiente'
+                      ? '1.5px solid #f59e0b'
+                      : '1.5px solid #10b981',
+                }}
+              >
+                {voucher.isVoided
+                  ? 'VENTA ANULADA · SIN VIGENCIA FISCAL'
+                  : voucher.paymentStatus === 'Pendiente'
+                    ? `CRÉDITO (CxC) · SALDO PENDIENTE ${formatUSD(safeNonNegAmount(voucher.pendingBalance))}`
+                    : 'CONTADO · COBRADO EN TOTALIDAD'}
+              </div>
+            )}
+
+            {voucher.type === 'admin_movement' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  borderRadius: '8px',
+                  padding: '7px 10px',
+                  textAlign: 'center',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  backgroundColor:
+                    voucher.badgeTone === 'emerald'
+                      ? '#ecfdf5'
+                      : voucher.badgeTone === 'sky'
+                        ? '#e0f2fe'
+                        : voucher.badgeTone === 'amber'
+                          ? '#fffbeb'
+                          : voucher.badgeTone === 'red'
+                            ? '#fef2f2'
+                            : '#f1f5f9',
+                  color:
+                    voucher.badgeTone === 'emerald'
+                      ? '#047857'
+                      : voucher.badgeTone === 'sky'
+                        ? '#0369a1'
+                        : voucher.badgeTone === 'amber'
+                          ? '#b45309'
+                          : voucher.badgeTone === 'red'
+                            ? '#b91c1c'
+                            : '#334155',
+                  border:
+                    voucher.badgeTone === 'emerald'
+                      ? '1.5px solid #10b981'
+                      : voucher.badgeTone === 'sky'
+                        ? '1.5px solid #38bdf8'
+                        : voucher.badgeTone === 'amber'
+                          ? '1.5px solid #f59e0b'
+                          : voucher.badgeTone === 'red'
+                            ? '1.5px solid #ef4444'
+                            : '1.5px solid #94a3b8',
+                }}
+              >
+                {voucher.statusBadge}
               </div>
             )}
 
@@ -1112,6 +1214,149 @@ export function VoucherReceiptModal({
                   </div>
                 </>
               )}
+
+              {voucher.type === 'sale' && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Registrado por:</span>
+                    <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
+                      {voucher.operatorName}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Vendedor:</span>
+                    <span style={{ color: '#0284c7', fontWeight: 700, textAlign: 'right' }}>
+                      {voucher.seller}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Cliente:</span>
+                    <span style={{ color: '#0f172a', fontWeight: 800, textAlign: 'right' }}>
+                      {voucher.customerName}
+                    </span>
+                  </div>
+                  {(voucher.customerCity || voucher.customerPhone) && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        marginBottom: '5px',
+                      }}
+                    >
+                      <span style={{ color: '#64748b', fontWeight: 600 }}>Contacto:</span>
+                      <span style={{ color: '#334155', fontWeight: 600, textAlign: 'right' }}>
+                        {[voucher.customerCity, voucher.customerPhone].filter(Boolean).join(' · ')}
+                      </span>
+                    </div>
+                  )}
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Método de pago:</span>
+                    <span style={{ color: '#334155', fontWeight: 700, textAlign: 'right' }}>
+                      {voucher.paymentMethod}
+                    </span>
+                  </div>
+                  {voucher.isVoided && voucher.voidReason && (
+                    <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed #fca5a5' }}>
+                      <div style={{ color: '#b91c1c', fontWeight: 800, fontSize: '10px', marginBottom: '2px' }}>
+                        MOTIVO DE ANULACIÓN
+                      </div>
+                      <div style={{ color: '#7f1d1d', fontWeight: 600, fontSize: '11px', wordBreak: 'break-word' }}>
+                        {voucher.voidReason}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {voucher.type === 'admin_movement' && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Registrado por:</span>
+                    <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
+                      {voucher.operatorName}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Referencia:</span>
+                    <span
+                      style={{
+                        color: '#0284c7',
+                        fontWeight: 800,
+                        textAlign: 'right',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      {voucher.reference}
+                    </span>
+                  </div>
+                  {voucher.details.map((row, rIdx) => (
+                    <div
+                      key={`${row.label}-${rIdx}`}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        marginBottom: '5px',
+                      }}
+                    >
+                      <span style={{ color: '#64748b', fontWeight: 600 }}>{row.label}:</span>
+                      <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
+                        {row.value}
+                      </span>
+                    </div>
+                  ))}
+                  <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed #cbd5e1' }}>
+                    <div style={{ color: '#64748b', fontWeight: 700, fontSize: '10px', marginBottom: '2px' }}>
+                      DETALLE DE LA OPERACIÓN
+                    </div>
+                    <div style={{ color: '#0f172a', fontWeight: 600, fontSize: '11px', wordBreak: 'break-word' }}>
+                      {voucher.description}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Tabla compacta de prendas (Compras / Importaciones / Recepción) */}
@@ -1295,6 +1540,165 @@ export function VoucherReceiptModal({
                     </span>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {/* Tabla compacta de prendas (Ventas) */}
+            {voucher.type === 'sale' && voucher.items.length > 0 && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '10px',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    backgroundColor: '#0f172a',
+                    color: '#ffffff',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    padding: '6px 10px',
+                    fontSize: '9px',
+                    fontWeight: 800,
+                    letterSpacing: '0.03em',
+                  }}
+                >
+                  <span style={{ flex: 1 }}>FRANELA / TALLA</span>
+                  <span style={{ width: '36px', textAlign: 'center' }}>CANT</span>
+                  <span style={{ width: '62px', textAlign: 'right' }}>P. UNIT</span>
+                  <span style={{ width: '68px', textAlign: 'right' }}>SUBTOTAL</span>
+                </div>
+                {voucher.items.map((item, idx) => (
+                  <div
+                    key={`${item.modelLabel}-${item.size}-${idx}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '6px 10px',
+                      fontSize: '10px',
+                      backgroundColor: idx % 2 === 0 ? '#ffffff' : '#f8fafc',
+                      borderTop: idx === 0 ? 'none' : '1px solid #e2e8f0',
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0, paddingRight: '6px' }}>
+                      <div style={{ fontWeight: 700, color: '#0f172a', wordBreak: 'break-word' }}>
+                        {item.modelLabel}
+                      </div>
+                      <div style={{ fontSize: '9px', color: '#0284c7', fontWeight: 700 }}>
+                        {item.version} · Talla {item.size}
+                        {item.discountLabel ? ` · ${item.discountLabel}` : ''}
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        width: '36px',
+                        textAlign: 'center',
+                        fontWeight: 800,
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      {item.quantity}
+                    </span>
+                    <span
+                      style={{
+                        width: '62px',
+                        textAlign: 'right',
+                        color: '#334155',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      {formatUSD(item.unitPrice)}
+                    </span>
+                    <span
+                      style={{
+                        width: '68px',
+                        textAlign: 'right',
+                        fontWeight: 700,
+                        color: '#0f172a',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      {formatUSD(item.subtotal)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Resumen de prenda para Ajustes / Descruces de Inventario */}
+            {voucher.type === 'admin_movement' && voucher.itemSummary && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  backgroundColor:
+                    voucher.itemSummary.deltaUnits >= 0 ? '#ecfdf5' : '#fef2f2',
+                  border:
+                    voucher.itemSummary.deltaUnits >= 0
+                      ? '1px solid #6ee7b7'
+                      : '1px solid #fca5a5',
+                  borderRadius: '10px',
+                  padding: '9px 12px',
+                  fontSize: '11px',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: '9px',
+                    fontWeight: 800,
+                    color:
+                      voucher.itemSummary.deltaUnits >= 0 ? '#047857' : '#b91c1c',
+                    marginBottom: '3px',
+                  }}
+                >
+                  MOVIMIENTO DE INVENTARIO FIFO
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                  <span style={{ fontWeight: 700, color: '#0f172a' }}>
+                    {voucher.itemSummary.modelLabel} ({voucher.itemSummary.version} · Talla{' '}
+                    {voucher.itemSummary.size})
+                  </span>
+                  <span
+                    style={{
+                      fontWeight: 800,
+                      color:
+                        voucher.itemSummary.deltaUnits >= 0 ? '#047857' : '#b91c1c',
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    }}
+                  >
+                    {voucher.itemSummary.deltaUnits >= 0
+                      ? `+${voucher.itemSummary.deltaUnits}`
+                      : voucher.itemSummary.deltaUnits}{' '}
+                    uds
+                  </span>
+                </div>
+                {voucher.itemSummary.previousStock !== undefined &&
+                  voucher.itemSummary.newStock !== undefined && (
+                    <div
+                      style={{
+                        marginTop: '4px',
+                        fontSize: '10px',
+                        color: '#334155',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      Stock: {voucher.itemSummary.previousStock} → {voucher.itemSummary.newStock} uds
+                    </div>
+                  )}
+                {voucher.itemSummary.targetInfo && (
+                  <div
+                    style={{
+                      marginTop: '4px',
+                      fontSize: '10px',
+                      color: '#0369a1',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {voucher.itemSummary.targetInfo}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1990,6 +2394,173 @@ export function VoucherReceiptModal({
                     )}
                   </div>
                 </>
+              )}
+
+              {voucher.type === 'sale' && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'baseline',
+                      paddingBottom: '8px',
+                      borderBottom: '1px solid #cbd5e1',
+                    }}
+                  >
+                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>
+                      {voucher.returnedAmount > 0 ? 'Total Neto Factura' : 'Total Factura'}
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: '18px',
+                        fontWeight: 800,
+                        color: voucher.isVoided ? '#b91c1c' : '#047857',
+                        textDecoration: voucher.isVoided ? 'line-through' : 'none',
+                      }}
+                    >
+                      {formatUSD(
+                        safeNonNegAmount(
+                          Math.max(0, voucher.finalPrice - voucher.returnedAmount),
+                        ),
+                      )}{' '}
+                      USDT
+                    </span>
+                  </div>
+
+                  {voucher.returnedAmount > 0 && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: '10px',
+                        color: '#b45309',
+                        fontWeight: 700,
+                        marginTop: '6px',
+                      }}
+                    >
+                      <span>Original {formatUSD(voucher.finalPrice)}</span>
+                      <span>Devolución -{formatUSD(voucher.returnedAmount)}</span>
+                    </div>
+                  )}
+
+                  {voucher.paymentSplits && voucher.paymentSplits.length > 0 && (
+                    <div
+                      style={{
+                        marginTop: '6px',
+                        paddingTop: '6px',
+                        borderTop: '1px dashed #cbd5e1',
+                        fontSize: '10px',
+                        color: '#334155',
+                      }}
+                    >
+                      {voucher.paymentSplits.map((sp, spIdx) => (
+                        <div
+                          key={`${sp.method}-${spIdx}`}
+                          style={{ display: 'flex', justifyContent: 'space-between' }}
+                        >
+                          <span>{sp.method}</span>
+                          <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontWeight: 700 }}>
+                            {formatUSD(safeNonNegAmount(sp.amountUsd))}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: '11px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Monto Pagado:</span>
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontWeight: 800,
+                        color: '#0f172a',
+                      }}
+                    >
+                      {formatUSD(safeNonNegAmount(voucher.paidAmount))} USDT
+                    </span>
+                  </div>
+
+                  {voucher.pendingBalance > 0 && (
+                    <div
+                      style={{
+                        marginTop: '5px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: '11px',
+                      }}
+                    >
+                      <span style={{ color: '#b45309', fontWeight: 700 }}>Saldo Pendiente CxC:</span>
+                      <span
+                        style={{
+                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                          fontWeight: 800,
+                          color: '#b45309',
+                        }}
+                      >
+                        {formatUSD(safeNonNegAmount(voucher.pendingBalance))} USDT
+                      </span>
+                    </div>
+                  )}
+
+                  {showSaleBcv && voucher.bcvRate && (
+                    <div
+                      style={{
+                        marginTop: '6px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: '10px',
+                        color: '#0284c7',
+                        fontWeight: 700,
+                      }}
+                    >
+                      <span>Equivalente Ref. BCV</span>
+                      <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                        {formatVES(
+                          safeNonNegAmount(
+                            Math.max(0, voucher.finalPrice - voucher.returnedAmount),
+                          ) * voucher.bcvRate,
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {voucher.type === 'admin_movement' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'baseline',
+                  }}
+                >
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>
+                    {voucher.amountLabel}
+                  </span>
+                  <span
+                    style={{
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      fontSize: '18px',
+                      fontWeight: 800,
+                      color:
+                        safeNumber(voucher.signedAmount) > 0
+                          ? '#047857'
+                          : safeNumber(voucher.signedAmount) < 0
+                            ? '#b91c1c'
+                            : '#0f172a',
+                    }}
+                  >
+                    {formatVoucherNetAmount(voucher.signedAmount)}
+                  </span>
+                </div>
               )}
             </div>
 

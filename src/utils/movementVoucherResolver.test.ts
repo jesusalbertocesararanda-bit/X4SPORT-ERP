@@ -1,0 +1,618 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createInitialState } from '../data/initialState';
+import type {
+  AppState,
+  AuditMovement,
+  CapitalInjectionRecord,
+  InventoryAdjustmentRecord,
+  OperatingExpenseRecord,
+  PurchaseBatchRecord,
+  ReceivableItem,
+  ReturnExchangeRecord,
+  SaleRecord,
+} from '../types/erp';
+import { calculateFourLayerMatrixConsolidated } from './finance';
+import {
+  resolveVoucherFromInventoryMovement,
+  resolveVoucherFromMovement,
+  type InventoryMovementVoucherSource,
+} from './movementVoucherResolver';
+import { getVoucherFilename, type VoucherReceiptData } from './voucherBuilders';
+
+function getActorFromVoucher(v: VoucherReceiptData): string {
+  switch (v.type) {
+    case 'expense':
+      return v.recordedBy;
+    case 'partner_payout':
+      return v.authorizedBy;
+    default:
+      return v.operatorName;
+  }
+}
+
+function makeRichTestState(): AppState {
+  const base = createInitialState();
+  const bd = calculateFourLayerMatrixConsolidated(50, 14, 'Gabriel');
+
+  const saleActive: SaleRecord = {
+    ...base.sales[0],
+    id: 'sale-doc-101',
+    invoiceNumber: '#0101',
+    saleDate: '2026-11-28',
+    customerName: 'Carlos Mendoza',
+    customerCity: 'Guacara',
+    customerPhone: '0414-1112233',
+    seller: 'Gabriel',
+    paymentStatus: 'Cobrado',
+    paymentMethod: 'Pago Móvil / Bs',
+    finalPrice: 50,
+    paidAmount: 50,
+    quantity: 2,
+    createdBy: 'Josué Ojeda',
+    breakdown: bd,
+    createdAt: '2026-11-28T14:00:00.000Z',
+    items: [
+      {
+        skuId: 'sku-fcb-m',
+        modelLabel: 'Barcelona 25/26',
+        team: 'Barcelona',
+        version: 'Player',
+        size: 'M',
+        quantity: 2,
+        unitCogs: 7,
+        totalLineCogs: 14,
+        unitPrice: 25,
+        subtotal: 50,
+      },
+    ],
+  };
+
+  const saleVoided: SaleRecord = {
+    ...saleActive,
+    id: 'sale-doc-102',
+    invoiceNumber: '#0102',
+    voided: true,
+    voidedAt: '2026-11-28T15:00:00.000Z',
+    voidedBy: 'Jesús César',
+    voidReason: 'Error de talla al facturar',
+    createdAt: '2026-11-28T14:30:00.000Z',
+  };
+
+  const saleCredit: SaleRecord = {
+    ...saleActive,
+    id: 'sale-doc-103',
+    invoiceNumber: '#0103',
+    paymentStatus: 'Pendiente',
+    paidAmount: 20,
+    convertedToCreditAt: '2026-11-28T16:00:00.000Z',
+    convertedToCreditBy: 'Jesús César',
+    createdAt: '2026-11-28T15:30:00.000Z',
+  };
+
+  const directBatch: PurchaseBatchRecord = {
+    id: 'batch-doc-direct',
+    status: 'RECIBIDO EN BODEGA',
+    isDirectReception: true,
+    fundingSource: 'replacement',
+    entryDate: '2026-11-26',
+    receivedDate: '2026-11-26',
+    supplier: 'Proveedor Caracas',
+    referenceName: 'Compra Directa #26',
+    shippingType: 'Aéreo',
+    orderedTotalUnits: 5,
+    totalUnits: 5,
+    totalFactoryCost: 45,
+    estimatedFreightCost: 0,
+    totalFreightCost: 0,
+    freightPerUnit: 0,
+    totalLandedCost: 45,
+    createdBy: 'Jesús César',
+    createdAt: '2026-11-26T10:00:00.000Z',
+    receivedAt: '2026-11-26T10:00:00.000Z',
+    items: [
+      {
+        team: 'Real Madrid',
+        model: 'Real Madrid 25/26',
+        version: 'Player',
+        size: 'L',
+        orderedQuantity: 5,
+        quantity: 5,
+        factoryUnitCost: 9,
+        proratedFreightPerUnit: 0,
+        landedUnitCost: 9,
+        lineFactoryTotal: 45,
+        lineLandedTotal: 45,
+      },
+    ],
+  };
+
+  const transitBatch: PurchaseBatchRecord = {
+    ...directBatch,
+    id: 'batch-doc-transit',
+    status: 'EN TRÁNSITO',
+    isDirectReception: false,
+    shippingType: 'Marítimo',
+    referenceName: 'Importación Marítima Nov',
+    estimatedArrivalDate: '2027-02-15',
+    totalFactoryCost: 180,
+    estimatedFreightCost: 40,
+    totalLandedCost: 220,
+    createdAt: '2026-11-27T10:00:00.000Z',
+    receivedAt: undefined,
+  };
+
+  const receivedBatch: PurchaseBatchRecord = {
+    ...directBatch,
+    id: 'batch-doc-recv',
+    status: 'RECIBIDO EN BODEGA',
+    isDirectReception: false,
+    referenceName: 'Lote Aéreo #88',
+    diasTranscurridos: 14,
+    totalFactoryCost: 100,
+    totalFreightCost: 25,
+    freightPerUnit: 5,
+    totalLandedCost: 125,
+    receivedBy: 'Gabriel Guevara',
+    createdAt: '2026-11-14T10:00:00.000Z',
+    receivedAt: '2026-11-28T11:00:00.000Z',
+  };
+
+  const recPartial: ReceivableItem = {
+    id: 'rec-doc-1',
+    debtor: 'María Pérez',
+    amount: 15,
+    originalAmount: 50,
+    paidAmount: 35,
+    saleId: 'sale-doc-103',
+    paymentMethod: 'Efectivo ($)',
+    lastCollectedBy: 'Josué Ojeda',
+    createdAt: '2026-11-28T16:00:00.000Z',
+    installments: [
+      {
+        id: 'inst-1',
+        amount: 20,
+        paymentMethod: 'Efectivo ($)',
+        collectedBy: 'Jesús César',
+        createdAt: '2026-11-28T16:00:00.000Z',
+      },
+      {
+        id: 'inst-2',
+        amount: 15,
+        paymentMethod: 'Pago Móvil / Bs',
+        collectedBy: 'Josué Ojeda',
+        createdAt: '2026-11-29T12:00:00.000Z',
+      },
+    ],
+  };
+
+  const retRec: ReturnExchangeRecord = {
+    id: 'ret-doc-1',
+    type: 'Cambio',
+    saleId: 'sale-doc-101',
+    invoiceNumber: '#0101',
+    returnedSkuId: 'sku-fcb-m',
+    returnedModelLabel: 'Barcelona 25/26',
+    returnedVersion: 'Player',
+    returnedSize: 'M',
+    returnedQuantity: 1,
+    returnedUnitPrice: 25,
+    returnedTotal: 25,
+    replacementSkuId: 'sku-fcb-l',
+    replacementModelLabel: 'Barcelona 25/26',
+    replacementVersion: 'Player',
+    replacementSize: 'L',
+    replacementQuantity: 1,
+    replacementUnitPrice: 25,
+    replacementTotal: 25,
+    differenceUsd: 0,
+    paymentMethod: 'Efectivo ($)',
+    reason: 'Cambio de talla M por L',
+    customerName: 'Carlos Mendoza',
+    processedBy: 'Gabriel Guevara',
+    createdAt: '2026-11-29T13:00:00.000Z',
+  };
+
+  const expRec: OperatingExpenseRecord = {
+    id: 'exp-doc-1',
+    concept: 'Compra de bolsas empaque',
+    category: 'Logística/Producción',
+    amount: 18,
+    source: 'operatingFund',
+    paymentMethod: 'Efectivo ($)',
+    registeredBy: 'Jesús César',
+    createdAt: '2026-11-29T14:00:00.000Z',
+  };
+
+  const injRec: CapitalInjectionRecord = {
+    id: 'inj-doc-1',
+    contributor: 'Jesús',
+    concept: 'Refuerzo de caja',
+    amount: 120,
+    paymentMethod: 'Binance USDT',
+    destination: 'growthReinvestment',
+    registeredBy: 'Jesús César',
+    createdAt: '2026-11-29T14:30:00.000Z',
+  };
+
+  const adjRec: InventoryAdjustmentRecord = {
+    id: 'adj-doc-1',
+    skuId: 'sku-fcb-m',
+    modelLabel: 'Barcelona 25/26',
+    version: 'Player',
+    size: 'M',
+    previousStock: 8,
+    newStock: 7,
+    delta: -1,
+    fifoLossCost: 7,
+    adjustmentType: 'descruce',
+    targetSkuId: 'sku-fcb-l',
+    targetModelLabel: 'Barcelona 25/26',
+    targetVersion: 'Player',
+    targetSize: 'L',
+    reason: 'Descruce de inventario físico',
+    userName: 'Jesús César',
+    createdAt: '2026-11-29T15:00:00.000Z',
+  };
+
+  return {
+    ...base,
+    exchangeRates: { ...base.exchangeRates, bcv: 53.4, usdt: 58.2 },
+    sales: [saleActive, saleVoided, saleCredit],
+    purchaseBatches: [directBatch, transitBatch, receivedBatch],
+    receivables: [recPartial],
+    returns: [retRec],
+    operatingExpenses: [expRec],
+    capitalInjections: [injRec],
+    inventoryAdjustments: [adjRec],
+  };
+}
+
+test('resolveVoucherFromMovement resuelve los 13 tipos de AuditMovement + fallback sin retornar null ni operador vacío', () => {
+  const state = makeRichTestState();
+
+  const cases: Array<{
+    mov: AuditMovement;
+    expectedType: VoucherReceiptData['type'];
+    expectedActorContains?: string;
+  }> = [
+    {
+      mov: {
+        id: 'm1',
+        type: 'sale',
+        description: 'Venta #0101 · Carlos Mendoza',
+        amount: 50,
+        registeredBy: 'Josué Ojeda',
+        createdAt: '2026-11-28T14:00:00.000Z',
+      },
+      expectedType: 'sale',
+      expectedActorContains: 'Josué',
+    },
+    {
+      mov: {
+        id: 'm2',
+        type: 'sale_void',
+        description: 'Anulación factura #0102 · Error de talla',
+        amount: -50,
+        registeredBy: 'Jesús César',
+        createdAt: '2026-11-28T15:00:00.000Z',
+      },
+      expectedType: 'sale',
+    },
+    {
+      mov: {
+        id: 'm3',
+        type: 'sale_to_cxc',
+        description: 'Conversión a crédito CxC #0103 · Carlos Mendoza',
+        amount: -30,
+        registeredBy: 'Jesús César',
+        createdAt: '2026-11-28T16:00:00.000Z',
+      },
+      expectedType: 'sale',
+    },
+    {
+      mov: {
+        id: 'm4',
+        type: 'purchase',
+        description: 'Compra Directa #26 recibida en bodega',
+        amount: -45,
+        registeredBy: 'Jesús César',
+        createdAt: '2026-11-26T10:00:00.000Z',
+      },
+      expectedType: 'purchase_direct',
+    },
+    {
+      mov: {
+        id: 'm4b',
+        type: 'purchase',
+        description: 'Orden en tránsito Importación Marítima Nov',
+        amount: -180,
+        registeredBy: 'Jesús César',
+        createdAt: '2026-11-27T10:00:00.000Z',
+      },
+      expectedType: 'purchase_transit',
+    },
+    {
+      mov: {
+        id: 'm4c',
+        type: 'purchase',
+        description: 'Recepción de carga Lote Aéreo #88',
+        amount: -125,
+        registeredBy: 'Gabriel Guevara',
+        createdAt: '2026-11-28T11:00:00.000Z',
+      },
+      expectedType: 'purchase_received',
+    },
+    {
+      mov: {
+        id: 'm5',
+        type: 'collection',
+        description: 'Cobro abono CxC María Pérez',
+        amount: 15,
+        registeredBy: 'Josué Ojeda',
+        createdAt: '2026-11-29T12:00:00.000Z',
+      },
+      expectedType: 'cxc_payment',
+    },
+    {
+      mov: {
+        id: 'm6',
+        type: 'return_exchange',
+        description: 'Cambio factura #0101 · Carlos Mendoza',
+        amount: 0,
+        registeredBy: 'Gabriel Guevara',
+        createdAt: '2026-11-29T13:00:00.000Z',
+      },
+      expectedType: 'exchange_item',
+    },
+    {
+      mov: {
+        id: 'm7',
+        type: 'expense',
+        description: 'Gasto: Compra de bolsas empaque',
+        amount: -18,
+        registeredBy: 'Jesús César',
+        createdAt: '2026-11-29T14:00:00.000Z',
+      },
+      expectedType: 'expense',
+    },
+    {
+      mov: {
+        id: 'm8',
+        type: 'capital_injection',
+        description: 'Inyección de capital Jesús · Refuerzo de caja',
+        amount: 120,
+        registeredBy: 'Jesús César',
+        createdAt: '2026-11-29T14:30:00.000Z',
+      },
+      expectedType: 'capital_injection',
+    },
+    {
+      mov: {
+        id: 'm9',
+        type: 'dividend_withdrawal',
+        description: 'Pago de dividendos a Josué',
+        amount: -40,
+        registeredBy: 'Jesús César',
+        createdAt: '2026-11-29T14:40:00.000Z',
+      },
+      expectedType: 'partner_payout',
+    },
+    {
+      mov: {
+        id: 'm10',
+        type: 'reinvestment',
+        description: 'Reinversión de dividendos Gabriel',
+        amount: 22.5,
+        registeredBy: 'Gabriel Guevara',
+        createdAt: '2026-11-29T14:50:00.000Z',
+      },
+      expectedType: 'partner_reinvestment',
+    },
+    {
+      mov: {
+        id: 'm11',
+        type: 'adjustment',
+        description: 'Descruce Barcelona 25/26 M -> L',
+        amount: -7,
+        registeredBy: 'Jesús César',
+        createdAt: '2026-11-29T15:00:00.000Z',
+      },
+      expectedType: 'admin_movement',
+    },
+    {
+      mov: {
+        id: 'm12',
+        type: 'reconciliation',
+        description: 'Arqueo de caja físico',
+        amount: 4.5,
+        registeredBy: 'Jesús César',
+        createdAt: '2026-11-29T16:00:00.000Z',
+      },
+      expectedType: 'admin_movement',
+    },
+    {
+      mov: {
+        id: 'm13',
+        type: 'funds_sync',
+        description: 'Sincronización de caja libre a fondos',
+        amount: 85,
+        registeredBy: 'Jesús César',
+        createdAt: '2026-11-29T17:00:00.000Z',
+      },
+      expectedType: 'admin_movement',
+    },
+    {
+      mov: {
+        id: 'm14',
+        type: 'unknown_future_type' as AuditMovement['type'],
+        description: 'Movimiento histórico genérico',
+        amount: 0,
+        createdAt: '2026-11-29T18:00:00.000Z',
+      },
+      expectedType: 'admin_movement',
+    },
+  ];
+
+  for (const tc of cases) {
+    const voucher = resolveVoucherFromMovement(tc.mov, state);
+    assert.ok(voucher, `Debe devolver un comprobante para ${tc.mov.id}`);
+    assert.equal(voucher.type, tc.expectedType, `Tipo esperado para ${tc.mov.id}`);
+    assert.ok(voucher.receiptCode.trim().length > 0, `Código requerido en ${tc.mov.id}`);
+    assert.ok(
+      getActorFromVoucher(voucher).trim().length > 0,
+      `Registrado por requerido en ${tc.mov.id}`,
+    );
+    if (tc.expectedActorContains) {
+      assert.ok(
+        getActorFromVoucher(voucher).includes(tc.expectedActorContains),
+        `Operador esperado en ${tc.mov.id}`,
+      );
+    }
+    assert.match(getVoucherFilename(voucher), /^X4SPORT_.*\.jpg$/);
+  }
+});
+
+test('resolveVoucherFromMovement también reconstruye correctamente movimientos sin registro fuente enlazado', () => {
+  const emptyState = createInitialState();
+  emptyState.sales = [];
+  emptyState.purchaseBatches = [];
+  emptyState.purchases = [];
+  emptyState.receivables = [];
+  emptyState.returns = [];
+  emptyState.operatingExpenses = [];
+  emptyState.capitalInjections = [];
+  emptyState.inventoryAdjustments = [];
+
+  const orphanTypes: AuditMovement['type'][] = [
+    'sale',
+    'sale_void',
+    'sale_to_cxc',
+    'purchase',
+    'collection',
+    'return_exchange',
+    'expense',
+    'capital_injection',
+    'dividend_withdrawal',
+    'reinvestment',
+    'adjustment',
+    'reconciliation',
+    'funds_sync',
+  ];
+
+  for (const type of orphanTypes) {
+    const voucher = resolveVoucherFromMovement(
+      {
+        id: `orphan-${type}`,
+        type,
+        description: `Operación huérfana ${type} #0099`,
+        amount: 25,
+        createdAt: '2026-11-29T10:00:00.000Z',
+      },
+      emptyState,
+    );
+    assert.ok(voucher);
+    assert.ok(getActorFromVoucher(voucher).length > 0);
+    assert.match(getVoucherFilename(voucher), /\.jpg$/);
+  }
+});
+
+test('resolveVoucherFromInventoryMovement resuelve compras, ventas, devoluciones y ajustes desde InventoryMovementsView', () => {
+  const state = makeRichTestState();
+
+  const invRows: InventoryMovementVoucherSource[] = [
+    {
+      id: 'mov-compra-batch-batch-doc-recv-0',
+      timestamp: '2026-11-28T11:00:00.000Z',
+      dateStr: '2026-11-28',
+      category: 'compra',
+      typeLabel: 'Compra (Entrada)',
+      reference: 'Lote Aéreo #88',
+      productTeam: 'Real Madrid 25/26',
+      version: 'Player',
+      size: 'L',
+      flow: 'Entrada',
+      signedUnits: 5,
+      unitAmountUsd: 25,
+      totalAmountUsd: 125,
+      counterpartyOrReason: 'Proveedor Caracas',
+      responsible: 'Gabriel Guevara',
+      status: 'Recibido en Bodega',
+    },
+    {
+      id: 'mov-venta-sale-doc-101-0',
+      timestamp: '2026-11-28T14:00:00.000Z',
+      dateStr: '2026-11-28',
+      category: 'venta',
+      typeLabel: 'Venta (Salida)',
+      reference: '#0101',
+      productTeam: 'Barcelona 25/26',
+      version: 'Player',
+      size: 'M',
+      flow: 'Salida',
+      signedUnits: -2,
+      unitAmountUsd: 25,
+      totalAmountUsd: 50,
+      counterpartyOrReason: 'Carlos Mendoza · Pago Móvil / Bs',
+      responsible: 'Gabriel',
+      status: 'Cobrado',
+    },
+    {
+      id: 'mov-dev-in-ret-doc-1',
+      timestamp: '2026-11-29T13:00:00.000Z',
+      dateStr: '2026-11-29',
+      category: 'devolucion',
+      typeLabel: 'Cambio (Reingreso)',
+      reference: '#0101',
+      productTeam: 'Barcelona 25/26',
+      version: 'Player',
+      size: 'M',
+      flow: 'Entrada',
+      signedUnits: 1,
+      unitAmountUsd: 25,
+      totalAmountUsd: 25,
+      counterpartyOrReason: 'Carlos Mendoza · Cambio de talla M por L',
+      responsible: 'Gabriel',
+      status: 'Cambio',
+    },
+    {
+      id: 'mov-adj-adj-doc-1',
+      timestamp: '2026-11-29T15:00:00.000Z',
+      dateStr: '2026-11-29',
+      category: 'ajuste',
+      typeLabel: 'Ajuste Descruce (-)',
+      reference: 'Descruce Inv.',
+      productTeam: 'Barcelona 25/26',
+      version: 'Player',
+      size: 'M',
+      flow: 'Salida',
+      signedUnits: -1,
+      unitAmountUsd: 7,
+      totalAmountUsd: 7,
+      counterpartyOrReason: 'Descruce de inventario físico',
+      responsible: 'Jesús César',
+      status: 'Descruce',
+    },
+  ];
+
+  const vCompra = resolveVoucherFromInventoryMovement(invRows[0], state);
+  assert.equal(vCompra.type, 'purchase_received');
+  assert.match(getVoucherFilename(vCompra), /\.jpg$/);
+
+  const vVenta = resolveVoucherFromInventoryMovement(invRows[1], state);
+  assert.equal(vVenta.type, 'sale');
+  if (vVenta.type === 'sale') {
+    assert.equal(vVenta.invoiceNumber, '#0101');
+    assert.equal(vVenta.bcvRate, 53.4);
+  }
+
+  const vDev = resolveVoucherFromInventoryMovement(invRows[2], state);
+  assert.equal(vDev.type, 'exchange_item');
+
+  const vAdj = resolveVoucherFromInventoryMovement(invRows[3], state);
+  assert.equal(vAdj.type, 'admin_movement');
+  if (vAdj.type === 'admin_movement') {
+    assert.equal(vAdj.subType, 'adjustment');
+    assert.ok(vAdj.itemSummary?.targetInfo?.includes('Talla L'));
+  }
+});

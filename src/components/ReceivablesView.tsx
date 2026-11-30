@@ -53,6 +53,7 @@ interface ReceivablesViewProps {
   onRevertReceivablePayment?: (
     receivableId: string,
     paymentId: string,
+    meta?: { invoiceNumber?: string },
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
@@ -257,6 +258,7 @@ export function ReceivablesView({
         onRevertReceivablePayment(
           pendingDeletePayment.rec.id,
           pendingDeletePayment.inst.id,
+          { invoiceNumber: pendingDeletePayment.invoiceNumber },
         ),
       );
       if (!res.ok) {
@@ -924,6 +926,9 @@ export function ReceivablesView({
               {pendingDeletePayment.isSettled
                 ? ' La cuenta liquidada volverá a estado pendiente.'
                 : ''}
+            </p>
+            <p className="rounded-lg border border-red-500/25 bg-red-500/5 px-3 py-1.5 text-[11px] text-red-200">
+              Este reverso quedará registrado en la Bitácora de Auditoría de Configuración.
             </p>
 
             {deleteModalError && (

@@ -41,7 +41,8 @@ export type SubModuleId =
   | 'config-marca-catalogo'
   | 'config-usuarios-seguridad'
   | 'config-tasas'
-  | 'config-respaldo';
+  | 'config-respaldo'
+  | 'config-bitacora-auditoria';
 
 export interface MatrixConfigParams {
   commissionPct: number; // Default 4%
@@ -75,11 +76,21 @@ export interface OtpEmailConfig {
   publicKey: string;
 }
 
+export interface PlayerComboSettings {
+  enabled: boolean;
+  minPlayerQty: number;
+  promoUnitPriceUsd: number;
+  minMarginFloorPercent: number;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface GeneralConfig {
   matrixParams: MatrixConfigParams;
   alertThresholds: AlertThresholdsConfig;
   brandIdentity: BrandIdentityConfig;
   otpEmailConfig?: OtpEmailConfig;
+  playerCombo?: PlayerComboSettings;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -548,6 +559,25 @@ export interface BulkImportRecord {
   createdAt: string;
 }
 
+export type SensitiveAuditActionType =
+  | 'REVERSO_ABONO_CXC'
+  | 'AJUSTE_INVENTARIO'
+  | 'EDICION_BLOQUE_MODELO'
+  | 'ARQUEO_CAJA'
+  | 'GESTION_USUARIO_CONFIG'
+  | 'VENTA_BAJO_MARGEN';
+
+export interface SensitiveAuditEntry {
+  id: string;
+  timestamp: string; // ISO string
+  actionType: SensitiveAuditActionType;
+  actorName: string; // e.g., "Jesús César", "Josué Ojeda", "Gabriel Guevara"
+  actorRole: 'admin' | 'partner' | 'system';
+  summary: string;
+  details: string;
+  amountUsd?: number;
+}
+
 export interface AppState {
   cashOnHand: number;
   exchangeRates: ExchangeRates;
@@ -577,4 +607,8 @@ export interface AppState {
   movements: AuditMovement[];
   authorizedUsers?: AuthorizedUserRecord[];
   bulkImports?: BulkImportRecord[];
+  sensitiveAuditLogs?: SensitiveAuditEntry[];
+  settings?: {
+    playerCombo?: PlayerComboSettings;
+  };
 }

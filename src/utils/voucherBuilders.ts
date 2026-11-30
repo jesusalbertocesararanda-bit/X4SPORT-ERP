@@ -4,6 +4,8 @@ import type {
   CapitalInjectionRecord,
   MatrixConfigParams,
   OperatingExpenseRecord,
+  PaymentSplit,
+  PaymentStatus,
   PurchaseBatchRecord,
   PurchaseFundingSource,
   ReceivableItem,
@@ -191,6 +193,67 @@ export interface ExpenseVoucherData {
   resultingCashBalance?: number;
 }
 
+export interface SaleVoucherItemLine {
+  modelLabel: string;
+  version: string;
+  size: string;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+  discountLabel?: string;
+}
+
+export interface SaleVoucherData {
+  type: 'sale';
+  receiptCode: string;
+  invoiceNumber: string;
+  saleDate?: string;
+  createdAt: string;
+  operatorName: string;
+  seller: string;
+  customerName: string;
+  customerPhone?: string;
+  customerCity?: string;
+  paymentStatus: PaymentStatus;
+  paymentMethod: string;
+  paymentSplits?: PaymentSplit[];
+  finalPrice: number;
+  returnedAmount: number;
+  paidAmount: number;
+  pendingBalance: number;
+  isVoided?: boolean;
+  voidReason?: string;
+  convertedToCredit?: boolean;
+  bcvRate?: number;
+  items: SaleVoucherItemLine[];
+}
+
+export interface AdminMovementVoucherData {
+  type: 'admin_movement';
+  subType: 'adjustment' | 'reconciliation' | 'funds_sync' | 'generic';
+  receiptCode: string;
+  createdAt: string;
+  operatorName: string;
+  headerTitle: string;
+  modalLabel: string;
+  statusBadge: string;
+  badgeTone: 'emerald' | 'sky' | 'amber' | 'red' | 'slate';
+  signedAmount: number;
+  amountLabel: string;
+  reference: string;
+  description: string;
+  details: Array<{ label: string; value: string }>;
+  itemSummary?: {
+    modelLabel: string;
+    version: string;
+    size: string;
+    deltaUnits: number;
+    previousStock?: number;
+    newStock?: number;
+    targetInfo?: string;
+  };
+}
+
 export type VoucherReceiptData =
   | CxcPaymentVoucherData
   | PurchaseDirectVoucherData
@@ -201,7 +264,9 @@ export type VoucherReceiptData =
   | CapitalInjectionVoucherData
   | PartnerPayoutVoucherData
   | PartnerReinvestmentVoucherData
-  | ExpenseVoucherData;
+  | ExpenseVoucherData
+  | SaleVoucherData
+  | AdminMovementVoucherData;
 
 export interface SaleVoucherSummary {
   invoiceCode: string;
@@ -318,6 +383,23 @@ export function getVoucherFilename(voucher: VoucherReceiptData): string {
       return `X4SPORT_Reinversion_Socio_${dateIso}.jpg`;
     case 'expense':
       return `X4SPORT_Gasto_${dateIso}.jpg`;
+    case 'sale': {
+      const cleanInv = (voucher.invoiceNumber || voucher.receiptCode || 'Venta')
+        .replace(/^#/, 'Factura_')
+        .replace(/[^a-zA-Z0-9_-]/g, '');
+      return `X4SPORT_${cleanInv || 'Venta'}_${dateIso}.jpg`;
+    }
+    case 'admin_movement':
+      if (voucher.subType === 'adjustment') {
+        return `X4SPORT_Ajuste_Inventario_${dateIso}.jpg`;
+      }
+      if (voucher.subType === 'reconciliation') {
+        return `X4SPORT_Arqueo_Caja_${dateIso}.jpg`;
+      }
+      if (voucher.subType === 'funds_sync') {
+        return `X4SPORT_Sincronizacion_Fondos_${dateIso}.jpg`;
+      }
+      return `X4SPORT_Movimiento_${dateIso}.jpg`;
   }
 }
 
@@ -783,5 +865,99 @@ export function buildSaleVoucherSummary(sale: SaleRecord): SaleVoucherSummary {
     pendingBalance,
     totalUnits,
     filename: `${invoiceCode.replace(/^#/, 'Factura-')}.jpg`,
+  };
+}
+
+export function buildSaleVoucher(
+  sale: SaleRecord,
+  options?: {
+    bcvRate?: number;
+    operatorFallback?: string;
+    forceVoided?: boolean;
+    forceConvertedToCredit?: boolean;
+  },
+): SaleVoucherData {
+  const invoiceCode = sale.invoiceNumber?.trim() || `#${sale.id.slice(-4).toUpperCase()}`;
+  const finalPrice = safeNonNegAmount(sale.finalPrice);
+  const returnedAmount = safeNonNegAmount(sale.returnedAmount);
+  const netTotal = safeNonNegAmount(Math.max(0, finalPrice - returnedAmount));
+  const isCredit = sale.paymentStatus === 'Pendiente';
+  const paidAmount =
+    sale.paidAmount !== undefined
+      ? safeNonNegAmount(sale.paidAmount)
+      : isCredit
+        ? 0
+        : netTotal;
+  const pendingBalance = isCredit ? safeNonNegAmount(Math.max(0, netTotal - paidAmount)) : 0;
+
+  const items: SaleVoucherItemLine[] =
+    sale.items && sale.items.length > 0
+      ? sale.items.map((line) => {
+          const qty = Math.max(1, Math.floor(line.quantity || 1));
+          const sub = safeNonNegAmount(line.subtotal);
+          const unit =
+            typeof line.unitPrice === 'number' && Number.isFinite(line.unitPrice)
+              ? safeNonNegAmount(line.unitPrice)
+              : safeNonNegAmount(qty > 0 ? sub / qty : sub);
+          return {
+            modelLabel: line.modelLabel || sale.modelLabel || 'Franela X4SPORT',
+            version: normalizeVersionDisplay(line.version || sale.version),
+            size: String(line.size || sale.size || 'M'),
+            quantity: qty,
+            unitPrice: unit,
+            subtotal: sub,
+            discountLabel: line.discountLabel,
+          };
+        })
+      : [
+          {
+            modelLabel: sale.modelLabel || 'Franela X4SPORT',
+            version: normalizeVersionDisplay(sale.version),
+            size: String(sale.size || 'M'),
+            quantity: Math.max(1, Math.floor(sale.quantity || 1)),
+            unitPrice: safeNonNegAmount(
+              Math.max(1, Math.floor(sale.quantity || 1)) > 0
+                ? finalPrice / Math.max(1, Math.floor(sale.quantity || 1))
+                : finalPrice,
+            ),
+            subtotal: finalPrice,
+          },
+        ];
+
+  const bcvRate =
+    typeof options?.bcvRate === 'number' &&
+    Number.isFinite(options.bcvRate) &&
+    options.bcvRate > 0
+      ? options.bcvRate
+      : undefined;
+
+  return {
+    type: 'sale',
+    receiptCode: invoiceCode,
+    invoiceNumber: invoiceCode,
+    saleDate: sale.saleDate,
+    createdAt: sale.createdAt || new Date().toISOString(),
+    operatorName: resolveVoucherOperator(
+      sale.createdBy,
+      sale.operatorName,
+      sale.userName,
+      options?.operatorFallback,
+    ),
+    seller: sale.seller || 'Sin Asignar',
+    customerName: sale.customerName?.trim() || sale.debtorName?.trim() || 'Cliente Mostrador',
+    customerPhone: sale.customerPhone?.trim() || undefined,
+    customerCity: sale.customerCity?.trim() || undefined,
+    paymentStatus: sale.paymentStatus,
+    paymentMethod: sale.paymentMethod || 'Efectivo ($)',
+    paymentSplits: sale.paymentSplits,
+    finalPrice,
+    returnedAmount,
+    paidAmount,
+    pendingBalance,
+    isVoided: Boolean(sale.voided || options?.forceVoided),
+    voidReason: sale.voidReason?.trim() || undefined,
+    convertedToCredit: Boolean(sale.convertedToCreditAt || options?.forceConvertedToCredit),
+    bcvRate,
+    items,
   };
 }

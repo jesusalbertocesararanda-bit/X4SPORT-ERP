@@ -124,6 +124,7 @@ const CONFIG_TREE_MODULE: TreeBranchNode = {
     { id: 'config-usuarios-seguridad', label: 'Usuarios y Seguridad' },
     { id: 'config-tasas', label: 'Tasas de Cambio' },
     { id: 'config-respaldo', label: 'Respaldo y Datos' },
+    { id: 'config-bitacora-auditoria', label: 'Bitácora de Auditoría' },
   ],
 };
 

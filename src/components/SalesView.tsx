@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Ban,
   Calendar,
@@ -13,7 +14,10 @@ import {
   Plus,
   Search,
   Share2,
+  ShieldAlert,
+  ShieldCheck,
   ShoppingBag,
+  Sparkles,
   Star,
   Tag,
   Trash2,
@@ -31,6 +35,7 @@ import type {
   PaymentMethod,
   PaymentSplit,
   PaymentStatus,
+  PlayerComboSettings,
   SaleRecord,
   SellerName,
   SinglePaymentMethod,
@@ -82,6 +87,12 @@ import {
   formatConfirmUsdt,
   type TransactionConfirmRequest,
 } from '../utils/transactionConfirm';
+import {
+  calculatePlayerComboCart,
+  DEFAULT_PLAYER_COMBO_SETTINGS,
+  evaluateSaleMarginFloor,
+  normalizePlayerComboSettings,
+} from '../utils/playerComboPricing';
 
 interface SalesViewProps {
   state: AppState;
@@ -89,6 +100,7 @@ interface SalesViewProps {
   activeSection?: 'registrar' | 'historial';
   matrixParams?: MatrixConfigParams;
   brandIdentity?: BrandIdentityConfig;
+  playerComboSettings?: PlayerComboSettings;
   calendarAuth?: GoogleCalendarAuthState;
   onConnectGoogleCalendar?: () => Promise<boolean>;
   onDisconnectGoogleCalendar?: () => Promise<void>;
@@ -191,6 +203,7 @@ export function SalesView({
   currentUser,
   activeSection = 'registrar',
   brandIdentity,
+  playerComboSettings,
   calendarAuth,
   onConnectGoogleCalendar,
   onDisconnectGoogleCalendar,
@@ -203,6 +216,10 @@ export function SalesView({
 }: SalesViewProps) {
   const isAdmin = isAdminUser(currentUser);
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [overrideNormalRetail, setOverrideNormalRetail] =
+    useState<boolean>(false);
+  const [adminMarginOverrideConfirmed, setAdminMarginOverrideConfirmed] =
+    useState<boolean>(false);
   const [modelSearch, setModelSearch] = useState<string>('');
   const [selectedTeamFilter, setSelectedTeamFilter] = useState<string>('Todos');
   const [selectedSkuId, setSelectedSkuId] = useState<string>('');
@@ -463,20 +480,104 @@ export function SalesView({
     setFeedback(null);
   };
 
+  const effectiveComboSettings = useMemo(
+    () =>
+      normalizePlayerComboSettings(
+        playerComboSettings ??
+          state.settings?.playerCombo ??
+          DEFAULT_PLAYER_COMBO_SETTINGS,
+      ),
+    [playerComboSettings, state.settings?.playerCombo],
+  );
+
+  const rawComboEligibility = useMemo(
+    () =>
+      calculatePlayerComboCart(
+        cart.map((line) => ({
+          ...line,
+          originalUnitPrice: line.unitPrice,
+        })),
+        effectiveComboSettings,
+      ),
+    [cart, effectiveComboSettings],
+  );
+
+  const comboEvaluation = useMemo(
+    () =>
+      calculatePlayerComboCart(
+        cart.map((line) => ({
+          ...line,
+          originalUnitPrice: line.unitPrice,
+        })),
+        {
+          ...effectiveComboSettings,
+          enabled: effectiveComboSettings.enabled && !overrideNormalRetail,
+        },
+      ),
+    [cart, effectiveComboSettings, overrideNormalRetail],
+  );
+
+  const effectiveCartLines = useMemo(() => {
+    const promoTag = `Promo ${effectiveComboSettings.minPlayerQty}+ Player (${formatUSD(effectiveComboSettings.promoUnitPriceUsd)} c/u)`;
+    return comboEvaluation.pricedItems.map((line) => ({
+      ...line,
+      effectiveDiscountLabel: line.promoApplied
+        ? promoTag
+        : line.discountLabel,
+    }));
+  }, [
+    comboEvaluation.pricedItems,
+    effectiveComboSettings.minPlayerQty,
+    effectiveComboSettings.promoUnitPriceUsd,
+  ]);
+
+  const marginEvaluation = useMemo(
+    () =>
+      evaluateSaleMarginFloor(
+        effectiveCartLines,
+        {
+          inventory: state.inventory,
+          purchaseBatches: state.purchaseBatches,
+        },
+        seller,
+        effectiveComboSettings.minMarginFloorPercent,
+      ),
+    [
+      effectiveCartLines,
+      state.inventory,
+      state.purchaseBatches,
+      seller,
+      effectiveComboSettings.minMarginFloorPercent,
+    ],
+  );
+
+  useEffect(() => {
+    setAdminMarginOverrideConfirmed(false);
+  }, [
+    cart,
+    seller,
+    overrideNormalRetail,
+    marginEvaluation.finalSaleTotal,
+    marginEvaluation.status,
+  ]);
+
   const cartTotals = useMemo(() => {
     let totalUnits = 0;
-    let totalAmount = 0;
 
-    for (const line of cart) {
+    for (const line of effectiveCartLines) {
       totalUnits += line.quantity;
-      totalAmount += line.subtotal;
     }
 
     return {
       totalUnits,
-      totalAmount: round2(totalAmount),
+      totalAmount: comboEvaluation.subtotalFinalUsd,
+      subtotalOriginalUsd: comboEvaluation.subtotalOriginalUsd,
+      totalSavingsUsd: comboEvaluation.totalSavingsUsd,
+      isComboActive: comboEvaluation.isComboActive,
+      totalPlayerUnits: comboEvaluation.totalPlayerUnits,
+      missingForCombo: comboEvaluation.missingForCombo,
     };
-  }, [cart]);
+  }, [comboEvaluation, effectiveCartLines]);
 
   // Keep FIFO preview strictly internal for validation (not rendered in UI cards)
   useMemo(() => {
@@ -668,7 +769,13 @@ export function SalesView({
   };
 
   const handleRemoveCartLine = (lineId: string) => {
-    setCart((prev) => prev.filter((l) => l.lineId !== lineId));
+    setCart((prev) => {
+      const next = prev.filter((l) => l.lineId !== lineId);
+      if (next.length === 0) {
+        setOverrideNormalRetail(false);
+      }
+      return next;
+    });
     setDraftOpId(createDraftOpId());
     setFeedback(null);
   };
@@ -809,6 +916,23 @@ export function SalesView({
       }
     }
 
+    if (marginEvaluation.status === 'critical') {
+      if (!isAdmin) {
+        setFeedback({
+          type: 'error',
+          text: `Venta bloqueada por Candado FIFO: el total (${formatUSD(marginEvaluation.finalSaleTotal)}) no cubre el costo FIFO + comisión (${formatUSD(marginEvaluation.breakEvenTotal)}).`,
+        });
+        return;
+      }
+      if (!adminMarginOverrideConfirmed) {
+        setFeedback({
+          type: 'error',
+          text: 'Marca la casilla de autorización de Administrador para confirmar esta venta debajo del costo FIFO + comisión.',
+        });
+        return;
+      }
+    }
+
     const effectiveMethod: PaymentMethod =
       paymentStatus === 'Pendiente' && paymentMethod === 'Pago Mixto'
         ? 'Efectivo ($)'
@@ -874,6 +998,23 @@ export function SalesView({
       }
     }
 
+    if (marginEvaluation.status === 'critical') {
+      if (!isAdmin) {
+        setFeedback({
+          type: 'error',
+          text: `Venta bloqueada por Candado FIFO: el total (${formatUSD(marginEvaluation.finalSaleTotal)}) no cubre el costo FIFO + comisión (${formatUSD(marginEvaluation.breakEvenTotal)}).`,
+        });
+        return;
+      }
+      if (!adminMarginOverrideConfirmed) {
+        setFeedback({
+          type: 'error',
+          text: 'Marca la casilla de autorización de Administrador para confirmar esta venta debajo del costo FIFO + comisión.',
+        });
+        return;
+      }
+    }
+
     const effectiveMethod: PaymentMethod =
       paymentStatus === 'Pendiente' && paymentMethod === 'Pago Mixto'
         ? 'Efectivo ($)'
@@ -900,12 +1041,12 @@ export function SalesView({
     try {
       const res = await Promise.resolve(
         onRegisterMultiSale({
-          items: cart.map((line) => ({
+          items: effectiveCartLines.map((line) => ({
             skuId: line.skuId,
             quantity: line.quantity,
-            unitPrice: line.unitPrice,
+            unitPrice: line.effectiveUnitPrice,
             baseUnitPrice: line.baseUnitPrice,
-            discountLabel: line.discountLabel,
+            discountLabel: line.effectiveDiscountLabel,
           })),
           saleDate: saleDate.trim(),
           customerName: cleanCustomer,
@@ -934,6 +1075,8 @@ export function SalesView({
       }
 
       setCart([]);
+      setOverrideNormalRetail(false);
+      setAdminMarginOverrideConfirmed(false);
       setQuantity('1');
       setPaidAmountInput('0.00');
       setCustomerName('');
@@ -1541,7 +1684,81 @@ export function SalesView({
                     </p>
                   </div>
                 ) : (
-                  <div className="mt-4">
+                  <div className="mt-4 space-y-3">
+                    {effectiveComboSettings.enabled && rawComboEligibility.isComboActive && (
+                      <div
+                        data-testid="sales-player-combo-banner"
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                          overrideNormalRetail
+                            ? 'border-slate-700 bg-[#080E1C] text-slate-300'
+                            : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Sparkles
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              overrideNormalRetail ? 'text-slate-400' : 'text-emerald-300'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          {overrideNormalRetail ? (
+                            <span>
+                              Promo {effectiveComboSettings.minPlayerQty}+ Player pausada (cobrando detal normal)
+                            </span>
+                          ) : (
+                            <span>
+                              <strong className="font-semibold text-emerald-100">
+                                Promo {effectiveComboSettings.minPlayerQty}+ Player ({formatUSD(effectiveComboSettings.promoUnitPriceUsd)} c/u)
+                              </strong>
+                              {cartTotals.totalSavingsUsd > 0 && (
+                                <span className="font-mono-num ml-1.5 text-emerald-300">
+                                  · Ahorro: -{formatUSD(cartTotals.totalSavingsUsd)}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="btn-toggle-player-retail"
+                          onClick={() => setOverrideNormalRetail((prev) => !prev)}
+                          className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                            overrideNormalRetail
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                              : 'border-slate-600 bg-[#070D19] text-slate-200 hover:border-slate-500 hover:text-white'
+                          }`}
+                        >
+                          {overrideNormalRetail
+                            ? 'Aplicar Promo Player'
+                            : 'Cobrar Detal Normal'}
+                        </button>
+                      </div>
+                    )}
+
+                    {effectiveComboSettings.enabled &&
+                      !rawComboEligibility.isComboActive &&
+                      rawComboEligibility.totalPlayerUnits > 0 &&
+                      rawComboEligibility.missingForCombo > 0 && (
+                        <div
+                          data-testid="sales-player-combo-hint"
+                          className="flex items-center gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-[11px] text-blue-200"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-blue-300" aria-hidden="true" />
+                          <span>
+                            Falta(n){' '}
+                            <strong className="font-mono-num text-white">
+                              {rawComboEligibility.missingForCombo}
+                            </strong>{' '}
+                            franela(s) Player para activar{' '}
+                            <strong className="font-mono-num text-blue-100">
+                              {effectiveComboSettings.minPlayerQty}+ Player a{' '}
+                              {formatUSD(effectiveComboSettings.promoUnitPriceUsd)} c/u
+                            </strong>
+                            .
+                          </span>
+                        </div>
+                      )}
+
                     <div className="hidden sm:block overflow-x-auto">
                       <table className="w-full text-left text-sm">
                         <thead className="border-b border-slate-800 text-xs font-medium text-slate-400">
@@ -1564,7 +1781,7 @@ export function SalesView({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/70">
-                          {cart.map((line) => (
+                          {effectiveCartLines.map((line) => (
                             <tr key={line.lineId}>
                               <td className="py-3 pr-3">
                                 <p className="font-medium text-white">
@@ -1573,10 +1790,10 @@ export function SalesView({
                                 <p className="text-xs text-slate-400">
                                   {normalizeVersionDisplay(line.version)} · Talla{' '}
                                   {line.size}
-                                  {line.discountLabel ? (
+                                  {line.effectiveDiscountLabel ? (
                                     <span className="text-emerald-400">
                                       {' '}
-                                      · {line.discountLabel}
+                                      · {line.effectiveDiscountLabel}
                                     </span>
                                   ) : null}
                                 </p>
@@ -1585,10 +1802,17 @@ export function SalesView({
                                 {line.quantity}
                               </td>
                               <td className="py-3 text-right font-mono-num text-slate-300">
-                                {formatUSD(line.unitPrice)}
+                                {line.promoApplied && line.lineSavingsUsd > 0 && (
+                                  <span className="mr-1.5 text-[11px] text-slate-500 line-through">
+                                    {formatUSD(line.originalUnitPrice)}
+                                  </span>
+                                )}
+                                <span className={line.promoApplied ? 'text-emerald-300 font-semibold' : ''}>
+                                  {formatUSD(line.effectiveUnitPrice)}
+                                </span>
                               </td>
                               <td className="py-3 text-right font-mono-num font-bold text-white">
-                                {formatUSD(line.subtotal)}
+                                {formatUSD(line.lineFinalTotal)}
                               </td>
                               <td className="py-3 pl-3 text-right">
                                 <button
@@ -1608,7 +1832,7 @@ export function SalesView({
                     </div>
 
                     <div className="divide-y divide-slate-800/80 sm:hidden">
-                      {cart.map((line) => (
+                      {effectiveCartLines.map((line) => (
                         <div
                           key={line.lineId}
                           className="flex items-center justify-between gap-3 py-3"
@@ -1620,14 +1844,19 @@ export function SalesView({
                             <p className="text-xs text-slate-400">
                               {normalizeVersionDisplay(line.version)} · Talla{' '}
                               {line.size} ·{' '}
-                              <span className="font-mono-num">
-                                {formatUSD(line.unitPrice)} c/u
+                              {line.promoApplied && line.lineSavingsUsd > 0 && (
+                                <span className="font-mono-num mr-1 text-slate-500 line-through">
+                                  {formatUSD(line.originalUnitPrice)}
+                                </span>
+                              )}
+                              <span className={`font-mono-num ${line.promoApplied ? 'text-emerald-300 font-semibold' : ''}`}>
+                                {formatUSD(line.effectiveUnitPrice)} c/u
                               </span>
                             </p>
                           </div>
                           <div className="flex items-center gap-2.5 shrink-0">
                             <span className="font-mono-num text-sm font-bold text-white">
-                              {formatUSD(line.subtotal)}
+                              {formatUSD(line.lineFinalTotal)}
                             </span>
                             <button
                               type="button"
@@ -1646,12 +1875,19 @@ export function SalesView({
                       <span className="text-xs font-medium text-slate-400">
                         Total de la venta ({cartTotals.totalUnits} uds)
                       </span>
-                      <span
-                        data-testid="cart-total-amount"
-                        className="font-mono-num text-xl font-bold text-white"
-                      >
-                        {formatUSD(cartTotals.totalAmount)}
-                      </span>
+                      <div className="flex items-baseline gap-2">
+                        {cartTotals.isComboActive && cartTotals.totalSavingsUsd > 0 && (
+                          <span className="font-mono-num text-xs text-slate-500 line-through">
+                            {formatUSD(cartTotals.subtotalOriginalUsd)}
+                          </span>
+                        )}
+                        <span
+                          data-testid="cart-total-amount"
+                          className="font-mono-num text-xl font-bold text-white"
+                        >
+                          {formatUSD(cartTotals.totalAmount)}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -2351,11 +2587,84 @@ export function SalesView({
                     </div>
                   )}
 
+                  {cart.length > 0 && (
+                    <div
+                      data-testid="sales-margin-floor-indicator"
+                      data-margin-status={marginEvaluation.status}
+                      className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-2 ${
+                        marginEvaluation.status === 'critical'
+                          ? 'border-red-500/45 bg-red-500/15 text-red-200'
+                          : marginEvaluation.status === 'warning'
+                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                            : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2">
+                        {marginEvaluation.status === 'critical' ? (
+                          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+                        ) : marginEvaluation.status === 'warning' ? (
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                        ) : (
+                          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-semibold">
+                              {marginEvaluation.status === 'critical'
+                                ? 'Candado FIFO: Debajo de Costo + Comisión'
+                                : marginEvaluation.status === 'warning'
+                                  ? `Margen Bajo Piso (${marginEvaluation.minMarginFloorPercent}%)`
+                                  : 'Margen FIFO Saludable'}
+                            </span>
+                            <span className="font-mono-num font-bold">
+                              {marginEvaluation.marginPercent.toFixed(1)}% neto
+                            </span>
+                          </div>
+                          <p className="mt-0.5 font-mono-num text-[11px] opacity-90">
+                            Costo FIFO: {formatUSD(marginEvaluation.fifoCostTotal)} · Com. ({Math.round(marginEvaluation.commissionRate * 100)}%): {formatUSD(marginEvaluation.commissionAmount)} · Utilidad: {formatUSD(marginEvaluation.netProfitAfterCostAndComm)}
+                          </p>
+                        </div>
+                      </div>
+
+                      {marginEvaluation.status === 'critical' && (
+                        isAdmin ? (
+                          <label className="flex items-start gap-2 border-t border-red-500/30 pt-2 text-[11px] font-medium text-red-100 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              data-testid="checkbox-admin-margin-override"
+                              checked={adminMarginOverrideConfirmed}
+                              onChange={(e) =>
+                                setAdminMarginOverrideConfirmed(e.target.checked)
+                              }
+                              className="mt-0.5 h-4 w-4 rounded border-red-400 bg-[#070D19] text-red-500 focus:ring-red-400"
+                            />
+                            <span>
+                              Autorizo como Administrador vender con déficit de{' '}
+                              <strong className="font-mono-num">
+                                -{formatUSD(marginEvaluation.shortfallToBreakEvenUsd)}
+                              </strong>{' '}
+                              respecto al Fondo de Reposición + comisión.
+                            </span>
+                          </label>
+                        ) : (
+                          <p className="border-t border-red-500/30 pt-1.5 text-[11px] font-semibold text-red-200">
+                            Bloqueado para socios: el total no cubre costo FIFO + comisión. Requiere autorización del Administrador Principal.
+                          </p>
+                        )
+                      )}
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     data-testid="btn-confirm-total-sale"
                     onClick={handleRequestConfirmSale}
-                    disabled={cart.length === 0 || isSubmittingSale}
+                    disabled={
+                      cart.length === 0 ||
+                      isSubmittingSale ||
+                      (marginEvaluation.status === 'critical' &&
+                        (!isAdmin || !adminMarginOverrideConfirmed))
+                    }
                     className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-500 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
                   >
                     {isSubmittingSale ? (

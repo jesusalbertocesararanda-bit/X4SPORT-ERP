@@ -1182,6 +1182,9 @@ export function InventoryView({
                     Costos FIFO bloqueados ({editingTarget.fifoLayersCount} capa/s)
                   </span>
                 </div>
+                <p className="text-[11px] text-blue-200/85">
+                  Los campos modificados (Antes → Después) quedarán registrados en la Bitácora de Auditoría.
+                </p>
               </div>
 
               {formError && (

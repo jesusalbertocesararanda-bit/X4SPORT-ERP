@@ -10,6 +10,7 @@ import {
   History,
   Layers,
   Package,
+  Receipt,
   RotateCcw,
   Search,
   ShoppingBag,
@@ -17,15 +18,24 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import type { AppState } from '../types/erp';
+import type {
+  AppState,
+  BrandIdentityConfig,
+  MatrixConfigParams,
+} from '../types/erp';
 import {
   formatUSD,
   normalizeVersionDisplay,
   round2,
 } from '../utils/finance';
+import { resolveVoucherFromInventoryMovement } from '../utils/movementVoucherResolver';
+import type { VoucherReceiptData } from '../utils/voucherBuilders';
+import { VoucherReceiptModal } from './VoucherReceiptModal';
 
 interface InventoryMovementsViewProps {
   state: AppState;
+  brandIdentity?: BrandIdentityConfig;
+  matrixParams?: MatrixConfigParams;
 }
 
 type MovementCategory = 'compra' | 'venta' | 'devolucion' | 'ajuste';
@@ -602,7 +612,11 @@ function getCategoryBadgeClasses(category: MovementCategory, isVoided?: boolean)
   }
 }
 
-export function InventoryMovementsView({ state }: InventoryMovementsViewProps) {
+export function InventoryMovementsView({
+  state,
+  brandIdentity,
+  matrixParams,
+}: InventoryMovementsViewProps) {
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sizeFilter, setSizeFilter] = useState<string>('Todas');
@@ -610,6 +624,7 @@ export function InventoryMovementsView({ state }: InventoryMovementsViewProps) {
   const [dateTo, setDateTo] = useState<string>('');
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
+  const [activeVoucher, setActiveVoucher] = useState<VoucherReceiptData | null>(null);
   const [exportFeedback, setExportFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -1150,6 +1165,7 @@ export function InventoryMovementsView({ state }: InventoryMovementsViewProps) {
                     <th className="px-4 py-3 text-right whitespace-nowrap">Variación</th>
                     <th className="px-4 py-3">Referencia / Contraparte / Motivo</th>
                     <th className="px-4 py-3 text-right whitespace-nowrap">Monto / Responsable</th>
+                    <th className="px-4 py-3 text-right whitespace-nowrap">Documento</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800/80">
@@ -1239,6 +1255,23 @@ export function InventoryMovementsView({ state }: InventoryMovementsViewProps) {
                           {m.responsible} · {m.status}
                         </p>
                       </td>
+                      <td className="px-4 py-3 align-top text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          data-testid={`btn-inv-mov-doc-${m.id}`}
+                          onClick={() => {
+                            setActiveVoucher(
+                              resolveVoucherFromInventoryMovement(m, state, {
+                                matrixParams,
+                              }),
+                            );
+                          }}
+                          className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-50 px-2.5 py-1 text-[11px] font-semibold text-sky-700 transition-colors hover:bg-sky-100 dark:bg-sky-500/10 dark:text-sky-300 dark:hover:bg-sky-500/20 dark:hover:text-white"
+                        >
+                          <Receipt className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          Ver Documento
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -1323,6 +1356,24 @@ export function InventoryMovementsView({ state }: InventoryMovementsViewProps) {
                     </p>
                   </div>
                 </div>
+
+                <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                  <button
+                    type="button"
+                    data-testid={`btn-inv-mov-doc-mobile-${m.id}`}
+                    onClick={() => {
+                      setActiveVoucher(
+                        resolveVoucherFromInventoryMovement(m, state, {
+                          matrixParams,
+                        }),
+                      );
+                    }}
+                    className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-700 transition-colors hover:bg-sky-100 dark:bg-sky-500/10 dark:text-sky-300 dark:hover:bg-sky-500/20 dark:hover:text-white"
+                  >
+                    <Receipt className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    Ver Documento
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1355,6 +1406,12 @@ export function InventoryMovementsView({ state }: InventoryMovementsViewProps) {
           )}
         </>
       )}
+
+      <VoucherReceiptModal
+        voucher={activeVoucher}
+        brandIdentity={brandIdentity}
+        onClose={() => setActiveVoucher(null)}
+      />
     </div>
   );
 }

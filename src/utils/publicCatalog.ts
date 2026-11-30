@@ -3,6 +3,7 @@ import type {
   InventoryItem,
   JerseySize,
   JerseyVersion,
+  PlayerComboSettings,
   PurchaseBatchRecord,
   TeamCategory,
 } from '../types/erp';
@@ -15,6 +16,11 @@ import {
   normalizeVersionDisplay,
   round2,
 } from './finance';
+import {
+  calculatePlayerComboCart,
+  DEFAULT_PLAYER_COMBO_SETTINGS,
+  type PlayerComboCartEvaluation,
+} from './playerComboPricing';
 
 export interface CatalogWhatsAppAdvisor {
   id: 'jesus' | 'josue';
@@ -1605,9 +1611,15 @@ export interface PublicCartCandidate {
 export interface PublicCartTotals {
   totalItems: number;
   distinctLines: number;
+  subtotalOriginalUsd: number;
   totalUsd: number;
+  totalSavingsUsd: number;
   totalBs: number | null;
   bcvRate: number | null;
+  isPlayerComboActive: boolean;
+  totalPlayerUnits: number;
+  missingForPlayerCombo: number;
+  comboEvaluation: PlayerComboCartEvaluation<PublicCartItem>;
 }
 
 export interface BuildWhatsAppMultiItemMessageInput {
@@ -1615,6 +1627,7 @@ export interface BuildWhatsAppMultiItemMessageInput {
   bcvRate?: number | null;
   customerName?: string;
   deliveryZone?: string;
+  playerComboSettings?: PlayerComboSettings;
 }
 
 export function buildPublicCartItemId(
@@ -1785,31 +1798,41 @@ export function syncPublicCartWithCatalogGroups(
 export function calculatePublicCartTotals(
   items: PublicCartItem[],
   bcvRate?: number | null,
+  playerComboSettings?: PlayerComboSettings,
 ): PublicCartTotals {
-  let totalItems = 0;
-  let totalUsd = 0;
-  let distinctLines = 0;
-
-  for (const item of items) {
+  const activeItems = items.filter((item) => {
     const qty = Number.isFinite(item.quantity)
       ? Math.max(0, Math.floor(item.quantity))
       : 0;
-    if (qty <= 0) continue;
-    const price = Number.isFinite(item.unitPrice) ? Math.max(0, item.unitPrice) : 0;
-    distinctLines += 1;
-    totalItems += qty;
-    totalUsd = round2(totalUsd + round2(price * qty));
+    return qty > 0;
+  });
+
+  const comboEvaluation = calculatePlayerComboCart(
+    activeItems,
+    playerComboSettings ?? DEFAULT_PLAYER_COMBO_SETTINGS,
+  );
+
+  let totalItems = 0;
+  for (const item of activeItems) {
+    totalItems += Math.max(0, Math.floor(item.quantity));
   }
 
+  const totalUsd = comboEvaluation.subtotalFinalUsd;
   const validBcv = isRateValid(bcvRate) ? bcvRate : null;
   const totalBs = validBcv !== null ? round2(totalUsd * validBcv) : null;
 
   return {
     totalItems,
-    distinctLines,
+    distinctLines: activeItems.length,
+    subtotalOriginalUsd: comboEvaluation.subtotalOriginalUsd,
     totalUsd,
+    totalSavingsUsd: comboEvaluation.totalSavingsUsd,
     totalBs,
     bcvRate: validBcv,
+    isPlayerComboActive: comboEvaluation.isComboActive,
+    totalPlayerUnits: comboEvaluation.totalPlayerUnits,
+    missingForPlayerCombo: comboEvaluation.missingForCombo,
+    comboEvaluation,
   };
 }
 
@@ -1818,33 +1841,46 @@ export function buildWhatsAppMultiItemMessage({
   bcvRate,
   customerName,
   deliveryZone,
+  playerComboSettings,
 }: BuildWhatsAppMultiItemMessageInput): string {
   const activeItems = items.filter(
     (item) => Number.isFinite(item.quantity) && Math.floor(item.quantity) > 0,
   );
-  const totals = calculatePublicCartTotals(activeItems, bcvRate);
+  const totals = calculatePublicCartTotals(
+    activeItems,
+    bcvRate,
+    playerComboSettings,
+  );
+  const { minPlayerQty, promoUnitPriceUsd } = totals.comboEvaluation.settings;
 
   const lines: string[] = [
     'Hola X4SPORT, quiero realizar el siguiente pedido desde el Catálogo:',
   ];
 
-  if (activeItems.length > 0) {
+  if (totals.comboEvaluation.pricedItems.length > 0) {
     lines.push('');
-    activeItems.forEach((item, index) => {
+    totals.comboEvaluation.pricedItems.forEach((item, index) => {
       const qty = Math.floor(item.quantity);
       const parsed = splitModelAndPlayerParts(item.model);
       const displayModel = parsed.baseModel || item.model.trim();
       const displayPlayer = item.player?.trim() || parsed.player;
       const versionLabel = normalizeVersionDisplay(item.version);
-      const subtotalUsd = round2(item.unitPrice * qty);
       const playerSegment = displayPlayer ? ` · ${displayPlayer}` : '';
+      const promoTag = item.promoApplied
+        ? ` (${formatUSD(promoUnitPriceUsd)} c/u · Promo ${minPlayerQty}+ Player)`
+        : '';
       lines.push(
-        `${index + 1}. ${qty}x ${displayModel} (${versionLabel})${playerSegment} · Talla ${item.size} — ${formatUSD(subtotalUsd)} USD`,
+        `${index + 1}. ${qty}x ${displayModel} (${versionLabel})${playerSegment} · Talla ${item.size}${promoTag} — ${formatUSD(item.lineFinalTotal)} USD`,
       );
     });
   }
 
   lines.push('');
+  if (totals.isPlayerComboActive && totals.totalSavingsUsd > 0) {
+    lines.push(
+      `Ahorro aplicado (Promo ${minPlayerQty}+ Player a ${formatUSD(promoUnitPriceUsd)} c/u): -${formatUSD(totals.totalSavingsUsd)} USD`,
+    );
+  }
   lines.push(`Total USD: ${formatUSD(totals.totalUsd)} USD`);
   if (totals.totalBs !== null && totals.bcvRate !== null) {
     lines.push(

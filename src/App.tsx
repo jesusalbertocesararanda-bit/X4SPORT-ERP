@@ -68,9 +68,12 @@ import type {
   OperatingExpenseRecord,
   PartnerName,
   PaymentMethod,
+  PlayerComboSettings,
   PurchaseBatchRecord,
   ReturnExchangeRecord,
   SaleRecord,
+  SensitiveAuditActionType,
+  SensitiveAuditEntry,
   SubModuleId,
   TabId,
 } from './types/erp';
@@ -78,6 +81,17 @@ import {
   getGuideBubbleEnabled,
   setGuideBubbleEnabled,
 } from './utils/erpGuideAssistant';
+import {
+  appendSensitiveAuditLog,
+  createSensitiveAuditEntry,
+} from './utils/sensitiveAuditLog';
+import {
+  normalizePlayerComboSettings,
+  readLocalPlayerComboBackup,
+  saveLocalPlayerComboBackup,
+  subscribePlayerComboSettings,
+  writePlayerComboSettings,
+} from './utils/playerComboPricing';
 import { fetchVenezuelaExchangeRates } from './utils/exchangeRatesApi';
 import {
   adjustInventoryPhysicalCount,
@@ -205,6 +219,8 @@ export default function App() {
       ? DEFAULT_GENERAL_CONFIG
       : readLocalGeneralConfigBackup(),
   );
+  const [playerComboSettings, setPlayerComboSettings] =
+    useState<PlayerComboSettings>(() => readLocalPlayerComboBackup());
   const [isHydratingDb, setIsHydratingDb] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
   const [activeSubModule, setActiveSubModule] = useState<SubModuleId>(() => {
@@ -441,14 +457,62 @@ export default function App() {
     setActiveSubModule('dashboard');
   }, []);
 
+  const appendAuditToLogs = useCallback(
+    (
+      existingLogs: SensitiveAuditEntry[] | undefined,
+      params: {
+        actionType: SensitiveAuditActionType;
+        summary: string;
+        details: string;
+        amountUsd?: number;
+        actorName?: string;
+        actorRole?: 'admin' | 'partner' | 'system';
+      },
+    ): SensitiveAuditEntry[] => {
+      const actorName =
+        params.actorName?.trim() || currentUser?.name?.trim() || 'Jesús César';
+      const actorRole = params.actorRole ?? currentUser?.role ?? 'admin';
+      return appendSensitiveAuditLog(
+        existingLogs,
+        createSensitiveAuditEntry({
+          actionType: params.actionType,
+          actorName,
+          actorRole,
+          summary: params.summary,
+          details: params.details,
+          amountUsd: params.amountUsd,
+        }),
+      );
+    },
+    [currentUser],
+  );
+
   const handleUpdateAuthorizedUsers = useCallback(
     async (
       users: AuthorizedUserRecord[],
+      auditMeta?: { summary: string; details: string },
     ): Promise<{ ok: boolean; error?: string }> => {
       saveAuthorizedUsersToStorage(users);
+      const pendingAuditEntry = auditMeta
+        ? createSensitiveAuditEntry({
+            actionType: 'GESTION_USUARIO_CONFIG',
+            actorName: currentUser?.name?.trim() || 'Jesús César',
+            actorRole: currentUser?.role ?? 'admin',
+            summary: auditMeta.summary,
+            details: auditMeta.details,
+          })
+        : null;
       const optimistic: AppState = {
         ...latestStateRef.current,
         authorizedUsers: users,
+        ...(pendingAuditEntry
+          ? {
+              sensitiveAuditLogs: appendSensitiveAuditLog(
+                latestStateRef.current.sensitiveAuditLogs,
+                pendingAuditEntry,
+              ),
+            }
+          : {}),
       };
       latestStateRef.current = optimistic;
       setState(optimistic);
@@ -460,6 +524,14 @@ export default function App() {
           state: {
             ...current,
             authorizedUsers: users,
+            ...(pendingAuditEntry
+              ? {
+                  sensitiveAuditLogs: appendSensitiveAuditLog(
+                    current.sensitiveAuditLogs,
+                    pendingAuditEntry,
+                  ),
+                }
+              : {}),
           },
         }),
         optimistic,
@@ -481,7 +553,7 @@ export default function App() {
       setDbError(message);
       return { ok: false, error: message };
     },
-    [],
+    [currentUser],
   );
 
   const handleSelectSubModule = useCallback((subModule: SubModuleId) => {
@@ -662,8 +734,15 @@ export default function App() {
         },
       );
 
+      const unsubscribePublicCombo = subscribePlayerComboSettings(
+        (remoteCombo) => {
+          setPlayerComboSettings(remoteCombo);
+        },
+      );
+
       return () => {
         unsubscribePublic();
+        unsubscribePublicCombo();
       };
     }
 
@@ -686,9 +765,16 @@ export default function App() {
       setGeneralConfig(remoteConfig);
     });
 
+    const unsubscribePlayerCombo = subscribePlayerComboSettings(
+      (remoteCombo) => {
+        setPlayerComboSettings(remoteCombo);
+      },
+    );
+
     return () => {
       unsubscribeState();
       unsubscribeConfig();
+      unsubscribePlayerCombo();
     };
   }, [isPublicCatalogRoute]);
 
@@ -718,7 +804,10 @@ export default function App() {
   ]);
 
   const handleSaveGeneralConfig = useCallback(
-    async (nextConfig: GeneralConfig): Promise<void> => {
+    async (
+      nextConfig: GeneralConfig,
+      matrixAuditMeta?: { summary: string; details: string },
+    ): Promise<void> => {
       if (!canAccessConfiguration(currentUser)) {
         throw new Error(
           `Acceso restringido: Solo Administrador Principal (${MAIN_ADMIN_EMAIL})`,
@@ -729,6 +818,103 @@ export default function App() {
       saveLocalGeneralConfigBackup(normalized);
       try {
         await writeGeneralConfig(normalized);
+        if (matrixAuditMeta) {
+          const auditEntry = createSensitiveAuditEntry({
+            actionType: 'GESTION_USUARIO_CONFIG',
+            actorName: currentUser?.name?.trim() || 'Jesús César',
+            actorRole: currentUser?.role ?? 'admin',
+            summary: matrixAuditMeta.summary,
+            details: matrixAuditMeta.details,
+          });
+          const optimisticNext: AppState = {
+            ...latestStateRef.current,
+            sensitiveAuditLogs: appendSensitiveAuditLog(
+              latestStateRef.current.sensitiveAuditLogs,
+              auditEntry,
+            ),
+          };
+          const txOutcome = await transactErpState(
+            (current) => ({
+              ok: true,
+              state: {
+                ...current,
+                sensitiveAuditLogs: appendSensitiveAuditLog(
+                  current.sensitiveAuditLogs,
+                  auditEntry,
+                ),
+              },
+            }),
+            optimisticNext,
+          );
+          if (txOutcome.ok && txOutcome.state) {
+            latestStateRef.current = txOutcome.state;
+            setState(txOutcome.state);
+            saveLocalStateBackup(txOutcome.state, {
+              allowOverwriteEmpty: true,
+            });
+          }
+        }
+        setDbError(null);
+      } catch (err: unknown) {
+        const message = formatFirebaseError(err);
+        setDbError(message);
+        throw new Error(message);
+      }
+    },
+    [currentUser],
+  );
+
+  const handleSavePlayerComboSettings = useCallback(
+    async (
+      nextSettings: PlayerComboSettings,
+      auditMeta?: { summary: string; details: string },
+    ): Promise<void> => {
+      if (!canAccessConfiguration(currentUser)) {
+        throw new Error(
+          `Acceso restringido: Solo Administrador Principal (${MAIN_ADMIN_EMAIL})`,
+        );
+      }
+      const normalized = normalizePlayerComboSettings(nextSettings);
+      setPlayerComboSettings(normalized);
+      saveLocalPlayerComboBackup(normalized);
+      try {
+        await writePlayerComboSettings(normalized);
+        if (auditMeta) {
+          const auditEntry = createSensitiveAuditEntry({
+            actionType: 'GESTION_USUARIO_CONFIG',
+            actorName: currentUser?.name?.trim() || 'Jesús César',
+            actorRole: currentUser?.role ?? 'admin',
+            summary: auditMeta.summary,
+            details: auditMeta.details,
+          });
+          const optimisticNext: AppState = {
+            ...latestStateRef.current,
+            sensitiveAuditLogs: appendSensitiveAuditLog(
+              latestStateRef.current.sensitiveAuditLogs,
+              auditEntry,
+            ),
+          };
+          const txOutcome = await transactErpState(
+            (current) => ({
+              ok: true,
+              state: {
+                ...current,
+                sensitiveAuditLogs: appendSensitiveAuditLog(
+                  current.sensitiveAuditLogs,
+                  auditEntry,
+                ),
+              },
+            }),
+            optimisticNext,
+          );
+          if (txOutcome.ok && txOutcome.state) {
+            latestStateRef.current = txOutcome.state;
+            setState(txOutcome.state);
+            saveLocalStateBackup(txOutcome.state, {
+              allowOverwriteEmpty: true,
+            });
+          }
+        }
         setDbError(null);
       } catch (err: unknown) {
         const message = formatFirebaseError(err);
@@ -1037,12 +1223,40 @@ export default function App() {
       const stampedSales = stampedSale
         ? res.state.sales.map((s) => (s.id === stampedSale.id ? stampedSale : s))
         : res.state.sales;
+
+      let nextAuditLogs = res.state.sensitiveAuditLogs;
+      if (stampedSale && stampedSale.finalPrice > 0) {
+        const totalCogs = stampedSale.items?.length
+          ? stampedSale.items.reduce((acc, i) => acc + i.totalLineCogs, 0)
+          : round2(stampedSale.unitCogs * stampedSale.quantity);
+        const marginPct =
+          totalCogs > 0
+            ? ((stampedSale.finalPrice - totalCogs) / stampedSale.finalPrice) * 100
+            : 100;
+        const hasUnderCostLine =
+          stampedSale.items?.some(
+            (i) => i.unitCogs > 0 && i.unitPrice < i.unitCogs,
+          ) || (stampedSale.unitCogs > 0 && stampedSale.finalPrice < totalCogs);
+        if (hasUnderCostLine || (totalCogs > 0 && marginPct < 15)) {
+          const invoiceRef = stampedSale.invoiceNumber || stampedSale.id;
+          nextAuditLogs = appendAuditToLogs(res.state.sensitiveAuditLogs, {
+            actionType: 'VENTA_BAJO_MARGEN',
+            actorName,
+            actorRole: currentUser?.role ?? 'partner',
+            summary: `Venta con bajo margen (${invoiceRef} · ${stampedSale.customerName})`,
+            details: `Margen bruto: ${marginPct.toFixed(1)}% · Costo FIFO: $${totalCogs.toFixed(2)} -> Precio venta: $${stampedSale.finalPrice.toFixed(2)}`,
+            amountUsd: stampedSale.finalPrice,
+          });
+        }
+      }
+
       return {
         ...res,
         createdSale: stampedSale,
         state: {
           ...res.state,
           sales: stampedSales,
+          ...(nextAuditLogs ? { sensitiveAuditLogs: nextAuditLogs } : {}),
           movements: stampLatestMovementActor(
             res.state.movements,
             current.movements,
@@ -1214,6 +1428,7 @@ export default function App() {
   const handleRevertReceivablePayment = async (
     receivableId: string,
     paymentId: string,
+    meta?: { invoiceNumber?: string },
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!checkAdminPermission('Eliminar Abono de CxC')) {
       return {
@@ -1222,14 +1437,56 @@ export default function App() {
       };
     }
     const opKey = `revert-cxc-${receivableId}-${paymentId}`;
-    return runAtomicErpOperation(opKey, (current) =>
-      revertReceivablePayment(current, {
+    return runAtomicErpOperation(opKey, (current) => {
+      const preActive = (current.receivables ?? []).find(
+        (r) => r.id === receivableId,
+      );
+      const preSettled = (current.settledReceivables ?? []).find(
+        (r) => r.id === receivableId,
+      );
+      const preRec = preActive ?? preSettled;
+      const preInst = preRec?.installments?.find((i) => i.id === paymentId);
+
+      const res = revertReceivablePayment(current, {
         receivableId,
         paymentId,
         deletedBy: currentUser?.name?.trim() || 'Jesús César',
         actorRole: currentUser?.role,
-      }),
-    );
+      });
+      if (!res.ok) return res;
+
+      const postRec =
+        (res.state.receivables ?? []).find((r) => r.id === receivableId) ??
+        (res.state.settledReceivables ?? []).find((r) => r.id === receivableId);
+      const oldPending = round2(preRec?.amount ?? 0);
+      const newPending = round2(postRec?.amount ?? 0);
+      const reversedAmount = round2(
+        preInst?.amount ?? Math.max(0, newPending - oldPending),
+      );
+      const linkedSale = preRec?.saleId
+        ? current.sales.find((s) => s.id === preRec.saleId)
+        : undefined;
+      const invoiceRef =
+        meta?.invoiceNumber?.trim() ||
+        linkedSale?.invoiceNumber ||
+        preRec?.id ||
+        receivableId;
+      const debtorName = preRec?.debtor ?? postRec?.debtor ?? 'Cliente CxC';
+      const reopenedNote = preSettled ? ' · Cuenta reabierta' : '';
+
+      return {
+        ...res,
+        state: {
+          ...res.state,
+          sensitiveAuditLogs: appendAuditToLogs(res.state.sensitiveAuditLogs, {
+            actionType: 'REVERSO_ABONO_CXC',
+            summary: `Reverso de abono CxC (${invoiceRef} · ${debtorName})`,
+            details: `Monto revertido: $${reversedAmount.toFixed(2)} (${preInst?.paymentMethod ?? 'Efectivo'}) · Saldo pendiente: $${oldPending.toFixed(2)} -> $${newPending.toFixed(2)}${reopenedNote}`,
+            amountUsd: reversedAmount,
+          }),
+        },
+      };
+    });
   };
 
   const handleReinvestDividends = async (
@@ -1414,9 +1671,33 @@ export default function App() {
         error: 'Acceso restringido: Solo Administrador Principal (Jesús César)',
       };
     }
-    return runAtomicErpOperation('reconcile-cash', (current) =>
-      reconcileCashOnHand(current, input),
-    );
+    return runAtomicErpOperation('reconcile-cash', (current) => {
+      const oldCash = round2(current.cashOnHand);
+      const res = reconcileCashOnHand(current, input);
+      if (!res.ok) return res;
+      const newCash = round2(res.state.cashOnHand);
+      const diff = round2(newCash - oldCash);
+      if (Math.abs(diff) <= 0.001) {
+        return res;
+      }
+      const diffLabel =
+        diff >= 0
+          ? `Sobrante de $${Math.abs(diff).toFixed(2)}`
+          : `Faltante de $${Math.abs(diff).toFixed(2)}`;
+      const cleanReason = input.reason?.trim() || 'Arqueo físico de efectivo';
+      return {
+        ...res,
+        state: {
+          ...res.state,
+          sensitiveAuditLogs: appendAuditToLogs(res.state.sensitiveAuditLogs, {
+            actionType: 'ARQUEO_CAJA',
+            summary: `Arqueo de caja con ajuste (${diffLabel})`,
+            details: `Caja sistema: $${oldCash.toFixed(2)} -> Caja física: $${newCash.toFixed(2)} · Motivo: ${cleanReason}`,
+            amountUsd: Math.abs(diff),
+          }),
+        },
+      };
+    });
   };
 
   const handleConvertSaleToReceivable = async (
@@ -1464,12 +1745,35 @@ export default function App() {
         error: 'Acceso restringido: Solo Administrador Principal (Jesús César)',
       };
     }
-    return runAtomicErpOperation(`adjust-count-${input.skuId}`, (current) =>
-      adjustInventoryPhysicalCount(current, {
+    return runAtomicErpOperation(`adjust-count-${input.skuId}`, (current) => {
+      const preItem = (current.inventory ?? []).find(
+        (i) => i.id === input.skuId,
+      );
+      const res = adjustInventoryPhysicalCount(current, {
         ...input,
         actorName: input.actorName ?? currentUser?.name,
-      }),
-    );
+      });
+      if (!res.ok) return res;
+      const postItem = (res.state.inventory ?? []).find(
+        (i) => i.id === input.skuId,
+      );
+      if (!preItem || !postItem || preItem.stock === postItem.stock) {
+        return res;
+      }
+      const delta = postItem.stock - preItem.stock;
+      const sign = delta > 0 ? `+${delta}` : `${delta}`;
+      return {
+        ...res,
+        state: {
+          ...res.state,
+          sensitiveAuditLogs: appendAuditToLogs(res.state.sensitiveAuditLogs, {
+            actionType: 'AJUSTE_INVENTARIO',
+            summary: `Ajuste de conteo físico: ${preItem.model} (${preItem.version} · ${preItem.size})`,
+            details: `Stock: ${preItem.stock} -> ${postItem.stock} uds (${sign}) · Motivo: ${input.reason?.trim() || 'Conteo físico'}`,
+          }),
+        },
+      };
+    });
   };
 
   const handleRegisterManualInventoryAdjustment = async (input: {
@@ -1490,6 +1794,11 @@ export default function App() {
     const opKey = `adj-${input.skuId}-${Date.now()}`;
     return runAtomicErpOperation(opKey, (current) => {
       const actorName = input.user?.trim() || currentUser?.name;
+      const preSrc = (current.inventory ?? []).find((i) => i.id === input.skuId);
+      const preTgt = input.targetSkuId
+        ? (current.inventory ?? []).find((i) => i.id === input.targetSkuId)
+        : undefined;
+
       if (input.adjustmentType === 'descruce') {
         if (!input.targetSkuId) {
           return {
@@ -1498,15 +1807,38 @@ export default function App() {
             state: current,
           };
         }
-        return performInventoryUncross(current, {
+        const res = performInventoryUncross(current, {
           sourceSkuId: input.skuId,
           targetSkuId: input.targetSkuId,
           quantity: input.quantity,
           reason: input.reason,
           actorName,
         });
+        if (!res.ok) return res;
+        const postSrc = (res.state.inventory ?? []).find(
+          (i) => i.id === input.skuId,
+        );
+        const postTgt = (res.state.inventory ?? []).find(
+          (i) => i.id === input.targetSkuId,
+        );
+        return {
+          ...res,
+          state: {
+            ...res.state,
+            sensitiveAuditLogs: appendAuditToLogs(
+              res.state.sensitiveAuditLogs,
+              {
+                actionType: 'AJUSTE_INVENTARIO',
+                actorName,
+                summary: `Descruce de inventario: ${preSrc?.model ?? input.skuId} (${preSrc?.version ?? ''})`,
+                details: `Origen ${preSrc?.size ?? ''}: ${preSrc?.stock ?? 0} -> ${postSrc?.stock ?? 0} uds (-${input.quantity}) | Destino ${preTgt?.model ?? ''} ${preTgt?.size ?? ''}: ${preTgt?.stock ?? 0} -> ${postTgt?.stock ?? 0} uds (+${input.quantity}) · Motivo: ${input.reason.trim() || 'Descruce de tallas'}`,
+              },
+            ),
+          },
+        };
       }
-      return registerManualInventoryAdjustment(current, {
+
+      const res = registerManualInventoryAdjustment(current, {
         type: input.adjustmentType,
         skuId: input.skuId,
         quantity: input.quantity,
@@ -1514,6 +1846,27 @@ export default function App() {
         actorName,
         unitCost: input.unitCost,
       });
+      if (!res.ok) return res;
+      const postSrc = (res.state.inventory ?? []).find(
+        (i) => i.id === input.skuId,
+      );
+      const typeLabel = input.adjustmentType === 'entrada' ? 'Entrada' : 'Salida';
+      const signedQty =
+        input.adjustmentType === 'entrada'
+          ? `+${input.quantity}`
+          : `-${input.quantity}`;
+      return {
+        ...res,
+        state: {
+          ...res.state,
+          sensitiveAuditLogs: appendAuditToLogs(res.state.sensitiveAuditLogs, {
+            actionType: 'AJUSTE_INVENTARIO',
+            actorName,
+            summary: `Ajuste manual (${typeLabel}): ${preSrc?.model ?? input.skuId} (${preSrc?.version ?? ''} · ${preSrc?.size ?? ''})`,
+            details: `Stock: ${preSrc?.stock ?? 0} -> ${postSrc?.stock ?? 0} uds (${signedQty}) · Motivo: ${input.reason.trim() || typeLabel}`,
+          }),
+        },
+      };
     });
   };
 
@@ -1531,15 +1884,41 @@ export default function App() {
       };
     }
     const opKey = `uncross-${input.sourceSkuId}-${input.targetSkuId}-${Date.now()}`;
-    return runAtomicErpOperation(opKey, (current) =>
-      performInventoryUncross(current, {
+    return runAtomicErpOperation(opKey, (current) => {
+      const actorName = input.user?.trim() || currentUser?.name;
+      const preSrc = (current.inventory ?? []).find(
+        (i) => i.id === input.sourceSkuId,
+      );
+      const preTgt = (current.inventory ?? []).find(
+        (i) => i.id === input.targetSkuId,
+      );
+      const res = performInventoryUncross(current, {
         sourceSkuId: input.sourceSkuId,
         targetSkuId: input.targetSkuId,
         quantity: input.quantity,
         reason: input.reason ?? '',
-        actorName: input.user?.trim() || currentUser?.name,
-      }),
-    );
+        actorName,
+      });
+      if (!res.ok) return res;
+      const postSrc = (res.state.inventory ?? []).find(
+        (i) => i.id === input.sourceSkuId,
+      );
+      const postTgt = (res.state.inventory ?? []).find(
+        (i) => i.id === input.targetSkuId,
+      );
+      return {
+        ...res,
+        state: {
+          ...res.state,
+          sensitiveAuditLogs: appendAuditToLogs(res.state.sensitiveAuditLogs, {
+            actionType: 'AJUSTE_INVENTARIO',
+            actorName,
+            summary: `Descruce de inventario: ${preSrc?.model ?? input.sourceSkuId} (${preSrc?.version ?? ''})`,
+            details: `Origen ${preSrc?.size ?? ''}: ${preSrc?.stock ?? 0} -> ${postSrc?.stock ?? 0} uds (-${input.quantity}) | Destino ${preTgt?.model ?? ''} ${preTgt?.size ?? ''}: ${preTgt?.stock ?? 0} -> ${postTgt?.stock ?? 0} uds (+${input.quantity}) · Motivo: ${input.reason?.trim() || 'Descruce de auditoría'}`,
+          }),
+        },
+      };
+    });
   };
 
   const handleSaveAuditProgress = (
@@ -1567,16 +1946,43 @@ export default function App() {
       };
     }
     const opKey = `audit-close-${Date.now()}`;
-    return runAtomicErpOperation(opKey, (current) =>
-      closeAuditSession(
+    return runAtomicErpOperation(opKey, (current) => {
+      const prevAdjCount = (current.inventoryAdjustments ?? []).length;
+      const res = closeAuditSession(
         current,
         counts,
         applyAdjustmentsToInventory,
         reason,
         currentUser?.name,
         modelQuickCounts,
-      ),
-    );
+      );
+      if (!res.ok) return res;
+      const addedCount =
+        (res.state.inventoryAdjustments ?? []).length - prevAdjCount;
+      if (!applyAdjustmentsToInventory || addedCount <= 0) {
+        return res;
+      }
+      const newAdjs = (res.state.inventoryAdjustments ?? []).slice(0, addedCount);
+      const preview = newAdjs
+        .slice(0, 3)
+        .map(
+          (a) =>
+            `${a.modelLabel} (${a.size}): ${a.previousStock} -> ${a.newStock}`,
+        )
+        .join(' | ');
+      const suffix = newAdjs.length > 3 ? ` (+${newAdjs.length - 3} más)` : '';
+      return {
+        ...res,
+        state: {
+          ...res.state,
+          sensitiveAuditLogs: appendAuditToLogs(res.state.sensitiveAuditLogs, {
+            actionType: 'AJUSTE_INVENTARIO',
+            summary: `Cierre de auditoría física (${addedCount} SKU ajustado${addedCount === 1 ? '' : 's'})`,
+            details: `${preview}${suffix} · Motivo: ${reason?.trim() || 'Auditoría física'}`,
+          }),
+        },
+      };
+    });
   };
 
   const handleStartNewAuditSession = () =>
@@ -1593,12 +1999,38 @@ export default function App() {
         error: 'Acceso restringido: Solo Administrador Principal (Jesús César)',
       };
     }
-    return runAtomicErpOperation('apply-audit-adjustments', (current) =>
-      applyAuditAdjustments(current, {
+    return runAtomicErpOperation('apply-audit-adjustments', (current) => {
+      const prevAdjCount = (current.inventoryAdjustments ?? []).length;
+      const res = applyAuditAdjustments(current, {
         ...input,
         actorName: input.actorName ?? currentUser?.name,
-      }),
-    );
+      });
+      if (!res.ok) return res;
+      const addedCount =
+        (res.state.inventoryAdjustments ?? []).length - prevAdjCount;
+      if (addedCount <= 0) return res;
+      const newAdjs = (res.state.inventoryAdjustments ?? []).slice(0, addedCount);
+      const preview = newAdjs
+        .slice(0, 3)
+        .map(
+          (a) =>
+            `${a.modelLabel} (${a.size}): ${a.previousStock} -> ${a.newStock}`,
+        )
+        .join(' | ');
+      const suffix = newAdjs.length > 3 ? ` (+${newAdjs.length - 3} más)` : '';
+      return {
+        ...res,
+        state: {
+          ...res.state,
+          sensitiveAuditLogs: appendAuditToLogs(res.state.sensitiveAuditLogs, {
+            actionType: 'AJUSTE_INVENTARIO',
+            actorName: input.actorName ?? currentUser?.name,
+            summary: `Ajuste masivo de auditoría (${addedCount} SKU)`,
+            details: `${preview}${suffix} · Motivo: ${input.reason?.trim() || 'Ajuste de auditoría'}`,
+          }),
+        },
+      };
+    });
   };
 
   const handleProcessReturnOrExchange = async (
@@ -1681,6 +2113,11 @@ export default function App() {
         state: {
           ...current,
           authorizedUsers: res.updatedUsers,
+          sensitiveAuditLogs: appendAuditToLogs(current.sensitiveAuditLogs, {
+            actionType: 'GESTION_USUARIO_CONFIG',
+            summary: `Usuario eliminado en Configuración (${deletedRecord?.name ?? targetEmailOrId})`,
+            details: `Acceso revocado: ${deletedRecord?.email ?? targetEmailOrId} (${deletedRecord?.role === 'admin' ? 'Admin' : 'Socio'}) -> Eliminado`,
+          }),
         },
       };
     });
@@ -1727,6 +2164,11 @@ export default function App() {
         state: {
           ...current,
           authorizedUsers: res.updatedUsers,
+          sensitiveAuditLogs: appendAuditToLogs(current.sensitiveAuditLogs, {
+            actionType: 'GESTION_USUARIO_CONFIG',
+            summary: `Correo de usuario actualizado (${updatedRecord?.name ?? params.oldEmail})`,
+            details: `${params.oldEmail.trim().toLowerCase()} -> ${updatedRecord?.email ?? params.newEmail.trim().toLowerCase()}${params.requirePasswordActivation ? ' · Reactivación OTP solicitada' : ''}`,
+          }),
         },
       };
     });
@@ -1874,6 +2316,35 @@ export default function App() {
       updatedCount = 0;
       updatedTransitCount = 0;
 
+      const matchingPrevItems = (current.inventory ?? []).filter(
+        (item) =>
+          getModelIdentityKey({
+            model: item.model,
+            version: item.version,
+          }) === origIdentityKey,
+      );
+
+      if (matchingPrevItems.length === 0) {
+        return {
+          ok: false,
+          error:
+            'No se encontraron registros activos para este modelo en el inventario.',
+          state: current,
+        };
+      }
+
+      const baselineItem = matchingPrevItems[0];
+      const baselineTeam = baselineItem.team;
+      const baselineModel = baselineItem.model;
+      const baselineVersion = normalizeVersionDisplay(baselineItem.version);
+      const baselinePrice = round2(baselineItem.salePrice);
+      const baselinePhoto =
+        baselineItem.imageUrl ??
+        Object.entries(current.catalogPhotos ?? {}).find(
+          ([k]) => canonicalizeCatalogKey(k) === origIdentityKey,
+        )?.[1] ??
+        '';
+
       const nextInventory = (current.inventory ?? []).map((item) => {
         const itemIdentityKey = getModelIdentityKey({
           model: item.model,
@@ -1891,15 +2362,6 @@ export default function App() {
           ...(normalizedPhoto ? { imageUrl: normalizedPhoto } : {}),
         };
       });
-
-      if (updatedCount === 0) {
-        return {
-          ok: false,
-          error:
-            'No se encontraron registros activos para este modelo en el inventario.',
-          state: current,
-        };
-      }
 
       const remainingUseOldKey = nextInventory.some(
         (it) =>
@@ -1964,6 +2426,31 @@ export default function App() {
         });
       }
 
+      const diffParts: string[] = [];
+      if (baselineModel !== composedModel) {
+        diffParts.push(`Modelo: "${baselineModel}" -> "${composedModel}"`);
+      }
+      if (cleanTeam && baselineTeam !== cleanTeam) {
+        diffParts.push(`Equipo: "${baselineTeam}" -> "${cleanTeam}"`);
+      }
+      if (baselineVersion !== cleanVersion) {
+        diffParts.push(`Versión: ${baselineVersion} -> ${cleanVersion}`);
+      }
+      if (cleanSalePrice !== undefined && Math.abs(baselinePrice - cleanSalePrice) > 0.001) {
+        diffParts.push(`PVP: $${baselinePrice.toFixed(2)} -> $${cleanSalePrice.toFixed(2)}`);
+      }
+      if (baselinePhoto !== normalizedPhoto) {
+        diffParts.push(
+          `Foto: ${baselinePhoto ? 'Anterior' : 'Sin foto'} -> ${normalizedPhoto ? 'Actualizada' : 'Sin foto'}`,
+        );
+      }
+      if (input.updateTransitBatches && updatedTransitCount > 0) {
+        diffParts.push(`En tránsito actualizados: ${updatedTransitCount} línea(s)`);
+      }
+      if (diffParts.length === 0) {
+        diffParts.push(`Sin cambios de valores (${composedModel} · ${updatedCount} SKUs)`);
+      }
+
       return {
         ok: true,
         state: {
@@ -1974,6 +2461,15 @@ export default function App() {
           ...(input.updateTransitBatches
             ? { purchaseBatches: nextPurchaseBatches }
             : {}),
+          sensitiveAuditLogs: appendAuditToLogs(current.sensitiveAuditLogs, {
+            actionType: 'EDICION_BLOQUE_MODELO',
+            summary: `Edición en bloque: ${composedModel} (${updatedCount} talla${updatedCount === 1 ? '' : 's'})`,
+            details: diffParts.join(' · '),
+            ...(cleanSalePrice !== undefined &&
+            Math.abs(baselinePrice - cleanSalePrice) > 0.001
+              ? { amountUsd: cleanSalePrice }
+              : {}),
+          }),
         },
       };
     });
@@ -2261,6 +2757,7 @@ export default function App() {
     return (
       <PublicCatalogView
         state={state}
+        playerComboSettings={playerComboSettings}
         isPreviewMode={isCatalogPreview && !isPublicCatalogRoute}
         onExitPreview={() => setIsCatalogPreview(false)}
         onGoToPartnerLogin={
@@ -2567,6 +3064,7 @@ export default function App() {
                   }
                   matrixParams={generalConfig.matrixParams}
                   brandIdentity={generalConfig.brandIdentity}
+                  playerComboSettings={playerComboSettings}
                   calendarAuth={calendarAuth}
                   onConnectGoogleCalendar={handleConnectGoogleCalendar}
                   onDisconnectGoogleCalendar={handleDisconnectGoogleCalendar}
@@ -2589,7 +3087,11 @@ export default function App() {
               )}
 
               {activeTab === 'inventario' && activeSubModule === 'inventario-movimientos' && (
-                <InventoryMovementsView state={state} />
+                <InventoryMovementsView
+                  state={state}
+                  brandIdentity={generalConfig.brandIdentity}
+                  matrixParams={generalConfig.matrixParams}
+                />
               )}
 
               {activeTab === 'inventario' && activeSubModule === 'inventario-reposicion' && (
@@ -2692,7 +3194,13 @@ export default function App() {
               {activeTab === 'estadisticas' && (
                 <StatsView state={state} resolvedTheme={resolvedTheme} />
               )}
-              {activeTab === 'reportes' && <ReportsView state={state} />}
+              {activeTab === 'reportes' && (
+                <ReportsView
+                  state={state}
+                  currentUser={currentUser}
+                  brandIdentity={generalConfig.brandIdentity}
+                />
+              )}
               {activeTab === 'cargas' && (
                 <BulkImportView
                   state={state}
@@ -2722,6 +3230,7 @@ export default function App() {
                   currentUser={currentUser}
                   state={state}
                   generalConfig={generalConfig}
+                  playerComboSettings={playerComboSettings}
                   rateSync={rateSync}
                   calendarAuth={calendarAuth}
                   activeSection={
@@ -2733,10 +3242,13 @@ export default function App() {
                           ? 'tasas'
                           : activeSubModule === 'config-respaldo'
                             ? 'respaldo'
-                            : 'matriz-alertas'
+                            : activeSubModule === 'config-bitacora-auditoria'
+                              ? 'bitacora-auditoria'
+                              : 'matriz-alertas'
                   }
                   onOpenChangePassword={() => setIsChangePasswordOpen(true)}
                   onSaveGeneralConfig={handleSaveGeneralConfig}
+                  onSavePlayerComboSettings={handleSavePlayerComboSettings}
                   onConnectGoogleCalendar={handleConnectGoogleCalendar}
                   onDisconnectGoogleCalendar={handleDisconnectGoogleCalendar}
                   onToggleCatalogEnabled={handleToggleCatalogEnabled}

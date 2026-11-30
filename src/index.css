@@ -452,3 +452,67 @@ html:not(.dark) :is(.erp-admin-shell, .erp-auth-shell, .erp-catalog-shell) :is(i
   outline-offset: 2px;
 }
 
+@media print {
+  @page {
+    margin: 10mm;
+  }
+
+  body.erp-report-modal-open > #root {
+    display: none !important;
+  }
+
+  #report-document-print-portal {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  #report-document-print-portal .report-modal-shell {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+
+  #report-document-print-portal .report-modal-scroll {
+    overflow: visible !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  #report-document-print-portal .no-print {
+    display: none !important;
+  }
+
+  #report-document-capture {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    border: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+  }
+
+  #report-document-capture table thead {
+    display: table-header-group;
+  }
+
+  #report-document-capture table tr {
+    break-inside: avoid;
+  }
+}
+
+

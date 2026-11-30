@@ -13,18 +13,29 @@ import {
   Share2,
   Shield,
   ShoppingBag,
+  Sparkles,
   Trash2,
   X,
   ZoomIn,
 } from 'lucide-react';
-import type { AppState, JerseySize, JerseyVersion, TeamCategory } from '../types/erp';
+import type {
+  AppState,
+  JerseySize,
+  JerseyVersion,
+  PlayerComboSettings,
+  TeamCategory,
+} from '../types/erp';
 import {
   ALL_JERSEY_SIZES,
   compareJerseySizes,
   formatUSD,
   formatVES,
-  round2,
 } from '../utils/finance';
+import {
+  DEFAULT_PLAYER_COMBO_SETTINGS,
+  isPlayerVersion,
+  normalizePlayerComboSettings,
+} from '../utils/playerComboPricing';
 import {
   addItemToPublicCart,
   advanceWhatsAppTurnIndex,
@@ -61,6 +72,7 @@ import { JerseyShowcaseFallback, TeamCrest } from './TeamCrest';
 
 interface PublicCatalogViewProps {
   state: AppState;
+  playerComboSettings?: PlayerComboSettings;
   isPreviewMode?: boolean;
   onExitPreview?: () => void;
   onGoToPartnerLogin?: () => void;
@@ -522,6 +534,7 @@ function CatalogProductCard({
   onWhatsAppClick,
   cartQtyByLineId,
   onAddToCart,
+  playerComboSettings,
 }: {
   product: PublicCatalogProduct;
   usdtRate: number;
@@ -529,6 +542,7 @@ function CatalogProductCard({
   onWhatsAppClick: () => void;
   cartQtyByLineId: Map<string, number>;
   onAddToCart: (candidate: PublicCartCandidate) => void;
+  playerComboSettings: PlayerComboSettings;
 }) {
   const [selectedSize, setSelectedSize] = useState<JerseySize>(
     product.sizes[0]?.size ?? 'M',
@@ -542,6 +556,11 @@ function CatalogProductCard({
   const lineId = buildPublicCartItemId(product.key, currentSizeLabel);
   const inCartQty = cartQtyByLineId.get(lineId) ?? 0;
   const isAtMaxStock = currentStock <= 0 || inCartQty >= currentStock;
+  const showPlayerPromoBadge =
+    playerComboSettings.enabled && isPlayerVersion(product.version);
+  const compactPromoPrice = Number.isInteger(playerComboSettings.promoUnitPriceUsd)
+    ? `$${playerComboSettings.promoUnitPriceUsd}`
+    : formatUSD(playerComboSettings.promoUnitPriceUsd);
 
   const { advisor, href } = buildCatalogWhatsAppHref(waTurnIndex, {
     model: product.model,
@@ -593,6 +612,18 @@ function CatalogProductCard({
           <h3 className="min-h-[3.15rem] sm:min-h-[3.4rem] font-display text-[12px] sm:text-[15px] font-semibold leading-[1.3] text-white break-words">
             {product.model}
           </h3>
+
+          {showPlayerPromoBadge && (
+            <div
+              data-testid={`player-promo-badge-${product.key}`}
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300"
+            >
+              <Sparkles className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span>
+                {playerComboSettings.minPlayerQty}+ Player a {compactPromoPrice} c/u
+              </span>
+            </div>
+          )}
 
           {/* Selector interactivo de tallas disponibles */}
           <div>
@@ -985,6 +1016,7 @@ function TeamProductSection({
   onWhatsAppClick,
   cartQtyByLineId,
   onAddToCart,
+  playerComboSettings,
 }: {
   group: PublicCatalogTeamGroup;
   usdtRate: number;
@@ -992,6 +1024,7 @@ function TeamProductSection({
   onWhatsAppClick: () => void;
   cartQtyByLineId: Map<string, number>;
   onAddToCart: (candidate: PublicCartCandidate) => void;
+  playerComboSettings: PlayerComboSettings;
 }) {
   return (
     <SwimlaneSection
@@ -1019,6 +1052,7 @@ function TeamProductSection({
           onWhatsAppClick={onWhatsAppClick}
           cartQtyByLineId={cartQtyByLineId}
           onAddToCart={onAddToCart}
+          playerComboSettings={playerComboSettings}
         />
       ))}
     </SwimlaneSection>
@@ -1027,10 +1061,21 @@ function TeamProductSection({
 
 export function PublicCatalogView({
   state,
+  playerComboSettings,
   isPreviewMode = false,
   onExitPreview,
   onGoToPartnerLogin,
 }: PublicCatalogViewProps) {
+  const effectiveComboSettings = useMemo(
+    () =>
+      normalizePlayerComboSettings(
+        playerComboSettings ??
+          state.settings?.playerCombo ??
+          DEFAULT_PLAYER_COMBO_SETTINGS,
+      ),
+    [playerComboSettings, state.settings?.playerCombo],
+  );
+
   const [searchQuery, setSearchQuery] = useState('');
   const [versionFilter, setVersionFilter] = useState<VersionFilter>('Todas');
   const [sizeFilter, setSizeFilter] = useState<SizeFilter>('Todas');
@@ -1093,8 +1138,9 @@ export function PublicCatalogView({
   }, [cartItems]);
 
   const cartTotals = useMemo(
-    () => calculatePublicCartTotals(cartItems, bcvRate),
-    [cartItems, bcvRate],
+    () =>
+      calculatePublicCartTotals(cartItems, bcvRate, effectiveComboSettings),
+    [cartItems, bcvRate, effectiveComboSettings],
   );
 
   const multiWhatsApp = useMemo(
@@ -1104,8 +1150,16 @@ export function PublicCatalogView({
         bcvRate,
         customerName,
         deliveryZone,
+        playerComboSettings: effectiveComboSettings,
       }),
-    [waTurnIndex, cartItems, bcvRate, customerName, deliveryZone],
+    [
+      waTurnIndex,
+      cartItems,
+      bcvRate,
+      customerName,
+      deliveryZone,
+      effectiveComboSettings,
+    ],
   );
 
   const handleAddToCart = useCallback((candidate: PublicCartCandidate) => {
@@ -1477,6 +1531,7 @@ export function PublicCatalogView({
                   onWhatsAppClick={handleAdvanceWhatsAppTurn}
                   cartQtyByLineId={cartQtyByLineId}
                   onAddToCart={handleAddToCart}
+                  playerComboSettings={effectiveComboSettings}
                 />
               ))}
 
@@ -1513,6 +1568,7 @@ export function PublicCatalogView({
                       onWhatsAppClick={handleAdvanceWhatsAppTurn}
                       cartQtyByLineId={cartQtyByLineId}
                       onAddToCart={handleAddToCart}
+                      playerComboSettings={effectiveComboSettings}
                     />
                   ))}
                 </SwimlaneSection>
@@ -1603,6 +1659,14 @@ export function PublicCatalogView({
                   >
                     {formatUSD(cartTotals.totalUsd)} USD
                   </span>
+                  {cartTotals.isPlayerComboActive && cartTotals.totalSavingsUsd > 0 && (
+                    <span
+                      data-testid="cart-floating-savings"
+                      className="font-mono-num text-[11px] font-semibold text-emerald-300"
+                    >
+                      · Ahorras {formatUSD(cartTotals.totalSavingsUsd)}
+                    </span>
+                  )}
                   {cartTotals.totalBs !== null && (
                     <span className="hidden font-mono-num text-xs text-slate-400 sm:inline">
                       · {formatVES(cartTotals.totalBs)} (BCV)
@@ -1670,10 +1734,52 @@ export function PublicCatalogView({
 
             {/* Lista de prendas + campos opcionales */}
             <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
+              {effectiveComboSettings.enabled &&
+                cartTotals.isPlayerComboActive &&
+                cartTotals.totalSavingsUsd > 0 && (
+                  <div
+                    data-testid="catalog-player-combo-active-banner"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200"
+                  >
+                    <span className="flex items-center gap-1.5 font-semibold">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                      ¡Promo {effectiveComboSettings.minPlayerQty}+ Player activa!
+                    </span>
+                    <span className="font-mono-num font-bold text-emerald-300 shrink-0">
+                      Ahorras {formatUSD(cartTotals.totalSavingsUsd)}
+                    </span>
+                  </div>
+                )}
+
+              {effectiveComboSettings.enabled &&
+                !cartTotals.isPlayerComboActive &&
+                cartTotals.totalPlayerUnits > 0 &&
+                cartTotals.missingForPlayerCombo > 0 && (
+                  <div
+                    data-testid="catalog-player-combo-nudge-banner"
+                    className="flex items-start gap-2 rounded-xl border border-[#38bdf8]/35 bg-[#38bdf8]/10 px-3 py-2.5 text-xs text-sky-100"
+                  >
+                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                    <span>
+                      Agrega{' '}
+                      <strong className="font-mono-num text-white">
+                        {cartTotals.missingForPlayerCombo}
+                      </strong>{' '}
+                      {cartTotals.missingForPlayerCombo === 1
+                        ? 'franela Player más'
+                        : 'franelas Player más'}{' '}
+                      y todas las Player te quedan en{' '}
+                      <strong className="font-mono-num text-[#38bdf8]">
+                        {formatUSD(effectiveComboSettings.promoUnitPriceUsd)} c/u
+                      </strong>
+                      .
+                    </span>
+                  </div>
+                )}
+
               <ul className="space-y-3">
-                {cartItems.map((item) => {
+                {cartTotals.comboEvaluation.pricedItems.map((item) => {
                   const isAtCap = item.quantity >= item.maxStock;
-                  const lineSubtotal = round2(item.unitPrice * item.quantity);
                   return (
                     <li
                       key={item.id}
@@ -1750,16 +1856,40 @@ export function PublicCatalogView({
                           </div>
 
                           <div className="text-right">
-                            <p
-                              data-testid={`cart-subtotal-${item.id}`}
-                              className="font-mono-num text-sm font-bold text-white"
-                            >
-                              {formatUSD(lineSubtotal)} USD
-                            </p>
-                            {item.quantity > 1 && (
-                              <p className="font-mono-num text-[10px] text-slate-400">
-                                {formatUSD(item.unitPrice)} c/u
-                              </p>
+                            {item.promoApplied && item.lineSavingsUsd > 0 ? (
+                              <>
+                                <div className="flex items-baseline justify-end gap-1.5">
+                                  <span className="font-mono-num text-[11px] text-slate-500 line-through">
+                                    {formatUSD(item.lineOriginalTotal)}
+                                  </span>
+                                  <p
+                                    data-testid={`cart-subtotal-${item.id}`}
+                                    className="font-mono-num text-sm font-bold text-emerald-300"
+                                  >
+                                    {formatUSD(item.lineFinalTotal)} USD
+                                  </p>
+                                </div>
+                                <p className="font-mono-num text-[10px] text-emerald-300/90">
+                                  <span className="mr-1 text-slate-500 line-through">
+                                    {formatUSD(item.originalUnitPrice)}
+                                  </span>
+                                  {formatUSD(item.effectiveUnitPrice)} c/u · Promo {effectiveComboSettings.minPlayerQty}+ Player
+                                </p>
+                              </>
+                            ) : (
+                              <>
+                                <p
+                                  data-testid={`cart-subtotal-${item.id}`}
+                                  className="font-mono-num text-sm font-bold text-white"
+                                >
+                                  {formatUSD(item.lineFinalTotal)} USD
+                                </p>
+                                {item.quantity > 1 && (
+                                  <p className="font-mono-num text-[10px] text-slate-400">
+                                    {formatUSD(item.effectiveUnitPrice)} c/u
+                                  </p>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>

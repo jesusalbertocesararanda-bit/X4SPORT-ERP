@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   Fingerprint,
   Globe,
+  History,
   KeyRound,
   Layers,
   Lock,
@@ -18,8 +19,11 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Search,
   Settings,
   ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   Store,
   Trash2,
   UploadCloud,
@@ -33,6 +37,8 @@ import type {
   AppState,
   AuthorizedUserRecord,
   GeneralConfig,
+  PlayerComboSettings,
+  SensitiveAuditActionType,
 } from '../types/erp';
 import {
   adminResetUserPassword,
@@ -57,18 +63,32 @@ import {
   getPublicCatalogShareUrl,
 } from '../utils/publicCatalog';
 import {
+  buildMatrixConfigAuditDetails,
+  filterSensitiveAuditLogs,
+  formatSensitiveAuditTimestamp,
+  MAX_SENSITIVE_AUDIT_LOGS,
+  SENSITIVE_AUDIT_ACTION_META,
+  SENSITIVE_AUDIT_PARTNER_OPTIONS,
+} from '../utils/sensitiveAuditLog';
+import {
   clearDeviceBiometric,
   getRegisteredBiometricUser,
   isBiometricAvailable,
   registerDeviceBiometric,
   type RegisteredBiometricUser,
 } from '../utils/biometricAuth';
+import {
+  buildPlayerComboAuditDetails,
+  DEFAULT_PLAYER_COMBO_SETTINGS,
+  normalizePlayerComboSettings,
+} from '../utils/playerComboPricing';
 import { GoogleCalendarBanner } from './GoogleCalendarBanner';
 
 interface ConfigViewProps {
   currentUser: ERPUser | null;
   state: AppState;
   generalConfig: GeneralConfig;
+  playerComboSettings?: PlayerComboSettings;
   rateSync: RateSyncInfo;
   calendarAuth: GoogleCalendarAuthState;
   activeSection?:
@@ -76,9 +96,17 @@ interface ConfigViewProps {
     | 'marca-catalogo'
     | 'usuarios-seguridad'
     | 'tasas'
-    | 'respaldo';
+    | 'respaldo'
+    | 'bitacora-auditoria';
   onOpenChangePassword?: () => void;
-  onSaveGeneralConfig: (config: GeneralConfig) => Promise<void>;
+  onSaveGeneralConfig: (
+    config: GeneralConfig,
+    matrixAuditMeta?: { summary: string; details: string },
+  ) => Promise<void>;
+  onSavePlayerComboSettings?: (
+    settings: PlayerComboSettings,
+    auditMeta?: { summary: string; details: string },
+  ) => Promise<void>;
   onConnectGoogleCalendar: () => Promise<boolean>;
   onDisconnectGoogleCalendar: () => Promise<void>;
   onToggleCatalogEnabled: (enabled: boolean) => void;
@@ -92,7 +120,10 @@ interface ConfigViewProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onRestoreFullState?: (restoredState: AppState) => Promise<void> | void;
   onResetDemoData?: () => void;
-  onUpdateAuthorizedUsers?: (users: AuthorizedUserRecord[]) => void;
+  onUpdateAuthorizedUsers?: (
+    users: AuthorizedUserRecord[],
+    auditMeta?: { summary: string; details: string },
+  ) => void;
   onDeleteAuthorizedUser?: (
     targetEmailOrId: string,
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
@@ -110,11 +141,13 @@ export function ConfigView({
   currentUser,
   state,
   generalConfig,
+  playerComboSettings,
   rateSync,
   calendarAuth,
   activeSection,
   onOpenChangePassword,
   onSaveGeneralConfig,
+  onSavePlayerComboSettings,
   onConnectGoogleCalendar,
   onDisconnectGoogleCalendar,
   onToggleCatalogEnabled,
@@ -128,15 +161,35 @@ export function ConfigView({
   onDeleteAuthorizedUser,
   onEditAuthorizedUserEmail,
 }: ConfigViewProps) {
-  const showAllSections = !activeSection;
+  const [configSubTab, setConfigSubTab] = useState<'config' | 'bitacora'>(() =>
+    activeSection === 'bitacora-auditoria' ? 'bitacora' : 'config',
+  );
+  const [auditActorFilter, setAuditActorFilter] = useState<string>('Todos');
+  const [auditActionFilter, setAuditActionFilter] = useState<
+    'Todas' | SensitiveAuditActionType
+  >('Todas');
+  const [auditSearchQuery, setAuditSearchQuery] = useState<string>('');
+
+  useEffect(() => {
+    setConfigSubTab(
+      activeSection === 'bitacora-auditoria' ? 'bitacora' : 'config',
+    );
+  }, [activeSection]);
+
+  const showAuditPanel =
+    configSubTab === 'bitacora' || activeSection === 'bitacora-auditoria';
+  const showAllSections = !activeSection && !showAuditPanel;
   const showMatrizAlertas =
-    showAllSections || activeSection === 'matriz-alertas';
+    !showAuditPanel && (showAllSections || activeSection === 'matriz-alertas');
   const showMarcaCatalogo =
-    showAllSections || activeSection === 'marca-catalogo';
+    !showAuditPanel && (showAllSections || activeSection === 'marca-catalogo');
   const showUsuariosSeguridad =
-    showAllSections || activeSection === 'usuarios-seguridad';
-  const showTasas = showAllSections || activeSection === 'tasas';
-  const showRespaldo = showAllSections || activeSection === 'respaldo';
+    !showAuditPanel &&
+    (showAllSections || activeSection === 'usuarios-seguridad');
+  const showTasas =
+    !showAuditPanel && (showAllSections || activeSection === 'tasas');
+  const showRespaldo =
+    !showAuditPanel && (showAllSections || activeSection === 'respaldo');
   // 4-Layer Matrix Config State
   const [commissionPct, setCommissionPct] = useState(
     String(generalConfig.matrixParams.commissionPct),
@@ -204,6 +257,25 @@ export function ConfigView({
   );
   const [emailJsPublicKey, setEmailJsPublicKey] = useState(
     generalConfig.otpEmailConfig?.publicKey ?? '',
+  );
+
+  // Promo Volumen Player Config State
+  const effectiveInitialPromo = normalizePlayerComboSettings(
+    playerComboSettings ??
+      generalConfig.playerCombo ??
+      DEFAULT_PLAYER_COMBO_SETTINGS,
+  );
+  const [promoEnabled, setPromoEnabled] = useState<boolean>(
+    effectiveInitialPromo.enabled,
+  );
+  const [promoMinQty, setPromoMinQty] = useState<string>(
+    String(effectiveInitialPromo.minPlayerQty),
+  );
+  const [promoUnitPriceUsd, setPromoUnitPriceUsd] = useState<string>(
+    effectiveInitialPromo.promoUnitPriceUsd.toFixed(2),
+  );
+  const [promoMarginFloorPct, setPromoMarginFloorPct] = useState<string>(
+    String(effectiveInitialPromo.minMarginFloorPercent),
   );
 
   // Rates, Backup & Users State
@@ -319,6 +391,18 @@ export function ConfigView({
   }, [generalConfig]);
 
   useEffect(() => {
+    const synced = normalizePlayerComboSettings(
+      playerComboSettings ??
+        generalConfig.playerCombo ??
+        DEFAULT_PLAYER_COMBO_SETTINGS,
+    );
+    setPromoEnabled(synced.enabled);
+    setPromoMinQty(String(synced.minPlayerQty));
+    setPromoUnitPriceUsd(synced.promoUnitPriceUsd.toFixed(2));
+    setPromoMarginFloorPct(String(synced.minMarginFloorPercent));
+  }, [playerComboSettings, generalConfig.playerCombo]);
+
+  useEffect(() => {
     setBcvInput(state.exchangeRates.bcv.toFixed(2));
     setUsdtInput(state.exchangeRates.usdt.toFixed(2));
   }, [state.exchangeRates.bcv, state.exchangeRates.usdt]);
@@ -348,6 +432,36 @@ export function ConfigView({
     if (!trimmed) return DEFAULT_GENERAL_CONFIG.brandIdentity.logoUrl;
     return convertGoogleDriveUrlToDirect(trimmed);
   }, [logoUrl]);
+
+  const sensitiveAuditLogs = state.sensitiveAuditLogs ?? [];
+
+  const auditActorOptions = useMemo(() => {
+    const base: string[] = [...SENSITIVE_AUDIT_PARTNER_OPTIONS];
+    const seen = new Set(base.map((n) => n.toLowerCase()));
+    for (const entry of sensitiveAuditLogs) {
+      const name = entry.actorName?.trim();
+      if (name && !seen.has(name.toLowerCase())) {
+        seen.add(name.toLowerCase());
+        base.push(name);
+      }
+    }
+    return base;
+  }, [sensitiveAuditLogs]);
+
+  const filteredAuditLogs = useMemo(
+    () =>
+      filterSensitiveAuditLogs(sensitiveAuditLogs, {
+        actorName: auditActorFilter,
+        actionType: auditActionFilter,
+        search: auditSearchQuery,
+      }),
+    [
+      sensitiveAuditLogs,
+      auditActorFilter,
+      auditActionFilter,
+      auditSearchQuery,
+    ],
+  );
 
   // Strict check: Only MAIN_ADMIN_EMAIL can access Configuration
   if (!canAccessConfiguration(currentUser)) {
@@ -478,6 +592,28 @@ export function ConfigView({
       return;
     }
 
+    const minQtyParsed = Math.floor(Number(promoMinQty));
+    const promoPriceParsed = Number(promoUnitPriceUsd);
+    const marginFloorParsed = Number(promoMarginFloorPct);
+
+    if (
+      !Number.isFinite(minQtyParsed) ||
+      minQtyParsed < 2 ||
+      minQtyParsed > 100 ||
+      !Number.isFinite(promoPriceParsed) ||
+      promoPriceParsed <= 0 ||
+      promoPriceParsed > 1000 ||
+      !Number.isFinite(marginFloorParsed) ||
+      marginFloorParsed < 0 ||
+      marginFloorParsed > 95
+    ) {
+      setFeedback({
+        type: 'error',
+        text: 'Verifica los parámetros de Promo Volumen Player (mín. ≥ 2 uds, precio > $0, piso margen 0–95%).',
+      });
+      return;
+    }
+
     const cleanLogo = logoUrl.trim()
       ? convertGoogleDriveUrlToDirect(logoUrl.trim())
       : DEFAULT_GENERAL_CONFIG.brandIdentity.logoUrl;
@@ -493,6 +629,15 @@ export function ConfigView({
             publicKey: cleanPublicKey,
           }
         : undefined;
+
+    const nextPlayerCombo: PlayerComboSettings = {
+      enabled: promoEnabled,
+      minPlayerQty: minQtyParsed,
+      promoUnitPriceUsd: round2(promoPriceParsed),
+      minMarginFloorPercent: round2(marginFloorParsed),
+      updatedAt: new Date().toISOString(),
+      updatedBy: currentUser?.email ?? MAIN_ADMIN_EMAIL,
+    };
 
     const nextConfig: GeneralConfig = {
       matrixParams: {
@@ -529,13 +674,43 @@ export function ConfigView({
       updatedBy: currentUser?.email ?? MAIN_ADMIN_EMAIL,
     };
 
+    const matrixDiffDetails = buildMatrixConfigAuditDetails(
+      generalConfig.matrixParams,
+      nextConfig.matrixParams,
+    );
+    const matrixAuditMeta = matrixDiffDetails
+      ? {
+          summary: 'Actualización de parámetros de Matriz de 4 Capas (%)',
+          details: matrixDiffDetails,
+        }
+      : undefined;
+
+    const prevCombo = normalizePlayerComboSettings(
+      playerComboSettings ??
+        generalConfig.playerCombo ??
+        DEFAULT_PLAYER_COMBO_SETTINGS,
+    );
+    const promoDiffDetails = buildPlayerComboAuditDetails(
+      prevCombo,
+      nextPlayerCombo,
+    );
+    const promoAuditMeta = promoDiffDetails
+      ? {
+          summary: 'Actualización Promo Volumen Player',
+          details: promoDiffDetails,
+        }
+      : undefined;
+
     setSavingGeneral(true);
     try {
-      await onSaveGeneralConfig(nextConfig);
+      await onSaveGeneralConfig(nextConfig, matrixAuditMeta);
+      if (onSavePlayerComboSettings) {
+        await onSavePlayerComboSettings(nextPlayerCombo, promoAuditMeta);
+      }
       setLogoUrl(cleanLogo);
       setFeedback({
         type: 'success',
-        text: 'Configuración general (Matriz, Umbrales e Identidad JPG) sincronizada en Firebase (configuracion/general).',
+        text: 'Configuración general (Matriz, Umbrales, Promo Player e Identidad JPG) sincronizada en Firebase.',
       });
     } catch {
       setFeedback({
@@ -571,6 +746,16 @@ export function ConfigView({
     setStoreLocation(def.brandIdentity.storeLocation);
     setLogoUrl(def.brandIdentity.logoUrl);
     setInvoiceFooterMessage(def.brandIdentity.invoiceFooterMessage);
+
+    setPromoEnabled(DEFAULT_PLAYER_COMBO_SETTINGS.enabled);
+    setPromoMinQty(String(DEFAULT_PLAYER_COMBO_SETTINGS.minPlayerQty));
+    setPromoUnitPriceUsd(
+      DEFAULT_PLAYER_COMBO_SETTINGS.promoUnitPriceUsd.toFixed(2),
+    );
+    setPromoMarginFloorPct(
+      String(DEFAULT_PLAYER_COMBO_SETTINGS.minMarginFloorPercent),
+    );
+
     setFeedback({
       type: 'success',
       text: 'Valores oficiales de fábrica cargados en el formulario. Presiona "Guardar en Firebase" para aplicarlos.',
@@ -795,7 +980,10 @@ export function ConfigView({
 
     const updated = [...currentUsers, newUser];
     if (onUpdateAuthorizedUsers) {
-      onUpdateAuthorizedUsers(updated);
+      onUpdateAuthorizedUsers(updated, {
+        summary: `Usuario agregado en Configuración (${cleanName})`,
+        details: `Nuevo acceso: ${cleanEmail} (${newUserRole === 'admin' ? 'Admin' : 'Socio'}) · Activación OTP pendiente`,
+      });
     }
 
     setNewUserName('');
@@ -1003,7 +1191,10 @@ export function ConfigView({
     }
 
     if (onUpdateAuthorizedUsers) {
-      onUpdateAuthorizedUsers(result.updatedUsers);
+      onUpdateAuthorizedUsers(result.updatedUsers, {
+        summary: `Contraseña reiniciada por administrador (${resetTargetUser.name})`,
+        details: `Cuenta: ${resetTargetUser.email} -> Nueva contraseña asignada`,
+      });
     }
 
     const updatedName = resetTargetUser.name;
@@ -1031,6 +1222,52 @@ export function ConfigView({
               <span className="font-medium text-white">{MAIN_ADMIN_EMAIL}</span>
             </p>
           </div>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Vistas de configuración y auditoría"
+          className="inline-flex w-full sm:w-auto items-center rounded-xl border border-slate-800 bg-[#080E1C] p-1 gap-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!showAuditPanel}
+            data-testid="tab-config-settings"
+            onClick={() => setConfigSubTab('config')}
+            className={`flex-1 sm:flex-initial inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              !showAuditPanel
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
+            }`}
+          >
+            <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Parámetros y Gestión</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={showAuditPanel}
+            data-testid="tab-config-audit-log"
+            onClick={() => setConfigSubTab('bitacora')}
+            className={`flex-1 sm:flex-initial inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              showAuditPanel
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
+            }`}
+          >
+            <History className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Bitácora de Auditoría</span>
+            <span
+              className={`font-mono-num rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                showAuditPanel
+                  ? 'bg-blue-700/80 text-white'
+                  : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              {sensitiveAuditLogs.length}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -1391,6 +1628,97 @@ export function ConfigView({
                   max="365"
                   value={airTransitMaxDays}
                   onChange={(e) => setAirTransitMaxDays(e.target.value)}
+                  className="font-mono-num mt-1 w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-sm text-white focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* 2b. Promo Volumen Player (3+ = $15) y Candado de Margen FIFO */}
+          <section
+            data-testid="config-player-combo-card"
+            className="space-y-4 rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6 lg:col-span-2"
+          >
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="flex items-center gap-2 font-display text-base font-semibold text-white">
+                  <Sparkles className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                  Promo Volumen Player (3+ = $15)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  Aplica precio promocional automático exclusivo a franelas versión Player en Ventas ERP y Catálogo Público, con candado de piso de margen FIFO.
+                </p>
+              </div>
+
+              <label className="inline-flex items-center gap-2.5 rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-xs font-semibold text-white cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  data-testid="cfg-player-combo-enabled"
+                  checked={promoEnabled}
+                  onChange={(e) => setPromoEnabled(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-600 bg-[#0D1526] text-emerald-500 focus:ring-emerald-400"
+                />
+                <span>{promoEnabled ? 'Promoción Activa' : 'Promoción Pausada'}</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label
+                  htmlFor="cfg-promo-min-qty"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Cantidad mínima (Player)
+                </label>
+                <input
+                  id="cfg-promo-min-qty"
+                  data-testid="cfg-promo-min-qty"
+                  type="number"
+                  step="1"
+                  min="2"
+                  max="100"
+                  value={promoMinQty}
+                  onChange={(e) => setPromoMinQty(e.target.value)}
+                  className="font-mono-num mt-1 w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-sm text-white focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cfg-promo-unit-price"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Precio promocional USD c/u
+                </label>
+                <input
+                  id="cfg-promo-unit-price"
+                  data-testid="cfg-promo-unit-price"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max="1000"
+                  value={promoUnitPriceUsd}
+                  onChange={(e) => setPromoUnitPriceUsd(e.target.value)}
+                  className="font-mono-num mt-1 w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-sm text-white focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cfg-promo-margin-floor"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Piso mínimo de margen FIFO (%)
+                </label>
+                <input
+                  id="cfg-promo-margin-floor"
+                  data-testid="cfg-promo-margin-floor"
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  max="95"
+                  value={promoMarginFloorPct}
+                  onChange={(e) => setPromoMarginFloorPct(e.target.value)}
                   className="font-mono-num mt-1 w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-sm text-white focus:border-blue-500 focus:outline-none"
                 />
               </div>
@@ -2248,6 +2576,229 @@ export function ConfigView({
             />
           </div>
         </div>
+      )}
+
+      {/* Bitácora de Auditoría de Acciones Sensibles */}
+      {showAuditPanel && (
+        <section
+          data-testid="config-sensitive-audit-log"
+          aria-labelledby="audit-log-heading"
+          className="space-y-4 rounded-xl border border-slate-800 bg-[#0D1526] p-4 sm:p-6"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between border-b border-slate-800 pb-4">
+            <div className="flex items-start gap-3">
+              <div className="rounded-xl border border-blue-500/35 bg-blue-500/10 p-2.5 text-blue-400 shrink-0">
+                <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2
+                  id="audit-log-heading"
+                  className="font-display text-base sm:text-lg font-bold text-white"
+                >
+                  Bitácora de Auditoría de Acciones Sensibles
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-400 leading-relaxed">
+                  Trazabilidad atómica de reversos CxC, ajustes manuales de stock, descruces, ediciones en bloque, arqueos con ajuste, usuarios/matriz y ventas bajo margen. Últimos{' '}
+                  <span className="font-mono-num text-slate-200 font-semibold">
+                    {MAX_SENSITIVE_AUDIT_LOGS}
+                  </span>{' '}
+                  eventos (sin ruido de ventas o compras normales).
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 self-start shrink-0 rounded-lg border border-slate-800 bg-[#080E1C] px-3 py-1.5 text-xs">
+              <span className="text-slate-400">Registros:</span>
+              <span
+                data-testid="audit-log-counter"
+                className="font-mono-num font-bold text-white"
+              >
+                {filteredAuditLogs.length} / {sensitiveAuditLogs.length}
+              </span>
+            </div>
+          </div>
+
+          {/* Filtros rápidos: Socio, Tipo de Acción y Búsqueda */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label
+                htmlFor="audit-filter-actor"
+                className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1"
+              >
+                Socio / Ejecutor
+              </label>
+              <select
+                id="audit-filter-actor"
+                data-testid="audit-filter-actor"
+                value={auditActorFilter}
+                onChange={(e) => setAuditActorFilter(e.target.value)}
+                className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-xs font-medium text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              >
+                {auditActorOptions.map((actor) => (
+                  <option key={actor} value={actor}>
+                    {actor}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="audit-filter-action"
+                className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1"
+              >
+                Tipo de Acción
+              </label>
+              <select
+                id="audit-filter-action"
+                data-testid="audit-filter-action"
+                value={auditActionFilter}
+                onChange={(e) =>
+                  setAuditActionFilter(
+                    e.target.value as 'Todas' | SensitiveAuditActionType,
+                  )
+                }
+                className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-xs font-medium text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              >
+                <option value="Todas">Todas</option>
+                <option value="REVERSO_ABONO_CXC">Reverso CxC</option>
+                <option value="AJUSTE_INVENTARIO">Ajuste Stock</option>
+                <option value="EDICION_BLOQUE_MODELO">Edición en Bloque</option>
+                <option value="ARQUEO_CAJA">Arqueo de Caja</option>
+                <option value="GESTION_USUARIO_CONFIG">Usuarios / Config</option>
+                <option value="VENTA_BAJO_MARGEN">Bajo Margen</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="audit-filter-search"
+                className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1"
+              >
+                Búsqueda rápida
+              </label>
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
+                  aria-hidden="true"
+                />
+                <input
+                  id="audit-filter-search"
+                  data-testid="audit-filter-search"
+                  type="search"
+                  value={auditSearchQuery}
+                  onChange={(e) => setAuditSearchQuery(e.target.value)}
+                  placeholder="Factura, modelo, cliente o detalle..."
+                  className="w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          {(auditActorFilter !== 'Todos' ||
+            auditActionFilter !== 'Todas' ||
+            auditSearchQuery.trim() !== '') && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#080E1C] px-3 py-2 text-xs text-slate-300">
+              <span>
+                Mostrando <strong className="font-mono-num text-white">{filteredAuditLogs.length}</strong> de{' '}
+                <strong className="font-mono-num text-white">{sensitiveAuditLogs.length}</strong> eventos registrados
+              </span>
+              <button
+                type="button"
+                data-testid="btn-reset-audit-filters"
+                onClick={() => {
+                  setAuditActorFilter('Todos');
+                  setAuditActionFilter('Todas');
+                  setAuditSearchQuery('');
+                }}
+                className="font-semibold text-blue-400 hover:text-blue-300 underline"
+              >
+                Limpiar filtros
+              </button>
+            </div>
+          )}
+
+          {/* Lista cronológica compacta mobile-first */}
+          {filteredAuditLogs.length === 0 ? (
+            <div
+              data-testid="audit-log-empty"
+              className="rounded-xl border border-slate-800/80 bg-[#080E1C] px-4 py-8 text-center"
+            >
+              <History
+                className="mx-auto h-7 w-7 text-slate-500 mb-2"
+                aria-hidden="true"
+              />
+              <p className="text-sm font-semibold text-slate-200">
+                {sensitiveAuditLogs.length === 0
+                  ? 'Aún no hay acciones sensibles registradas'
+                  : 'Ningún registro coincide con los filtros actuales'}
+              </p>
+              <p className="mt-1 text-xs text-slate-400 max-w-md mx-auto">
+                {sensitiveAuditLogs.length === 0
+                  ? 'Los reversos de abonos CxC, ajustes manuales de inventario, ediciones en bloque, arqueos con ajuste y cambios de usuarios/matriz aparecerán aquí cronológicamente.'
+                  : 'Prueba seleccionando "Todos" o limpiando la búsqueda rápida.'}
+              </p>
+            </div>
+          ) : (
+            <div data-testid="audit-log-list" className="space-y-2.5">
+              {filteredAuditLogs.map((entry) => {
+                const meta = SENSITIVE_AUDIT_ACTION_META[entry.actionType] ?? {
+                  label: entry.actionType,
+                  severity: 'blue' as const,
+                };
+                const badgeClass =
+                  meta.severity === 'red'
+                    ? 'border-red-500/35 bg-red-500/15 text-red-200'
+                    : meta.severity === 'amber'
+                      ? 'border-amber-500/35 bg-amber-500/15 text-amber-200'
+                      : 'border-blue-500/35 bg-blue-500/15 text-blue-200';
+                const railClass =
+                  meta.severity === 'red'
+                    ? 'border-l-red-500/70'
+                    : meta.severity === 'amber'
+                      ? 'border-l-amber-500/70'
+                      : 'border-l-blue-500/70';
+
+                return (
+                  <article
+                    key={entry.id}
+                    data-testid={`audit-log-entry-${entry.actionType}`}
+                    className={`rounded-xl border border-slate-800 border-l-4 ${railClass} bg-[#080E1C] p-3.5 sm:p-4 space-y-1.5`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span
+                          className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${badgeClass}`}
+                        >
+                          {meta.label}
+                        </span>
+                        <span className="text-xs font-semibold text-slate-200">
+                          {entry.actorName}
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          · {formatSensitiveAuditTimestamp(entry.timestamp)}
+                        </span>
+                      </div>
+
+                      {typeof entry.amountUsd === 'number' && (
+                        <span className="font-mono-num text-xs font-bold text-white bg-slate-900 border border-slate-700/80 rounded-md px-2 py-0.5 shrink-0">
+                          {formatUSD(entry.amountUsd)}
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-xs sm:text-sm font-semibold text-white leading-snug">
+                      {entry.summary}
+                    </p>
+                    <p className="text-[11px] sm:text-xs text-slate-300 leading-relaxed break-words">
+                      {entry.details}
+                    </p>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
       )}
 
       {/* Versión del sistema */}

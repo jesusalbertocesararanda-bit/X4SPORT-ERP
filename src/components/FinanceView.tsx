@@ -63,6 +63,7 @@ import {
 } from '../utils/voucherBuilders';
 import { VoucherReceiptModal } from './VoucherReceiptModal';
 import { TransactionConfirmModal } from './TransactionConfirmModal';
+import { resolveVoucherFromMovement } from '../utils/movementVoucherResolver';
 import {
   formatConfirmUsdt,
   type TransactionConfirmRequest,
@@ -2437,91 +2438,23 @@ export function FinanceView({
                           {mov.amount > 0 ? '+' : ''}
                           {formatUSD(mov.amount)}
                         </span>
-                        {(mov.type === 'dividend_withdrawal' ||
-                          mov.type === 'reinvestment' ||
-                          mov.type === 'expense' ||
-                          mov.type === 'capital_injection') && (
-                          <button
-                            type="button"
-                            title="Ver / descargar comprobante .JPG"
-                            aria-label={`Ver comprobante de ${mov.description}`}
-                            onClick={() => {
-                              const movActor =
-                                mov.registeredBy || mov.operatorName || mov.performedBy;
-                              if (mov.type === 'dividend_withdrawal') {
-                                setActiveVoucher(
-                                  buildPartnerPayoutVoucher({
-                                    receiptCode: `PAG-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
-                                    createdAt: mov.createdAt,
-                                    authorizedBy: movActor,
-                                    partnerName: extractPartnerFromDescription(
-                                      mov.description,
-                                    ),
-                                    concept: 'Retiro de Dividendos',
-                                    paidAmount: Math.abs(mov.amount),
-                                    paymentMethod: 'Efectivo / Caja Física',
-                                  }),
-                                );
-                              } else if (mov.type === 'reinvestment') {
-                                setActiveVoucher(
-                                  buildPartnerReinvestmentVoucher({
-                                    receiptCode: `REI-${(mov.id || String(idx)).slice(-6).toUpperCase()}`,
-                                    createdAt: mov.createdAt,
-                                    operatorName: movActor,
-                                    partnerName: extractPartnerFromDescription(
-                                      mov.description,
-                                    ),
-                                    reinvestedAmount: Math.abs(mov.amount),
-                                    destinationFund: `Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`,
-                                    concept: mov.description,
-                                  }),
-                                );
-                              } else if (mov.type === 'capital_injection') {
-                                setActiveVoucher(
-                                  buildCapitalInjectionVoucher(
-                                    {
-                                      id: mov.id || `cap-${idx}`,
-                                      contributor: extractPartnerFromDescription(
-                                        mov.description,
-                                      ),
-                                      concept: mov.description,
-                                      amount: Math.abs(mov.amount),
-                                      paymentMethod: 'Efectivo ($)',
-                                      destination: 'cashOnly',
-                                      createdAt: mov.createdAt,
-                                      registeredBy: movActor,
-                                    },
-                                    {
-                                      matrixParams: effectiveMatrixParams,
-                                    },
-                                  ),
-                                );
-                              } else {
-                                setActiveVoucher(
-                                  buildExpenseVoucher(
-                                    {
-                                      id: mov.id || `exp-${idx}`,
-                                      concept: mov.description,
-                                      category: 'Logística/Producción',
-                                      amount: Math.abs(mov.amount),
-                                      source: 'cashOnHand',
-                                      paymentMethod: 'Efectivo ($)',
-                                      createdAt: mov.createdAt,
-                                      registeredBy: movActor,
-                                    },
-                                    {
-                                      matrixParams: effectiveMatrixParams,
-                                    },
-                                  ),
-                                );
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
-                          >
-                            <Receipt className="h-2.5 w-2.5" aria-hidden="true" />
-                            JPG
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          data-testid={`btn-view-movement-doc-${mov.id || idx}`}
+                          title="Ver / descargar documento oficial .JPG"
+                          aria-label={`Ver documento de ${mov.description}`}
+                          onClick={() => {
+                            setActiveVoucher(
+                              resolveVoucherFromMovement(mov, state, {
+                                matrixParams: effectiveMatrixParams,
+                              }),
+                            );
+                          }}
+                          className="inline-flex min-h-[28px] items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                        >
+                          <Receipt className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          Ver Documento
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -2611,6 +2544,12 @@ export function FinanceView({
                         ? '+'
                         : ''}
                       {formatUSD(round2(Number(modalCountedCashInput) - state.cashOnHand))}
+                    </p>
+                  )}
+                {Number.isFinite(Number(modalCountedCashInput)) &&
+                  Math.abs(round2(Number(modalCountedCashInput) - state.cashOnHand)) > 0.001 && (
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      Este ajuste de caja quedará registrado en la Bitácora de Auditoría.
                     </p>
                   )}
                 {Number.isFinite(Number(modalCountedCashInput)) &&
