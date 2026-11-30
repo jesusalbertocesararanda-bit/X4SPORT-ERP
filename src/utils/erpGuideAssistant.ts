@@ -47,6 +47,42 @@ export interface StorageLike {
   removeItem: (key: string) => void;
 }
 
+export interface TextFormatSegment {
+  text: string;
+  bold: boolean;
+}
+
+export function parseGuideBoldSegments(text: string): TextFormatSegment[] {
+  if (!text) return [];
+  const segments: TextFormatSegment[] = [];
+  const boldRegex = /\*\*((?:(?!\*\*|\n).)+)\*\*/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = boldRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({
+        text: text.slice(lastIndex, match.index),
+        bold: false,
+      });
+    }
+    segments.push({
+      text: match[1],
+      bold: true,
+    });
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < text.length) {
+    segments.push({
+      text: text.slice(lastIndex),
+      bold: false,
+    });
+  }
+
+  return segments;
+}
+
 export interface ErpKnowledgeEntry {
   id: string;
   title: string;
@@ -922,6 +958,8 @@ export const ERP_KNOWLEDGE_BASE: ErpKnowledgeEntry[] = [
       'backup',
       'tasas',
       'marca',
+      'bitacora',
+      'auditoria sensible',
       '@x4sport.app',
     ],
     phrases: [
@@ -932,6 +970,155 @@ export const ERP_KNOWLEDGE_BASE: ErpKnowledgeEntry[] = [
       'ingresar con huella',
       'configuracion de usuarios',
       'respaldo de datos',
+      'bitacora de auditoria',
+    ],
+  },
+  {
+    id: 'ventas-promo-player-margen',
+    title: 'Promo Volumen Player (3+ = $15) y Candado de Margen FIFO',
+    route: 'Menú > Ventas > Registrar Venta (configurable en Menú > Configuración)',
+    subModuleId: 'ventas-registrar',
+    requiredRole: 'all',
+    buttons: ['Cobrar Detal Normal', 'Confirmar Venta', 'Configuración > Matriz y Alertas'],
+    summary:
+      'Descuento automático por volumen exclusivo para versión Player (3+ franelas Player = $15.00 c/u) en Ventas y Catálogo Público (?catalogo=1), más el Candado de Piso de Margen FIFO.',
+    steps: [
+      'En Ventas > Registrar Venta y en el Catálogo Público (?catalogo=1), al reunir 3 o más franelas de versión Player en el carrito el precio baja automáticamente a $15.00 c/u (combinaciones como 2 Player + 1 Retro NO activan la promo).',
+      'Si el cliente no debe recibir la promo en esa factura puntual, usa el botón "Cobrar Detal Normal" dentro del carrito de Ventas.',
+      'Solo el Administrador (Jesús César) puede activar, desactivar o ajustar los parámetros de esta promoción en Menú > Configuración.',
+      'El Candado de Piso de Margen FIFO muestra un semáforo Verde/Ámbar/Rojo protegiendo el piso (Costo Base FIFO + Comisión 4%) y bloquea ventas por debajo del piso para socios no-admin sin autorización del Administrador.',
+    ],
+    keywords: [
+      'promo',
+      'promocion',
+      '3 player',
+      'tres player',
+      '15.00',
+      '$15',
+      'volumen',
+      'detal normal',
+      'cobrar detal normal',
+      'piso de margen',
+      'candado',
+      'margen fifo',
+    ],
+    phrases: [
+      'promo de 3 player',
+      'promocion player',
+      '3 player a 15',
+      'cobrar detal normal',
+      'piso de margen',
+      'candado de margen',
+    ],
+  },
+  {
+    id: 'confirmacion-rapida-operaciones',
+    title: 'Ventana Flotante de Confirmación Rápida (Enter / Esc)',
+    route: 'Operaciones con emisión de comprobante .JPG en Ventas, CxC, Compras y Finanzas',
+    requiredRole: 'all',
+    buttons: ['Confirmar', 'Cancelar'],
+    summary:
+      'Antes de asentar cualquier operación que genera comprobante .JPG se abre una ventana compacta de confirmación con atajos de teclado Enter/Esc y guardia anti-rebote de 80 ms.',
+    steps: [
+      'Al confirmar una venta, abono CxC, devolución/cambio, compra, recepción, gasto o movimiento de socio, aparece una ventana flotante compacta con botones "Cancelar" y "Confirmar".',
+      'En PC puedes presionar Enter para confirmar al instante o Esc para cancelar sin soltar el teclado; además cuenta con una guardia anti-rebote de 80 ms para evitar disparos accidentales al abrir la ventana.',
+    ],
+    keywords: [
+      'confirmacion rapida',
+      'enter',
+      'esc',
+      'escape',
+      'anti-rebote',
+      'antirebote',
+      '80 ms',
+      '80ms',
+      'ventana flotante',
+    ],
+    phrases: [
+      'confirmacion rapida',
+      'enter y esc',
+      'confirmar con enter',
+      'cancelar con esc',
+    ],
+  },
+  {
+    id: 'comprobantes-movimientos-reportes',
+    title: 'Comprobantes .JPG Universales en Movimientos y Reportes',
+    route: 'Menú > Finanzas / Inventario (Movimientos) y Menú > Reportes',
+    subModuleId: 'reportes',
+    requiredRole: 'all',
+    buttons: ['JPG', 'Ver Documento', 'Imprimir / PDF', 'Exportar Excel (.xlsx)'],
+    summary:
+      'Cualquier transacción permite abrir al vuelo su comprobante .JPG oficial desde Movimientos o Reportes, junto al visor consolidado Ver Documento.',
+    steps: [
+      'Cada comprobante .JPG incluye quién registró la operación ("Registrado por:") y el Vendedor en facturas.',
+      'Para ver el .JPG de cualquier movimiento, entra en Finanzas o Inventario (pestaña Movimientos) o directamente en Menú > Reportes y pulsa el botón "JPG" en la fila deseada.',
+      'En Menú > Reportes también tienes el botón superior "Ver Documento" para abrir el reporte consolidado oficial listo para Imprimir/PDF, descargar en .JPG o exportar a Excel (.xlsx), reconstruido al vuelo sin guardar imágenes en Firebase.',
+    ],
+    keywords: [
+      'movimiento',
+      'movimientos',
+      'ver documento',
+      'reporte',
+      'reportes',
+      'comprobante',
+      'jpg',
+      'registrado por',
+      'pdf',
+      'reconstruido',
+    ],
+    phrases: [
+      'jpg de un movimiento',
+      'ver documento',
+      'comprobante en reportes',
+      'comprobante en movimientos',
+    ],
+  },
+  {
+    id: 'arquitectura-velocidad-seguridad',
+    title: 'Arquitectura, Velocidad, Offline y Seguridad de X4SPORT ERP',
+    route: 'Plataforma X4SPORT ERP (PWA + Cloudflare Workers + Firebase RTDB)',
+    subModuleId: 'dashboard',
+    requiredRole: 'all',
+    buttons: ['Semáforo de Red', 'Ingresar con Huella', 'Sincronizar'],
+    summary:
+      'Diseñado para operar en milisegundos con PWA local cacheada, Cloudflare Workers, transacciones atómicas en Firebase RTDB, cola offline y biometría local.',
+    steps: [
+      'Velocidad y carga instantánea: la app corre como PWA local cacheada en tu dispositivo y se sirve globalmente desde Cloudflare Workers.',
+      'Sincronización atómica en milisegundos: las operaciones usan transactErpState en Firebase Realtime Database para evitar sobrescrituras cuando varios socios trabajan al mismo tiempo.',
+      'Resiliencia offline: incluye cola de sincronización automática y semáforo de calidad de red de 5 niveles.',
+      'Seguridad y peso ligero: el acceso biométrico WebAuthn ("Ingresar con Huella") guarda tu huella solo en el dispositivo, y los comprobantes .JPG (< 150 KB) se generan al vuelo en tu equipo sin inflar la base de datos.',
+    ],
+    keywords: [
+      'velocidad',
+      'rapido',
+      'rapida',
+      'lento',
+      'rendimiento',
+      'arquitectura',
+      'infraestructura',
+      'cloudflare',
+      'firebase',
+      'rtdb',
+      'transacterpstate',
+      'atomica',
+      'pwa',
+      'offline',
+      'internet',
+      'conexion',
+      'semaforo',
+      'sincronizacion',
+      'ligero',
+      'liviano',
+      'concurrente',
+      'simultaneo',
+    ],
+    phrases: [
+      'que tan rapido es',
+      'velocidad del sistema',
+      'como funciona sin internet',
+      'arquitectura del sistema',
+      'seguridad del sistema',
     ],
   },
 ];
@@ -939,6 +1126,7 @@ export const ERP_KNOWLEDGE_BASE: ErpKnowledgeEntry[] = [
 const ERP_DOMAIN_KEYWORDS = [
   'x4sport',
   'erp',
+  'sistema',
   'panel',
   'dashboard',
   'venta',
@@ -1020,6 +1208,9 @@ const ERP_DOMAIN_KEYWORDS = [
   'plantilla',
   'reporte',
   'reportes',
+  'movimiento',
+  'movimientos',
+  'documento',
   'libro',
   'estadistica',
   'estadísticas',
@@ -1070,6 +1261,22 @@ const ERP_DOMAIN_KEYWORDS = [
   'player',
   'fans',
   'retro',
+  'promo',
+  'promocion',
+  'promoción',
+  'volumen',
+  'detal',
+  'margen',
+  'piso',
+  'candado',
+  'confirmacion',
+  'confirmación',
+  'confirmar',
+  'enter',
+  'esc',
+  'bitacora',
+  'bitácora',
+  'registrado por',
   'jesus',
   'jesús',
   'josue',
@@ -1079,6 +1286,8 @@ const ERP_DOMAIN_KEYWORDS = [
   'administrador',
   'precio',
   'precios',
+  '15.00',
+  '$15',
   'permiso',
   'permisos',
   'papelera',
@@ -1100,8 +1309,6 @@ const ERP_DOMAIN_KEYWORDS = [
   'borrar',
   'editar',
   'guacara',
-  'masiva',
-  'modulo',
   'pantalla',
   'cuenta',
   'cliente',
@@ -1131,11 +1338,32 @@ const ERP_DOMAIN_KEYWORDS = [
   'ganancias',
   'utilidad',
   'costo',
+  'velocidad',
+  'rapido',
+  'rápido',
+  'rapidez',
+  'lento',
+  'rendimiento',
+  'arquitectura',
+  'seguridad',
+  'firebase',
+  'cloudflare',
+  'internet',
+  'offline',
+  'semaforo',
+  'semáforo',
+  'sincronizacion',
+  'sincronización',
+  'sincronizar',
+  'pwa',
+  'transaccion',
+  'transacción',
+  'transacciones',
 ];
 
 const OUT_OF_SCOPE_PATTERNS: RegExp[] = [
   /\b(clima|temperatura|lluvia|pronostico del tiempo|va a llover)\b/i,
-  /\b(receta|cocinar|ingredientes|pizza|pasta|hamburguesa|pastel)\b/i,
+  /\b(receta|cocinar|ingredientes|pizza|pasta|hamburguesa|pastel|almuerzo|cena)\b/i,
   /\b(chiste|poema|cancion|horoscopo|zodiaco|tarot)\b/i,
   /\b(quien gano el partido|resultado del partido|marcador|champions|mundial|la liga)\b/i,
   /\b(noticias|politica|presidente|elecciones|guerra)\b/i,
@@ -1156,14 +1384,14 @@ export function isOutOfErpScopeQuery(question: string): boolean {
   const norm = normalizeText(question);
   if (!norm) return false;
 
+  if (OUT_OF_SCOPE_PATTERNS.some((pattern) => pattern.test(norm))) {
+    return true;
+  }
+
   const hasErpKeyword = ERP_DOMAIN_KEYWORDS.some((kw) =>
     norm.includes(normalizeText(kw)),
   );
   if (hasErpKeyword) return false;
-
-  if (OUT_OF_SCOPE_PATTERNS.some((pattern) => pattern.test(norm))) {
-    return true;
-  }
 
   // If no ERP keyword matches at all and it's not a simple greeting/help request
   const isGreetingOrHelp =
@@ -1396,11 +1624,69 @@ function resolveIntentSpecificAnswer(
     );
   }
 
-  // 9. Comprobantes .JPG
-  if (/(jpg|comprobante|factura|recibo|reimprimir)/.test(norm) && !/venta/.test(norm)) {
+  // 9. Promo Volumen Player (3+ Player = $15.00) y Candado de Piso de Margen FIFO
+  if (
+    /(promo|promocion|3\s*player|tres\s*player|15\.00|\$15|detal\s*normal|volumen)/.test(
+      norm,
+    ) ||
+    /(piso de margen|candado.*margen|margen.*fifo|semaforo.*margen)/.test(norm)
+  ) {
+    const configHint =
+      userRole === 'admin'
+        ? 'Como Administrador puedes activarla, desactivarla o editar su umbral y precio desde **Menú > Configuración**.'
+        : 'Su activación o ajuste en **Menú > Configuración** es exclusivo del Administrador (Jesús César), pero en cada venta tú puedes desactivarla puntualmente.';
     return (
-      'Todas las operaciones clave (Ventas, Abonos CxC, Compras Directas, Órdenes en Tránsito, Recepciones, Devoluciones, Cambios, Inyecciones de Capital +$, Gastos -$ y Pagos/Reinversiones de Socios) emiten su comprobante gráfico **.JPG** al confirmar.\n\n' +
-      'Si necesitas enviárselo de nuevo a un cliente o socio, ve al historial del módulo correspondiente y pulsa el botón **JPG** en esa fila.'
+      'La regla promocional aplica automáticamente **3+ franelas Player = $15.00 c/u** tanto en **Ventas > Registrar Venta** como en el **Catálogo Público (`?catalogo=1`)**.\n\n' +
+      '• **Condición exacta:** solo se activa cuando el carrito reúne **3 o más franelas de versión `Player`** (por ejemplo, `2 Player + 1 Retro` **no** activa el precio promocional).\n' +
+      '• **Control en factura:** si no deseas aplicar la promo en una venta específica, pulsa el botón **Cobrar Detal Normal**.\n' +
+      `• **Parámetros y Piso de Margen FIFO:** ${configHint} Además, el **Candado de Piso de Margen FIFO** (semáforo Verde/Ámbar/Rojo) protege \`Costo Base FIFO + Comisión 4%\` y bloquea ventas por debajo del piso para socios no-admin sin autorización del Administrador.`
+    );
+  }
+
+  // 10. Ventana flotante de Confirmación Rápida (Enter / Esc y guardia 80 ms)
+  if (
+    /(confirmacion rapida|confirmar.*enter|enter.*esc|esc.*cancelar|80\s*ms|anti[- ]?rebote|ventana.*confirmar)/.test(
+      norm,
+    )
+  ) {
+    return (
+      'Antes de guardar cualquier operación que emite comprobante **.JPG** (Ventas, Abonos CxC, Devoluciones/Cambios, Compras, Recepciones, Gastos, Inyecciones y Pagos a Socios), se abre una ventana flotante compacta con **Cancelar** y **Confirmar**.\n\n' +
+      'En PC puedes presionar **Enter** para confirmar al instante o **Esc** para cancelar; además incluye una guardia anti-rebote de **80 ms** para evitar confirmaciones accidentales justo al abrirse.'
+    );
+  }
+
+  // 11. Velocidad, rendimiento, arquitectura, offline y seguridad técnica
+  if (
+    /(velocidad|rapido|rapida|rapidez|lento|rendimiento|arquitectura|cloudflare|pwa|offline|sin internet|semaforo|sincroniz|concurrente|simultaneo|sobrescri|liviano|ligero|150\s*kb)/.test(
+      norm,
+    ) ||
+    (/(segur|datos|firebase|tiempo real)/.test(norm) &&
+      !/(usuario|correo|contrasena|abono|venta|compra)/.test(norm))
+  ) {
+    return (
+      `${cleanName}, **X4SPORT ERP** está diseñado para responder en milisegundos incluso en conexiones móviles:\n\n` +
+      '• **PWA local + Cloudflare Workers:** la interfaz se carga al instante desde la caché local del dispositivo y se entrega desde la red edge global de Cloudflare.\n' +
+      '• **Transacciones atómicas en Firebase RTDB (`transactErpState`):** cada venta, compra o abono se sincroniza en milisegundos sin sobrescrituras cuando varios socios operan al mismo tiempo.\n' +
+      '• **Modo offline y semáforo de red:** incluye una cola automática de sincronización offline y un semáforo de calidad de red de 5 niveles.\n' +
+      '• **Seguridad biométrica y peso ligero:** el acceso con huella (WebAuthn) nunca sale de tu teléfono y los comprobantes **.JPG** (< 150 KB) se generan localmente al vuelo sin inflar la base de datos.'
+    );
+  }
+
+  // 12. Comprobantes .JPG universales en Movimientos, Reportes y Ver Documento
+  if (
+    (/(jpg|comprobante|factura|recibo|reimprimir|ver documento|movimiento)/.test(
+      norm,
+    ) ||
+      (/reporte/.test(norm) &&
+        /(documento|jpg|comprobante|pdf|excel|ver|descarg|abr)/.test(norm))) &&
+    !/(registrar venta|hacer una venta|venta a credito|vender|libro diario)/.test(
+      norm,
+    )
+  ) {
+    return (
+      'Todas las operaciones clave generan comprobantes **.JPG** livianos reconstruidos al vuelo (con el campo **Registrado por:** en todo comprobante y **Vendedor** en facturas), sin guardar imágenes en Firebase.\n\n' +
+      '• **Desde Movimientos:** entra en la pestaña **Movimientos** (tanto en **Finanzas** como en **Inventario**) y pulsa el botón **JPG** en cualquier fila.\n' +
+      '• **Desde Reportes:** en **Menú > Reportes** cada fila transaccional tiene su botón **JPG** individual, y el botón superior **Ver Documento** abre el visor oficial consolidado para **Imprimir / PDF**, descargar en **.JPG** o exportar a **Excel (.xlsx)**.'
     );
   }
 
@@ -1424,7 +1710,7 @@ export function resolveErpGuideLocalQuery(context: GuideQueryContext): string {
       : '';
     return (
       `¡Hola, ${userName.trim() || 'Usuario'}! Estoy aquí para echarte una mano con X4SPORT ERP.${currentWhere}\n\n` +
-      'Pregúntame con confianza cómo hacer cualquier movimiento, qué permisos tiene tu rol, cómo funciona la Matriz de 4 Capas o dónde queda cualquier botón.'
+      'Pregúntame con confianza cómo hacer cualquier movimiento, qué permisos tiene tu rol, cómo funciona la Matriz de 4 Capas, la promo 3+ Player, los comprobantes .JPG o la velocidad del sistema.'
     );
   }
 
@@ -1526,14 +1812,6 @@ export async function askErpGuideAssistant(
     apiCaller?: GuideApiCaller;
   },
 ): Promise<{ text: string; source: 'local' | 'gemini' }> {
-  // Reject clearly non-ERP topics immediately
-  if (isOutOfErpScopeQuery(context.question)) {
-    return {
-      text: buildOutOfScopeResponse(context.userName),
-      source: 'local',
-    };
-  }
-
   const activeRoute = context.activeSubModule
     ? getBreadcrumbParts(context.activeSubModule)
     : null;
@@ -1553,7 +1831,7 @@ export async function askErpGuideAssistant(
 
   const payload: GuideApiRequestPayload = {
     message: context.question.trim(),
-    history: trimmedHistory.slice(-6).map((msg) => ({
+    history: trimmedHistory.slice(-8).map((msg) => ({
       role: msg.role,
       text: msg.text,
     })),

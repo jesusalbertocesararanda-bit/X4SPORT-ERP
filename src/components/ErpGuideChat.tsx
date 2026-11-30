@@ -18,6 +18,7 @@ import {
   isGuideSessionExpired,
   loadGuideBubblePosition,
   loadGuideChatSession,
+  parseGuideBoldSegments,
   resolveRestingBubbleCoords,
   saveGuideBubblePosition,
   saveGuideChatSession,
@@ -335,7 +336,7 @@ export function ErpGuideChat({
         userName: currentUser.name,
         userRole: currentUser.role,
         activeSubModule,
-        history: baseMessages.slice(-6),
+        history: baseMessages.slice(-8),
       });
 
       const replyTimestamp = Date.now();
@@ -448,7 +449,22 @@ export function ErpGuideChat({
                         : 'rounded-tl-sm border border-slate-200 bg-slate-100 text-slate-800 dark:border-slate-800 dark:bg-[#131F38] dark:text-slate-100'
                     }`}
                   >
-                    {msg.text}
+                    {parseGuideBoldSegments(msg.text).map((segment, idx) =>
+                      segment.bold ? (
+                        <strong
+                          key={`${msg.id}-b-${idx}`}
+                          className={
+                            isUser
+                              ? 'font-bold text-slate-950'
+                              : 'font-semibold text-slate-950 dark:text-white'
+                          }
+                        >
+                          {segment.text}
+                        </strong>
+                      ) : (
+                        <span key={`${msg.id}-t-${idx}`}>{segment.text}</span>
+                      ),
+                    )}
                   </div>
                 </div>
               );

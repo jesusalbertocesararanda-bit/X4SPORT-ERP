@@ -17,6 +17,7 @@ import {
   isOutOfErpScopeQuery,
   loadGuideBubblePosition,
   loadGuideChatSession,
+  parseGuideBoldSegments,
   resolveErpGuideLocalQuery,
   resolveRestingBubbleCoords,
   saveGuideBubblePosition,
@@ -90,17 +91,21 @@ test('exact routes and literal button names for key ERP queries', () => {
   assert.match(matrixReply, /80%/);
 });
 
-test('politely rejects out-of-scope queries and keeps quick chips in scope', () => {
+test('politely rejects out-of-scope queries in offline mode and keeps quick chips & new topics in scope', () => {
   assert.equal(isOutOfErpScopeQuery('¿Cuál es el clima hoy en Caracas?'), true);
   assert.equal(isOutOfErpScopeQuery('Dame una receta de pizza casera'), true);
+  assert.equal(isOutOfErpScopeQuery('Dame una receta de pasta'), true);
   assert.equal(isOutOfErpScopeQuery('¿Cómo comparto el catálogo por WhatsApp?'), false);
+  assert.equal(isOutOfErpScopeQuery('Qué tan rápido es el sistema'), false);
+  assert.equal(isOutOfErpScopeQuery('¿Cómo funciona la promo de 3 Player?'), false);
+  assert.equal(isOutOfErpScopeQuery('¿Cómo veo el JPG de un movimiento?'), false);
 
   for (const chip of ERP_GUIDE_QUICK_CHIPS) {
     assert.equal(isOutOfErpScopeQuery(chip), false);
   }
 
   const outOfScopeReply = resolveErpGuideLocalQuery({
-    question: '¿Cómo hago una receta de pasta carbonara?',
+    question: 'Dame una receta de pasta',
     userName: 'Jesús César',
     userRole: 'admin',
   });
@@ -108,10 +113,10 @@ test('politely rejects out-of-scope queries and keeps quick chips in scope', () 
   assert.match(outOfScopeReply, /no respondo consultas fuera del sistema/i);
 });
 
-test('hybrid assistant uses /api/guide-chat (gemini-2.5-flash) with last 6 turns and active context', async () => {
+test('hybrid assistant forwards ALL queries including follow-ups to /api/guide-chat (gemini-2.5-flash) with last 8 turns and active context', async () => {
   const capturedPayloads: GuideApiRequestPayload[] = [];
 
-  const history = Array.from({ length: 8 }, (_, idx) => ({
+  const history = Array.from({ length: 12 }, (_, idx) => ({
     id: `m-${idx}`,
     role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
     text: `Mensaje previo ${idx}`,
@@ -120,10 +125,10 @@ test('hybrid assistant uses /api/guide-chat (gemini-2.5-flash) with last 6 turns
 
   const result = await askErpGuideAssistant(
     {
-      question: '¿Qué no pueden hacer los usuarios no-admin?',
-      userName: 'Josué Ojeda',
-      userRole: 'partner',
-      activeSubModule: 'ventas-cxc',
+      question: '¿y cómo lo desactivo?',
+      userName: 'Jesús César',
+      userRole: 'admin',
+      activeSubModule: 'config-matriz-alertas',
       history,
     },
     {
@@ -131,20 +136,48 @@ test('hybrid assistant uses /api/guide-chat (gemini-2.5-flash) with last 6 turns
         capturedPayloads.push(payload);
         return {
           reply:
-            'Josué, como socio no-admin no puedes eliminar abonos en CxC ni entrar a Configuración para cambiar porcentajes o editar/borrar usuarios.',
+            'Jesús, puedes desactivar la promo desde Menú > Configuración en el bloque de Matriz y Alertas.',
         };
       },
     },
   );
 
   assert.equal(result.source, 'gemini');
-  assert.match(result.text, /no puedes eliminar abonos en CxC/i);
+  assert.match(result.text, /desactivar la promo/i);
   assert.equal(capturedPayloads.length, 1);
   const captured = capturedPayloads[0];
-  assert.equal(captured.userName, 'Josué Ojeda');
-  assert.equal(captured.userRole, 'partner');
-  assert.match(captured.activeModule, /Cuentas por Cobrar/);
-  assert.equal(captured.history.length, 6);
+  assert.equal(captured.message, '¿y cómo lo desactivo?');
+  assert.equal(captured.userName, 'Jesús César');
+  assert.equal(captured.userRole, 'admin');
+  assert.match(captured.activeModule, /Configuración/);
+  assert.equal(captured.history.length, 8);
+  assert.equal(captured.history[0]?.text, 'Mensaje previo 4');
+  assert.equal(captured.history[7]?.text, 'Mensaje previo 11');
+});
+
+test('hybrid assistant forwards technical speed/architecture queries without client-side pre-filter blocking', async () => {
+  let called = false;
+  const result = await askErpGuideAssistant(
+    {
+      question: 'Qué tan rápido es el sistema',
+      userName: 'Josué Ojeda',
+      userRole: 'partner',
+    },
+    {
+      apiCaller: async (payload) => {
+        called = true;
+        assert.equal(payload.message, 'Qué tan rápido es el sistema');
+        return {
+          reply:
+            'Corre como PWA local con Cloudflare Workers y transacciones atómicas en Firebase RTDB en milisegundos.',
+        };
+      },
+    },
+  );
+
+  assert.equal(called, true);
+  assert.equal(result.source, 'gemini');
+  assert.match(result.text, /Cloudflare Workers/i);
 });
 
 test('hybrid assistant falls back cleanly to conversational local engine when Worker returns fallback or fails', async () => {
@@ -180,6 +213,88 @@ test('hybrid assistant falls back cleanly to conversational local engine when Wo
   assert.match(networkErrorResult.text, /eliminar abonos/i);
   assert.match(networkErrorResult.text, /Menú > Configuración/);
   assert.match(networkErrorResult.text, /Cargas Masivas/);
+});
+
+test('offline fallback accurately answers architecture/speed, 3+ Player promo, universal JPG documents, quick confirm, and rejects off-topic queries', async () => {
+  const speedReply = await askErpGuideAssistant(
+    {
+      question: 'Qué tan rápido es el sistema',
+      userName: 'Jesús César',
+      userRole: 'admin',
+    },
+    { apiCaller: async () => ({ fallback: true }) },
+  );
+  assert.equal(speedReply.source, 'local');
+  assert.match(speedReply.text, /PWA/i);
+  assert.match(speedReply.text, /Cloudflare Workers/i);
+  assert.match(speedReply.text, /transactErpState/i);
+  assert.match(speedReply.text, /WebAuthn/i);
+  assert.match(speedReply.text, /150 KB/i);
+
+  const promoReply = await askErpGuideAssistant(
+    {
+      question: '¿Cómo funciona la promo de 3 Player?',
+      userName: 'Josué Ojeda',
+      userRole: 'partner',
+    },
+    { apiCaller: async () => ({ fallback: true }) },
+  );
+  assert.equal(promoReply.source, 'local');
+  assert.match(promoReply.text, /\$15\.00/);
+  assert.match(promoReply.text, /2 Player \+ 1 Retro/i);
+  assert.match(promoReply.text, /Cobrar Detal Normal/);
+  assert.match(promoReply.text, /Piso de Margen FIFO/i);
+
+  const jpgReply = await askErpGuideAssistant(
+    {
+      question: '¿Cómo veo el JPG de un movimiento?',
+      userName: 'Gabriel Guevara',
+      userRole: 'partner',
+    },
+    { apiCaller: async () => ({ fallback: true }) },
+  );
+  assert.equal(jpgReply.source, 'local');
+  assert.match(jpgReply.text, /Movimientos/);
+  assert.match(jpgReply.text, /Reportes/);
+  assert.match(jpgReply.text, /Ver Documento/);
+  assert.match(jpgReply.text, /Registrado por:/);
+
+  const confirmReply = resolveErpGuideLocalQuery({
+    question: '¿Cómo funciona la confirmación rápida con Enter y Esc?',
+    userName: 'Jesús César',
+    userRole: 'admin',
+  });
+  assert.match(confirmReply, /Enter/);
+  assert.match(confirmReply, /Esc/);
+  assert.match(confirmReply, /80 ms/);
+
+  const pastaReply = await askErpGuideAssistant(
+    {
+      question: 'Dame una receta de pasta',
+      userName: 'Jesús César',
+      userRole: 'admin',
+    },
+    { apiCaller: async () => ({ fallback: true }) },
+  );
+  assert.equal(pastaReply.source, 'local');
+  assert.match(pastaReply.text, /no respondo consultas fuera del sistema/i);
+});
+
+test('parseGuideBoldSegments parses **bold** spans cleanly without raw asterisks', () => {
+  const segments = parseGuideBoldSegments(
+    'Entra a **Ventas > Registrar Venta** y pulsa **Cobrar Detal Normal**.',
+  );
+  assert.deepEqual(segments, [
+    { text: 'Entra a ', bold: false },
+    { text: 'Ventas > Registrar Venta', bold: true },
+    { text: ' y pulsa ', bold: false },
+    { text: 'Cobrar Detal Normal', bold: true },
+    { text: '.', bold: false },
+  ]);
+  assert.equal(
+    segments.some((s) => s.text.includes('**')),
+    false,
+  );
 });
 
 test('local conversational engine handles specific ERP intents naturally', () => {
