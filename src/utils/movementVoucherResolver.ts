@@ -33,10 +33,20 @@ import {
   type PurchaseDirectVoucherData,
   type VoucherReceiptData,
 } from './voucherBuilders';
+import type {
+  AdjustmentReportRow,
+  BulkImportReportRow,
+  CustomerReportRow,
+  PurchaseReportRow,
+  ReturnReportRow,
+  SalesReportRow,
+  StockMovementReportRow,
+} from './reports';
 
 export interface MovementVoucherResolverOptions {
   matrixParams?: MatrixConfigParams;
   fallbackOperator?: string;
+  sourceRecordId?: string;
 }
 
 export interface InventoryMovementVoucherSource {
@@ -133,7 +143,7 @@ function buildAdjustmentVoucher(
   movActor?: string,
 ): AdminMovementVoucherData {
   const isUncross = adj.adjustmentType === 'descruce';
-  const operatorName = resolveVoucherOperator(movActor, adj.userName);
+  const operatorName = resolveVoucherOperator(adj.userName, movActor);
   const deltaLabel = adj.delta >= 0 ? `+${adj.delta}` : `${adj.delta}`;
   const fifoLoss = safeNonNegAmount(adj.fifoLossCost);
 
@@ -267,6 +277,7 @@ function findMatchingSale(
 function findMatchingReceivableAndInstallment(
   movement: AuditMovement,
   erpState: AppState,
+  sourceRecordId?: string,
 ): {
   receivable?: ReceivableItem;
   previousBalance: number;
@@ -279,6 +290,59 @@ function findMatchingReceivableAndInstallment(
     ...(erpState.receivables ?? []),
     ...(erpState.settledReceivables ?? []),
   ];
+
+  if (sourceRecordId) {
+    const recById = allRecs.find((r) => r.id === sourceRecordId);
+    if (recById) {
+      const linkedSale = recById.saleId
+        ? (erpState.sales ?? []).find((s) => s.id === recById.saleId)
+        : undefined;
+      const linkedSaleOp =
+        linkedSale?.createdBy || linkedSale?.operatorName || linkedSale?.userName;
+      const insts = recById.installments ?? [];
+      if (insts.length > 0) {
+        const lastIdx = insts.length - 1;
+        const inst = insts[lastIdx];
+        const instPaid = safeNonNegAmount(inst.amount);
+        const originalTotal = safeNonNegAmount(
+          recById.originalAmount ?? recById.amount + (recById.paidAmount ?? 0),
+        );
+        const paidBefore = insts
+          .slice(0, lastIdx)
+          .reduce((sum, item) => sum + safeNonNegAmount(item.amount), 0);
+        const previousBalance = safeNonNegAmount(
+          Math.max(instPaid, originalTotal - paidBefore),
+        );
+        const remainingBalance = safeNonNegAmount(
+          Math.max(0, previousBalance - instPaid),
+        );
+        return {
+          receivable: recById,
+          previousBalance,
+          remainingBalance,
+          paymentMethod: inst.paymentMethod || recById.paymentMethod || 'Efectivo ($)',
+          operatorName:
+            inst.collectedBy ||
+            inst.operatorName ||
+            recById.lastCollectedBy ||
+            linkedSaleOp,
+        };
+      }
+      const remainingBalance = safeNonNegAmount(recById.amount);
+      const collected = safeNonNegAmount(recById.paidAmount ?? paidAmount);
+      const previousBalance = safeNonNegAmount(
+        recById.originalAmount ?? remainingBalance + collected,
+      );
+      return {
+        receivable: recById,
+        previousBalance,
+        remainingBalance,
+        paymentMethod: recById.paymentMethod || 'Efectivo ($)',
+        operatorName: recById.lastCollectedBy || linkedSaleOp,
+      };
+    }
+  }
+
   const descNorm = normalizeText(movement.description);
   const invCode = extractInvoiceCode(movement.description);
 
@@ -418,7 +482,11 @@ export function resolveVoucherFromMovement(
     case 'sale':
     case 'sale_void':
     case 'sale_to_cxc': {
-      const matchedSale = findMatchingSale(movement, erpState.sales ?? []);
+      const sales = erpState.sales ?? [];
+      const matchedSale =
+        (options?.sourceRecordId
+          ? sales.find((s) => s.id === options.sourceRecordId)
+          : undefined) ?? findMatchingSale(movement, sales);
       if (matchedSale) {
         return buildSaleVoucher(matchedSale, {
           bcvRate,
@@ -463,7 +531,11 @@ export function resolveVoucherFromMovement(
     }
 
     case 'collection': {
-      const match = findMatchingReceivableAndInstallment(movement, erpState);
+      const match = findMatchingReceivableAndInstallment(
+        movement,
+        erpState,
+        options?.sourceRecordId,
+      );
       const synthRec: ReceivableItem = match.receivable ?? {
         id: movement.id || 'cxc-mov',
         debtor: 'Cliente CxC',
@@ -476,26 +548,37 @@ export function resolveVoucherFromMovement(
       return buildCxcPaymentVoucher(erpState, synthRec, {
         receiptCode: shortCode('CXC', movement.id),
         createdAt,
-        operatorName: resolveVoucherOperator(movActor, match.operatorName),
+        operatorName: resolveVoucherOperator(match.operatorName, movActor),
         previousBalance: match.previousBalance,
-        paidAmount: absAmount,
+        paidAmount:
+          match.receivable && (match.receivable.installments?.length ?? 0) > 0
+            ? safeNonNegAmount(
+                match.receivable.installments![
+                  match.receivable.installments!.length - 1
+                ].amount,
+              )
+            : absAmount,
         remainingBalance: match.remainingBalance,
         paymentMethod: match.paymentMethod,
       });
     }
 
     case 'purchase': {
-      const matchedBatch = findMatchingBatch(movement, erpState.purchaseBatches ?? []);
+      const batches = erpState.purchaseBatches ?? [];
+      const matchedBatch =
+        (options?.sourceRecordId
+          ? batches.find((b) => b.id === options.sourceRecordId)
+          : undefined) ?? findMatchingBatch(movement, batches);
       if (matchedBatch) {
         return buildPurchaseVoucher(matchedBatch, movActor);
       }
 
-      const matchedLegacy = closestByTime(
-        erpState.purchases ?? [],
-        createdAt,
-        (p) => p.createdAt,
-        120_000,
-      );
+      const legacyPurchases = erpState.purchases ?? [];
+      const matchedLegacy =
+        (options?.sourceRecordId
+          ? legacyPurchases.find((p) => p.id === options.sourceRecordId)
+          : undefined) ??
+        closestByTime(legacyPurchases, createdAt, (p) => p.createdAt, 120_000);
       if (matchedLegacy) {
         return buildLegacyPurchaseVoucher(matchedLegacy, movActor);
       }
@@ -527,6 +610,9 @@ export function resolveVoucherFromMovement(
 
     case 'return_exchange': {
       const returns = erpState.returns ?? [];
+      const matchedById = options?.sourceRecordId
+        ? returns.find((r) => r.id === options.sourceRecordId)
+        : undefined;
       const invCode = extractInvoiceCode(desc);
       const byInv = invCode
         ? returns.filter(
@@ -534,6 +620,7 @@ export function resolveVoucherFromMovement(
           )
         : returns;
       const matchedReturn: ReturnExchangeRecord | undefined =
+        matchedById ??
         closestByTime(byInv.length > 0 ? byInv : returns, createdAt, (r) => r.createdAt) ??
         (byInv.length === 1 ? byInv[0] : undefined);
 
@@ -588,18 +675,23 @@ export function resolveVoucherFromMovement(
 
     case 'expense': {
       const expenses = erpState.operatingExpenses ?? [];
+      const matchedById = options?.sourceRecordId
+        ? expenses.find((e) => e.id === options.sourceRecordId)
+        : undefined;
       const byMatch = expenses.filter(
         (e) =>
           Math.abs(e.amount - absAmount) < 0.05 ||
           (e.concept && normalizeText(desc).includes(normalizeText(e.concept))),
       );
       const matchedExpense: OperatingExpenseRecord | undefined =
+        matchedById ??
         closestByTime(
           byMatch.length > 0 ? byMatch : expenses,
           createdAt,
           (e) => e.createdAt,
           180_000,
-        ) ?? (byMatch.length === 1 ? byMatch[0] : undefined);
+        ) ??
+        (byMatch.length === 1 ? byMatch[0] : undefined);
 
       if (matchedExpense) {
         return buildExpenseVoucher(matchedExpense, {
@@ -630,18 +722,23 @@ export function resolveVoucherFromMovement(
 
     case 'capital_injection': {
       const injections = erpState.capitalInjections ?? [];
+      const matchedById = options?.sourceRecordId
+        ? injections.find((c) => c.id === options.sourceRecordId)
+        : undefined;
       const byMatch = injections.filter(
         (c) =>
           Math.abs(c.amount - absAmount) < 0.05 ||
           (c.concept && normalizeText(desc).includes(normalizeText(c.concept))),
       );
       const matchedInj: CapitalInjectionRecord | undefined =
+        matchedById ??
         closestByTime(
           byMatch.length > 0 ? byMatch : injections,
           createdAt,
           (c) => c.createdAt,
           180_000,
-        ) ?? (byMatch.length === 1 ? byMatch[0] : undefined);
+        ) ??
+        (byMatch.length === 1 ? byMatch[0] : undefined);
 
       if (matchedInj) {
         return buildCapitalInjectionVoucher(matchedInj, {
@@ -695,6 +792,12 @@ export function resolveVoucherFromMovement(
 
     case 'adjustment': {
       const adjustments = erpState.inventoryAdjustments ?? [];
+      const matchedById = options?.sourceRecordId
+        ? adjustments.find((a) => a.id === options.sourceRecordId)
+        : undefined;
+      if (matchedById) {
+        return buildAdjustmentVoucher(matchedById, movActor);
+      }
       const matchedAdj = closestByTime(
         adjustments,
         createdAt,
@@ -965,3 +1068,468 @@ export function resolveVoucherFromInventoryMovement(
     },
   };
 }
+
+export type ReportRowVoucherSource =
+  | { kind: 'ventas'; row: SalesReportRow }
+  | { kind: 'compras'; row: PurchaseReportRow }
+  | { kind: 'clientes'; row: CustomerReportRow }
+  | { kind: 'devoluciones'; row: ReturnReportRow }
+  | { kind: 'ajustes'; row: AdjustmentReportRow }
+  | { kind: 'movimientos'; row: StockMovementReportRow }
+  | { kind: 'cargas'; row: BulkImportReportRow };
+
+function toIsoFromDateHint(rawCreatedAt?: string, rawDate?: string): string {
+  if (rawCreatedAt && !Number.isNaN(Date.parse(rawCreatedAt))) {
+    return rawCreatedAt;
+  }
+  if (rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    return `${rawDate}T12:00:00.000Z`;
+  }
+  return new Date().toISOString();
+}
+
+export function resolveVoucherFromReportRow(
+  source: ReportRowVoucherSource,
+  erpState: AppState,
+  options?: MovementVoucherResolverOptions,
+): VoucherReceiptData | null {
+  switch (source.kind) {
+    case 'ventas': {
+      const r = source.row;
+      const hasLinkedSale = (erpState.sales ?? []).some((s) => s.id === r.saleId);
+      const voucher = resolveVoucherFromMovement(
+        {
+          id: r.id,
+          type: r.paymentCondition === 'Crédito' ? 'sale_to_cxc' : 'sale',
+          description: `Venta ${r.invoiceNumber} · ${r.customerName} · ${r.modelLabel}`,
+          amount: r.subtotal,
+          createdAt: toIsoFromDateHint(r.createdAt, r.date),
+        },
+        erpState,
+        {
+          ...options,
+          sourceRecordId: r.saleId,
+        },
+      );
+      if (!hasLinkedSale && voucher.type === 'sale') {
+        return {
+          ...voucher,
+          invoiceNumber: r.invoiceNumber || voucher.invoiceNumber,
+          receiptCode: r.invoiceNumber || voucher.receiptCode,
+          saleDate: r.date || voucher.saleDate,
+          seller: r.seller || voucher.seller,
+          customerName: r.customerName || voucher.customerName,
+          customerCity: r.customerCity !== 'N/D' ? r.customerCity : undefined,
+          customerPhone: r.customerPhone !== 'N/D' ? r.customerPhone : undefined,
+          paymentMethod: r.paymentMethod || voucher.paymentMethod,
+          items: [
+            {
+              modelLabel: r.modelLabel,
+              version: normalizeVersionDisplay(r.version),
+              size: String(r.size),
+              quantity: Math.max(1, r.quantity),
+              unitPrice: safeNonNegAmount(r.unitPrice),
+              subtotal: safeNonNegAmount(r.subtotal),
+            },
+          ],
+        };
+      }
+      return voucher;
+    }
+
+    case 'compras': {
+      const r = source.row;
+      const hasLinkedBatch = (erpState.purchaseBatches ?? []).some(
+        (b) => b.id === r.batchId,
+      );
+      const voucher = resolveVoucherFromMovement(
+        {
+          id: r.id,
+          type: 'purchase',
+          description: `${r.shippingType} · ${r.referenceName} · ${r.model} (${r.size})`,
+          amount: -r.lineLandedTotal,
+          createdAt: toIsoFromDateHint(r.receivedDate || r.entryDate, r.date),
+        },
+        erpState,
+        {
+          ...options,
+          sourceRecordId: r.batchId,
+        },
+      );
+      if (!hasLinkedBatch && voucher.type === 'purchase_direct') {
+        return {
+          ...voucher,
+          referenceName: r.referenceName || voucher.referenceName,
+          supplier: r.supplier || undefined,
+          receivedDate: r.receivedDate || r.date || voucher.receivedDate,
+          shippingType: r.shippingType || voucher.shippingType,
+          totalUnits: Math.max(1, r.quantity),
+          totalPaid: safeNonNegAmount(r.lineLandedTotal),
+          usdtRate: r.usdtRate > 0 ? r.usdtRate : voucher.usdtRate,
+          items: [
+            {
+              modelLabel: `${r.model} (${normalizeVersionDisplay(r.version)})`,
+              size: String(r.size),
+              quantity: Math.max(1, r.quantity),
+              unitCost: safeNonNegAmount(r.factoryUnitCost || r.landedUnitCost),
+              landedUnitCost: safeNonNegAmount(r.landedUnitCost),
+              subtotal: safeNonNegAmount(r.lineLandedTotal),
+            },
+          ],
+        };
+      }
+      return voucher;
+    }
+
+    case 'clientes': {
+      const r = source.row;
+      const normCustomer = normalizeText(r.customerName);
+      const activeRec = (erpState.receivables ?? []).find(
+        (rec) => normalizeText(rec.debtor) === normCustomer && rec.amount > 0,
+      );
+      const settledRec = (erpState.settledReceivables ?? []).find(
+        (rec) => normalizeText(rec.debtor) === normCustomer,
+      );
+      const customerSales = (erpState.sales ?? [])
+        .filter(
+          (s) =>
+            !s.voided &&
+            normalizeText(s.customerName || s.debtorName) === normCustomer,
+        )
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      const latestSale = customerSales[0];
+
+      if (activeRec) {
+        const insts = activeRec.installments ?? [];
+        if (insts.length === 0 && activeRec.saleId) {
+          const linkedSale = (erpState.sales ?? []).find(
+            (s) => s.id === activeRec.saleId,
+          );
+          if (linkedSale) {
+            return resolveVoucherFromMovement(
+              {
+                id: `rep-cli-sale-${linkedSale.id}`,
+                type: 'sale_to_cxc',
+                description: `Venta CxC ${linkedSale.invoiceNumber || ''} · ${r.customerName}`,
+                amount: linkedSale.finalPrice,
+                registeredBy:
+                  linkedSale.createdBy || linkedSale.operatorName || linkedSale.userName,
+                createdAt: linkedSale.createdAt,
+              },
+              erpState,
+              { ...options, sourceRecordId: linkedSale.id },
+            );
+          }
+        }
+
+        const lastInst = insts.length > 0 ? insts[insts.length - 1] : undefined;
+        return resolveVoucherFromMovement(
+          {
+            id: `rep-cli-cxc-${activeRec.id}`,
+            type: 'collection',
+            description: `CxC ${activeRec.debtor} · ${activeRec.note || ''}`,
+            amount: lastInst?.amount ?? activeRec.paidAmount ?? activeRec.amount,
+            registeredBy:
+              lastInst?.collectedBy ||
+              lastInst?.operatorName ||
+              activeRec.lastCollectedBy,
+            createdAt: lastInst?.createdAt || activeRec.createdAt,
+          },
+          erpState,
+          { ...options, sourceRecordId: activeRec.id },
+        );
+      }
+
+      if (latestSale) {
+        return resolveVoucherFromMovement(
+          {
+            id: `rep-cli-sale-${latestSale.id}`,
+            type:
+              latestSale.paymentStatus === 'Pendiente' ? 'sale_to_cxc' : 'sale',
+            description: `Venta ${latestSale.invoiceNumber || ''} · ${r.customerName}`,
+            amount: latestSale.finalPrice,
+            registeredBy:
+              latestSale.createdBy || latestSale.operatorName || latestSale.userName,
+            createdAt: latestSale.createdAt,
+          },
+          erpState,
+          { ...options, sourceRecordId: latestSale.id },
+        );
+      }
+
+      if (settledRec) {
+        const insts = settledRec.installments ?? [];
+        const lastInst = insts.length > 0 ? insts[insts.length - 1] : undefined;
+        return resolveVoucherFromMovement(
+          {
+            id: `rep-cli-cxc-${settledRec.id}`,
+            type: 'collection',
+            description: `CxC Cancelada ${settledRec.debtor} · ${settledRec.note || ''}`,
+            amount:
+              lastInst?.amount ??
+              settledRec.paidAmount ??
+              settledRec.originalAmount ??
+              0,
+            registeredBy:
+              lastInst?.collectedBy ||
+              lastInst?.operatorName ||
+              settledRec.lastCollectedBy,
+            createdAt:
+              lastInst?.createdAt || settledRec.settledAt || settledRec.createdAt,
+          },
+          erpState,
+          { ...options, sourceRecordId: settledRec.id },
+        );
+      }
+
+      return null;
+    }
+
+    case 'devoluciones': {
+      const r = source.row;
+      const hasLinkedReturn = (erpState.returns ?? []).some((ret) => ret.id === r.id);
+      const voucher = resolveVoucherFromMovement(
+        {
+          id: r.id,
+          type: 'return_exchange',
+          description: `${r.type} ${r.invoiceNumber} · ${r.customerName} · ${r.reason}`,
+          amount: r.differenceUsd,
+          createdAt: toIsoFromDateHint(r.createdAt, r.date),
+        },
+        erpState,
+        {
+          ...options,
+          sourceRecordId: r.id,
+        },
+      );
+      if (!hasLinkedReturn && (voucher.type === 'return_refund' || voucher.type === 'exchange_item')) {
+        if (voucher.type === 'exchange_item') {
+          return {
+            ...voucher,
+            customerName: r.customerName || voucher.customerName,
+            invoiceReference: r.invoiceNumber || voucher.invoiceReference,
+            returnedModelLabel: `${r.returnedModelLabel} (${normalizeVersionDisplay(r.returnedVersion)})`,
+            returnedSize: String(r.returnedSize),
+            returnedQuantity: Math.max(1, r.returnedQuantity),
+            returnedTotal: safeNonNegAmount(r.returnedTotal),
+            replacementModelLabel: r.replacementModelLabel || voucher.replacementModelLabel,
+            replacementSize: r.replacementSize || voucher.replacementSize,
+            replacementQuantity: Math.max(1, r.replacementQuantity || 1),
+            replacementTotal: safeNonNegAmount(r.replacementTotal),
+            differenceUsd: safeNumber(r.differenceUsd, 0),
+            paymentMethod: r.paymentMethod || voucher.paymentMethod,
+            reason: r.reason || voucher.reason,
+          };
+        }
+        return {
+          ...voucher,
+          customerName: r.customerName || voucher.customerName,
+          invoiceReference: r.invoiceNumber || voucher.invoiceReference,
+          returnedModelLabel: `${r.returnedModelLabel} (${normalizeVersionDisplay(r.returnedVersion)})`,
+          returnedSize: String(r.returnedSize),
+          returnedQuantity: Math.max(1, r.returnedQuantity),
+          returnedUnitPrice:
+            r.returnedQuantity > 0
+              ? safeNonNegAmount(r.returnedTotal / r.returnedQuantity)
+              : safeNonNegAmount(r.returnedTotal),
+          refundedAmount: safeNonNegAmount(Math.abs(r.differenceUsd || r.returnedTotal)),
+          paymentMethod: r.paymentMethod || voucher.paymentMethod,
+          reason: r.reason || voucher.reason,
+        };
+      }
+      return voucher;
+    }
+
+    case 'ajustes': {
+      const r = source.row;
+      const hasLinkedAdj = (erpState.inventoryAdjustments ?? []).some(
+        (a) => a.id === r.id,
+      );
+      const voucher = resolveVoucherFromMovement(
+        {
+          id: r.id,
+          type: 'adjustment',
+          description: `${r.adjustmentType} ${r.modelLabel} (${r.size}) · ${r.reason}`,
+          amount: r.fifoLossCost > 0 ? -r.fifoLossCost : 0,
+          registeredBy: r.userName && r.userName !== 'Admin' ? r.userName : undefined,
+          createdAt: toIsoFromDateHint(r.createdAt, r.date),
+        },
+        erpState,
+        {
+          ...options,
+          sourceRecordId: r.id,
+        },
+      );
+      if (!hasLinkedAdj && voucher.type === 'admin_movement') {
+        return {
+          ...voucher,
+          headerTitle:
+            r.adjustmentType === 'descruce'
+              ? 'COMPROBANTE DE DESCRUCE DE INVENTARIO'
+              : 'COMPROBANTE DE AJUSTE DE INVENTARIO',
+          modalLabel: `${r.adjustmentType === 'descruce' ? 'Descruce' : 'Ajuste'} · ${r.modelLabel} (${r.size})`,
+          statusBadge:
+            r.adjustmentType === 'descruce'
+              ? 'DESCRUCE FIFO AUDITADO'
+              : r.delta >= 0
+                ? `ENTRADA MANUAL (+${r.delta} UDS)`
+                : `SALIDA MANUAL (${r.delta} UDS)`,
+          badgeTone:
+            r.adjustmentType === 'descruce'
+              ? 'sky'
+              : r.delta >= 0
+                ? 'emerald'
+                : 'amber',
+          description: r.reason || voucher.description,
+          itemSummary: {
+            modelLabel: r.modelLabel,
+            version: normalizeVersionDisplay(r.version),
+            size: String(r.size),
+            deltaUnits: r.delta,
+            previousStock: r.previousStock,
+            newStock: r.newStock,
+            targetInfo: r.targetModelLabel
+              ? `Destino compensado: +${Math.abs(r.delta)}x ${r.targetModelLabel} (${normalizeVersionDisplay((r.targetVersion || r.version) as typeof r.version)} · Talla ${r.targetSize || r.size})`
+              : undefined,
+          },
+        };
+      }
+      return voucher;
+    }
+
+    case 'movimientos': {
+      const r = source.row;
+      if (r.sourceType === 'Entrada · Compra') {
+        const matchedBatch = (erpState.purchaseBatches ?? []).find((b) =>
+          r.id.startsWith(`mov-pur-${b.id}-`),
+        );
+        return resolveVoucherFromMovement(
+          {
+            id: r.id,
+            type: 'purchase',
+            description: `${r.shippingType || 'Aéreo'} · ${r.reference} · ${r.modelLabel} (${r.size})`,
+            amount: -r.amountUsd,
+            createdAt: toIsoFromDateHint(r.createdAt, r.date),
+          },
+          erpState,
+          {
+            ...options,
+            sourceRecordId: matchedBatch?.id,
+          },
+        );
+      }
+
+      if (r.sourceType === 'Salida · Venta') {
+        const matchedSale = (erpState.sales ?? []).find(
+          (s) => r.id === `mov-sale-${s.id}` || r.id.startsWith(`mov-sale-${s.id}-`),
+        );
+        return resolveVoucherFromMovement(
+          {
+            id: r.id,
+            type: r.paymentCondition === 'Crédito' ? 'sale_to_cxc' : 'sale',
+            description: `Venta ${r.reference} · ${r.counterparty} · ${r.modelLabel}`,
+            amount: r.amountUsd,
+            createdAt: toIsoFromDateHint(r.createdAt, r.date),
+          },
+          erpState,
+          {
+            ...options,
+            sourceRecordId: matchedSale?.id,
+          },
+        );
+      }
+
+      if (
+        r.sourceType === 'Entrada · Devolución' ||
+        r.sourceType === 'Salida · Cambio'
+      ) {
+        const matchedRet = (erpState.returns ?? []).find(
+          (ret) =>
+            r.id === `mov-ret-in-${ret.id}` || r.id === `mov-ret-out-${ret.id}`,
+        );
+        return resolveVoucherFromMovement(
+          {
+            id: r.id,
+            type: 'return_exchange',
+            description: `${r.sourceType} ${r.reference} · ${r.counterparty} · ${r.detail}`,
+            amount: r.amountUsd,
+            createdAt: toIsoFromDateHint(r.createdAt, r.date),
+          },
+          erpState,
+          {
+            ...options,
+            sourceRecordId: matchedRet?.id,
+          },
+        );
+      }
+
+      const matchedAdj = (erpState.inventoryAdjustments ?? []).find(
+        (a) => r.id === `mov-adj-${a.id}` || r.id === `mov-adj-target-${a.id}`,
+      );
+      return resolveVoucherFromMovement(
+        {
+          id: r.id,
+          type: 'adjustment',
+          description: `${r.sourceType} · ${r.modelLabel} (${r.size}) · ${r.detail}`,
+          amount: r.amountUsd > 0 ? -r.amountUsd : 0,
+          registeredBy:
+            r.counterparty && r.counterparty !== 'Admin'
+              ? r.counterparty
+              : undefined,
+          createdAt: toIsoFromDateHint(r.createdAt, r.date),
+        },
+        erpState,
+        {
+          ...options,
+          sourceRecordId: matchedAdj?.id,
+        },
+      );
+    }
+
+    case 'cargas': {
+      const r = source.row;
+      const matchedImport = (erpState.bulkImports ?? []).find((b) => b.id === r.id);
+      const operatorName = resolveVoucherOperator(
+        matchedImport?.userName,
+        r.userName && r.userName !== 'Admin' ? r.userName : undefined,
+        options?.fallbackOperator,
+      );
+      const code = shortCode('XLS', r.id);
+      return {
+        type: 'admin_movement',
+        subType: 'generic',
+        receiptCode: code,
+        createdAt: toIsoFromDateHint(r.createdAt, r.importDate),
+        operatorName,
+        headerTitle: 'COMPROBANTE DE CARGA MASIVA (.XLSX)',
+        modalLabel: `Carga Masiva · ${r.fileName}`,
+        statusBadge: `IMPORTACIÓN ${r.status.toUpperCase()}`,
+        badgeTone: 'sky',
+        signedAmount: safeNonNegAmount(r.cashOnHandUsd),
+        amountLabel: 'Caja Reportada Post-Carga',
+        reference: r.fileName || code,
+        description: r.notes || 'Sincronización de inventario y operaciones vía Excel FIFO',
+        details: [
+          { label: 'Hojas detectadas', value: r.sheetsText },
+          {
+            label: 'Compras importadas',
+            value: `${r.comprasUnits} uds (${r.comprasRows} filas · $${safeNonNegAmount(r.comprasCostUsd).toFixed(2)})`,
+          },
+          {
+            label: 'Ventas importadas',
+            value: `${r.ventasUnits} uds (${r.ventasRows} filas · $${safeNonNegAmount(r.ventasRevenueUsd).toFixed(2)})`,
+          },
+          {
+            label: 'Stock final resultante',
+            value: `${r.resultingStockUnits} uds (${r.resultingSkusCount} SKUs)`,
+          },
+          {
+            label: 'Tasas aplicadas',
+            value: `USDT ${r.usdtRate.toFixed(2)} · BCV ${r.bcvRate.toFixed(2)}`,
+          },
+        ],
+      };
+    }
+  }
+}
+

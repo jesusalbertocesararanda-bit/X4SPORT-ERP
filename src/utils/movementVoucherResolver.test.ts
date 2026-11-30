@@ -14,11 +14,26 @@ import type {
 } from '../types/erp';
 import { calculateFourLayerMatrixConsolidated } from './finance';
 import {
+  DEFAULT_REPORT_FILTERS,
+  filterAdjustmentsReportRows,
+  filterBulkImportsReportRows,
+  filterCustomersReportRows,
+  filterPurchasesReportRows,
+  filterReturnsReportRows,
+  filterSalesReportRows,
+  filterStockMovementsReportRows,
+} from './reports';
+import {
   resolveVoucherFromInventoryMovement,
   resolveVoucherFromMovement,
+  resolveVoucherFromReportRow,
   type InventoryMovementVoucherSource,
 } from './movementVoucherResolver';
-import { getVoucherFilename, type VoucherReceiptData } from './voucherBuilders';
+import {
+  getVoucherFilename,
+  LEGACY_VOUCHER_OPERATOR_FALLBACK,
+  type VoucherReceiptData,
+} from './voucherBuilders';
 
 function getActorFromVoucher(v: VoucherReceiptData): string {
   switch (v.type) {
@@ -615,4 +630,176 @@ test('resolveVoucherFromInventoryMovement resuelve compras, ventas, devoluciones
     assert.equal(vAdj.subType, 'adjustment');
     assert.ok(vAdj.itemSummary?.targetInfo?.includes('Talla L'));
   }
+});
+
+test('resolveVoucherFromReportRow resuelve filas de todas las tablas transaccionales de ReportsView conservando Registrado por', () => {
+  const state = makeRichTestState();
+  state.bulkImports = [
+    {
+      id: 'bulk-doc-1',
+      importDate: '2026-11-29',
+      createdAt: '2026-11-29T18:00:00.000Z',
+      fileName: 'X4SPORT_Respaldo_Nov.xlsx',
+      userName: 'Josué Ojeda',
+      status: 'Aplicada',
+      sheetsDetected: ['Compras', 'Ventas'],
+      comprasRows: 3,
+      comprasUnits: 15,
+      comprasCostUsd: 170,
+      ventasRows: 2,
+      ventasUnits: 4,
+      ventasRevenueUsd: 100,
+      resultingSkusCount: 12,
+      resultingStockUnits: 40,
+      cashOnHandUsd: 350,
+      usdtRate: 58.2,
+      bcvRate: 53.4,
+      notes: 'Respaldo oficial noviembre',
+    },
+  ];
+
+  // 1) Ventas
+  const salesRows = filterSalesReportRows(state, DEFAULT_REPORT_FILTERS).rows;
+  const targetSaleRow = salesRows.find((r) => r.saleId === 'sale-doc-101');
+  assert.ok(targetSaleRow);
+  const vSale = resolveVoucherFromReportRow(
+    { kind: 'ventas', row: targetSaleRow },
+    state,
+  );
+  assert.ok(vSale);
+  assert.equal(vSale.type, 'sale');
+  assert.equal(getActorFromVoucher(vSale), 'Josué Ojeda');
+  assert.match(getVoucherFilename(vSale), /^X4SPORT_Factura_0101_.*\.jpg$/);
+
+  // 2) Compras
+  const purchaseRows = filterPurchasesReportRows(state, DEFAULT_REPORT_FILTERS).rows;
+  const targetPurRow = purchaseRows.find((r) => r.batchId === 'batch-doc-recv');
+  assert.ok(targetPurRow);
+  const vPur = resolveVoucherFromReportRow(
+    { kind: 'compras', row: targetPurRow },
+    state,
+  );
+  assert.ok(vPur);
+  assert.equal(vPur.type, 'purchase_received');
+  assert.equal(getActorFromVoucher(vPur), 'Gabriel Guevara');
+
+  // 3) Clientes (CxC activa con abono + cliente solo contado)
+  const customerRows = filterCustomersReportRows(state, DEFAULT_REPORT_FILTERS).rows;
+  const cxcCustomer = customerRows.find((c) => c.customerName === 'María Pérez');
+  assert.ok(cxcCustomer);
+  const vCxc = resolveVoucherFromReportRow(
+    { kind: 'clientes', row: cxcCustomer },
+    state,
+  );
+  assert.ok(vCxc);
+  assert.equal(vCxc.type, 'cxc_payment');
+  assert.equal(getActorFromVoucher(vCxc), 'Josué Ojeda');
+
+  const cashCustomer = customerRows.find((c) => c.customerName === 'Carlos Mendoza');
+  assert.ok(cashCustomer);
+  const vCashCust = resolveVoucherFromReportRow(
+    { kind: 'clientes', row: cashCustomer },
+    state,
+  );
+  assert.ok(vCashCust);
+  assert.equal(vCashCust.type, 'sale');
+
+  // 4) Devoluciones y Cambios
+  const returnRows = filterReturnsReportRows(state, DEFAULT_REPORT_FILTERS).rows;
+  assert.ok(returnRows.length > 0);
+  const vRet = resolveVoucherFromReportRow(
+    { kind: 'devoluciones', row: returnRows[0] },
+    state,
+  );
+  assert.ok(vRet);
+  assert.equal(vRet.type, 'exchange_item');
+  assert.equal(getActorFromVoucher(vRet), 'Gabriel Guevara');
+
+  // 5) Ajustes
+  const adjRows = filterAdjustmentsReportRows(state, DEFAULT_REPORT_FILTERS).rows;
+  const targetAdjRow = adjRows.find((a) => a.id === 'adj-doc-1');
+  assert.ok(targetAdjRow);
+  const vAdj = resolveVoucherFromReportRow(
+    { kind: 'ajustes', row: targetAdjRow },
+    state,
+  );
+  assert.ok(vAdj);
+  assert.equal(vAdj.type, 'admin_movement');
+  assert.equal(getActorFromVoucher(vAdj), 'Jesús César');
+
+  // 6) Movimientos (Salidas y Entradas)
+  const movRows = filterStockMovementsReportRows(state, DEFAULT_REPORT_FILTERS).rows;
+  const saleMov = movRows.find((m) => m.id.startsWith('mov-sale-sale-doc-101'));
+  assert.ok(saleMov);
+  const vMovSale = resolveVoucherFromReportRow(
+    { kind: 'movimientos', row: saleMov },
+    state,
+  );
+  assert.ok(vMovSale);
+  assert.equal(vMovSale.type, 'sale');
+
+  const purMov = movRows.find((m) => m.id.startsWith('mov-pur-batch-doc-recv-'));
+  assert.ok(purMov);
+  const vMovPur = resolveVoucherFromReportRow(
+    { kind: 'movimientos', row: purMov },
+    state,
+  );
+  assert.ok(vMovPur);
+  assert.equal(vMovPur.type, 'purchase_received');
+
+  // 7) Cargas Masivas
+  const cargaRows = filterBulkImportsReportRows(state, DEFAULT_REPORT_FILTERS).rows;
+  assert.equal(cargaRows.length, 1);
+  const vCarga = resolveVoucherFromReportRow(
+    { kind: 'cargas', row: cargaRows[0] },
+    state,
+  );
+  assert.ok(vCarga);
+  assert.equal(vCarga.type, 'admin_movement');
+  assert.equal(getActorFromVoucher(vCarga), 'Josué Ojeda');
+  assert.match(getVoucherFilename(vCarga), /^X4SPORT_.*\.jpg$/);
+});
+
+test('resolveVoucherFromReportRow usa respaldo Jesús César (Admin) en registros históricos sin operador', () => {
+  const state = createInitialState();
+  state.sales = [
+    {
+      ...state.sales[0],
+      id: 'sale-legacy-01',
+      invoiceNumber: '#0010',
+      saleDate: '2026-10-01',
+      createdAt: '2026-10-01T10:00:00.000Z',
+      createdBy: undefined,
+      operatorName: undefined,
+      userName: undefined,
+      voided: false,
+    },
+  ];
+  state.inventoryAdjustments = [
+    {
+      id: 'adj-legacy-01',
+      skuId: 'sku-1',
+      modelLabel: 'Vinotinto 25/26',
+      version: 'Fans',
+      size: 'M',
+      previousStock: 10,
+      newStock: 9,
+      delta: -1,
+      fifoLossCost: 6,
+      adjustmentType: 'salida',
+      reason: 'Prenda de muestra',
+      userName: undefined as unknown as string,
+      createdAt: '2026-10-02T10:00:00.000Z',
+    },
+  ];
+
+  const saleRow = filterSalesReportRows(state, DEFAULT_REPORT_FILTERS).rows[0];
+  const vSale = resolveVoucherFromReportRow({ kind: 'ventas', row: saleRow }, state);
+  assert.ok(vSale);
+  assert.equal(getActorFromVoucher(vSale), LEGACY_VOUCHER_OPERATOR_FALLBACK);
+
+  const adjRow = filterAdjustmentsReportRows(state, DEFAULT_REPORT_FILTERS).rows[0];
+  const vAdj = resolveVoucherFromReportRow({ kind: 'ajustes', row: adjRow }, state);
+  assert.ok(vAdj);
+  assert.equal(getActorFromVoucher(vAdj), LEGACY_VOUCHER_OPERATOR_FALLBACK);
 });

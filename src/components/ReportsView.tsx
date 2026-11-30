@@ -10,6 +10,7 @@ import {
   FileText,
   Filter,
   PackageCheck,
+  Receipt,
   RotateCcw,
   Search,
   ShoppingBag,
@@ -19,6 +20,10 @@ import {
 import type { AppState, BrandIdentityConfig } from '../types/erp';
 import type { ERPUser } from '../utils/auth';
 import { formatUSD } from '../utils/finance';
+import {
+  resolveVoucherFromReportRow,
+  type ReportRowVoucherSource,
+} from '../utils/movementVoucherResolver';
 import {
   buildReportExcelSheetData,
   countActiveReportFilters,
@@ -35,7 +40,9 @@ import {
   type ReportSummaryTotals,
   type ReportType,
 } from '../utils/reports';
+import type { VoucherReceiptData } from '../utils/voucherBuilders';
 import { ReportDocumentModal } from './ReportDocumentModal';
+import { VoucherReceiptModal } from './VoucherReceiptModal';
 
 interface ReportsViewProps {
   state: AppState;
@@ -218,10 +225,18 @@ export function ReportsView({
   const [reportType, setReportType] = useState<ReportType>('ventas');
   const [filters, setFilters] = useState<ReportFilters>(DEFAULT_REPORT_FILTERS);
   const [isDocModalOpen, setIsDocModalOpen] = useState(false);
+  const [activeVoucher, setActiveVoucher] = useState<VoucherReceiptData | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  const handleOpenRowVoucher = (source: ReportRowVoucherSource) => {
+    const resolved = resolveVoucherFromReportRow(source, state);
+    if (resolved) {
+      setActiveVoucher(resolved);
+    }
+  };
 
   const activeTabMeta = useMemo(
     () => REPORT_TABS.find((t) => t.id === reportType) ?? REPORT_TABS[0],
@@ -847,12 +862,13 @@ export function ReportsView({
                   <th className="p-3">Vendedor</th>
                   <th className="p-3">Pago / Condición</th>
                   <th className="p-3 text-right">Total (USDT)</th>
+                  <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {salesResult.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="p-8 text-center text-slate-500">
+                    <td colSpan={9} className="p-8 text-center text-slate-500">
                       No se encontraron ventas con la combinación de filtros actual.
                     </td>
                   </tr>
@@ -900,6 +916,21 @@ export function ReportsView({
                       <td className="p-3 text-right font-mono-num font-bold text-emerald-400">
                         {formatUSD(r.subtotal)}
                       </td>
+                      <td className="p-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          data-testid={`btn-report-venta-jpg-${r.id}`}
+                          title="Abrir comprobante .JPG de esta factura"
+                          aria-label={`Ver comprobante .JPG de factura ${r.invoiceNumber}`}
+                          onClick={() =>
+                            handleOpenRowVoucher({ kind: 'ventas', row: r })
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                        >
+                          <Receipt className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          JPG
+                        </button>
+                      </td>
                     </tr>
                   ))
                 )}
@@ -923,12 +954,13 @@ export function ReportsView({
                   <th className="p-3 text-right">Landed Unit.</th>
                   <th className="p-3 text-right">Tasa USDT</th>
                   <th className="p-3 text-right">Total Landed (USDT)</th>
+                  <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {purchasesResult.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-slate-500">
+                    <td colSpan={8} className="p-8 text-center text-slate-500">
                       No se encontraron compras con la combinación de filtros actual.
                     </td>
                   </tr>
@@ -972,6 +1004,21 @@ export function ReportsView({
                       <td className="p-3 text-right font-mono-num font-bold text-blue-400">
                         {formatUSD(r.lineLandedTotal)}
                       </td>
+                      <td className="p-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          data-testid={`btn-report-compra-jpg-${r.id}`}
+                          title="Abrir comprobante .JPG del lote de compra"
+                          aria-label={`Ver comprobante .JPG de compra ${r.referenceName}`}
+                          onClick={() =>
+                            handleOpenRowVoucher({ kind: 'compras', row: r })
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                        >
+                          <Receipt className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          JPG
+                        </button>
+                      </td>
                     </tr>
                   ))
                 )}
@@ -995,47 +1042,77 @@ export function ReportsView({
                   <th className="p-3">Vendedores / Modelos</th>
                   <th className="p-3 text-right">CxC Pendiente</th>
                   <th className="p-3 text-right">Total Comprado (USDT)</th>
+                  <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {customersResult.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-slate-500">
+                    <td colSpan={8} className="p-8 text-center text-slate-500">
                       No se encontraron clientes con la combinación de filtros actual.
                     </td>
                   </tr>
                 ) : (
-                  customersResult.rows.map((r) => (
-                    <tr key={r.id} className="hover:bg-slate-800/40">
-                      <td className="p-3">
-                        <div className="font-bold text-white">{r.customerName}</div>
-                        <div className="text-[10px] text-slate-400">
-                          {r.phone} {r.social !== 'N/D' ? `· ${r.social}` : ''}
-                        </div>
-                      </td>
-                      <td className="p-3 text-slate-300">{r.city}</td>
-                      <td className="p-3 text-center font-mono-num text-slate-200">
-                        {r.purchasesCount}
-                      </td>
-                      <td className="p-3 text-center font-mono-num font-bold text-white">
-                        {r.unitsBought}
-                      </td>
-                      <td className="p-3">
-                        <div className="text-[11px] font-medium text-slate-200">
-                          {r.sellersSummary}
-                        </div>
-                        <div className="text-[10px] text-slate-400 truncate max-w-xs">
-                          {r.favoriteModels} · Últ: {r.lastPurchaseDate}
-                        </div>
-                      </td>
-                      <td className="p-3 text-right font-mono-num font-semibold text-amber-300">
-                        {r.pendingCxcUsd > 0 ? formatUSD(r.pendingCxcUsd) : '—'}
-                      </td>
-                      <td className="p-3 text-right font-mono-num font-bold text-emerald-400">
-                        {formatUSD(r.totalSpentUsd)}
-                      </td>
-                    </tr>
-                  ))
+                  customersResult.rows.map((r) => {
+                    const hasCustomerVoucher =
+                      r.purchasesCount > 0 ||
+                      r.pendingCxcUsd > 0 ||
+                      (state.settledReceivables ?? []).some(
+                        (sr) =>
+                          sr.debtor.trim().toLowerCase() ===
+                          r.customerName.trim().toLowerCase(),
+                      );
+                    return (
+                      <tr key={r.id} className="hover:bg-slate-800/40">
+                        <td className="p-3">
+                          <div className="font-bold text-white">{r.customerName}</div>
+                          <div className="text-[10px] text-slate-400">
+                            {r.phone} {r.social !== 'N/D' ? `· ${r.social}` : ''}
+                          </div>
+                        </td>
+                        <td className="p-3 text-slate-300">{r.city}</td>
+                        <td className="p-3 text-center font-mono-num text-slate-200">
+                          {r.purchasesCount}
+                        </td>
+                        <td className="p-3 text-center font-mono-num font-bold text-white">
+                          {r.unitsBought}
+                        </td>
+                        <td className="p-3">
+                          <div className="text-[11px] font-medium text-slate-200">
+                            {r.sellersSummary}
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate max-w-xs">
+                            {r.favoriteModels} · Últ: {r.lastPurchaseDate}
+                          </div>
+                        </td>
+                        <td className="p-3 text-right font-mono-num font-semibold text-amber-300">
+                          {r.pendingCxcUsd > 0 ? formatUSD(r.pendingCxcUsd) : '—'}
+                        </td>
+                        <td className="p-3 text-right font-mono-num font-bold text-emerald-400">
+                          {formatUSD(r.totalSpentUsd)}
+                        </td>
+                        <td className="p-3 text-right whitespace-nowrap">
+                          {hasCustomerVoucher ? (
+                            <button
+                              type="button"
+                              data-testid={`btn-report-cliente-jpg-${r.id}`}
+                              title="Abrir comprobante .JPG (CxC o última factura)"
+                              aria-label={`Ver comprobante .JPG de cliente ${r.customerName}`}
+                              onClick={() =>
+                                handleOpenRowVoucher({ kind: 'clientes', row: r })
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                            >
+                              <Receipt className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              JPG
+                            </button>
+                          ) : (
+                            <span className="text-slate-600">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1056,12 +1133,13 @@ export function ReportsView({
                   <th className="p-3">Reemplazo</th>
                   <th className="p-3">Motivo</th>
                   <th className="p-3 text-right">Diferencia (USDT)</th>
+                  <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {returnsResult.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="p-8 text-center text-slate-500">
+                    <td colSpan={7} className="p-8 text-center text-slate-500">
                       No se encontraron devoluciones o cambios con estos filtros.
                     </td>
                   </tr>
@@ -1105,6 +1183,21 @@ export function ReportsView({
                           ? `+${formatUSD(r.differenceUsd)}`
                           : formatUSD(r.differenceUsd)}
                       </td>
+                      <td className="p-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          data-testid={`btn-report-devolucion-jpg-${r.id}`}
+                          title="Abrir comprobante .JPG de esta devolución/cambio"
+                          aria-label={`Ver comprobante .JPG de ${r.type} ${r.invoiceNumber}`}
+                          onClick={() =>
+                            handleOpenRowVoucher({ kind: 'devoluciones', row: r })
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                        >
+                          <Receipt className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          JPG
+                        </button>
+                      </td>
                     </tr>
                   ))
                 )}
@@ -1128,12 +1221,13 @@ export function ReportsView({
                   <th className="p-3 text-right">Stock</th>
                   <th className="p-3 text-right">Merma FIFO</th>
                   <th className="p-3">Motivo / Responsable</th>
+                  <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {adjustmentsResult.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-slate-500">
+                    <td colSpan={8} className="p-8 text-center text-slate-500">
                       No se encontraron ajustes de inventario con estos filtros.
                     </td>
                   </tr>
@@ -1192,6 +1286,21 @@ export function ReportsView({
                           Responsable: {a.userName}
                         </div>
                       </td>
+                      <td className="p-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          data-testid={`btn-report-ajuste-jpg-${a.id}`}
+                          title="Abrir comprobante .JPG de este ajuste"
+                          aria-label={`Ver comprobante .JPG de ajuste ${a.modelLabel}`}
+                          onClick={() =>
+                            handleOpenRowVoucher({ kind: 'ajustes', row: a })
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                        >
+                          <Receipt className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          JPG
+                        </button>
+                      </td>
                     </tr>
                   ))
                 )}
@@ -1215,12 +1324,13 @@ export function ReportsView({
                   <th className="p-3">Contraparte / Vendedor</th>
                   <th className="p-3">Detalle</th>
                   <th className="p-3 text-right">Valor (USDT)</th>
+                  <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {movementsResult.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-slate-500">
+                    <td colSpan={8} className="p-8 text-center text-slate-500">
                       No hay salidas ni entradas de stock con estos filtros.
                     </td>
                   </tr>
@@ -1271,6 +1381,21 @@ export function ReportsView({
                       <td className="p-3 text-right font-mono-num font-semibold text-slate-200 whitespace-nowrap">
                         {formatUSD(m.amountUsd)}
                       </td>
+                      <td className="p-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          data-testid={`btn-report-movimiento-jpg-${m.id}`}
+                          title="Abrir comprobante .JPG de este movimiento"
+                          aria-label={`Ver comprobante .JPG de movimiento ${m.reference}`}
+                          onClick={() =>
+                            handleOpenRowVoucher({ kind: 'movimientos', row: m })
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                        >
+                          <Receipt className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          JPG
+                        </button>
+                      </td>
                     </tr>
                   ))
                 )}
@@ -1294,12 +1419,13 @@ export function ReportsView({
                   <th className="p-3 text-right">Ventas</th>
                   <th className="p-3 text-right">Stock Final</th>
                   <th className="p-3 text-right">Caja / Tasas</th>
+                  <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {bulkImportsResult.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-slate-500">
+                    <td colSpan={8} className="p-8 text-center text-slate-500">
                       No hay importaciones de Excel registradas en el historial. Al sincronizar un respaldo desde Configuración o Cargas Masivas aparecerá aquí.
                     </td>
                   </tr>
@@ -1351,6 +1477,21 @@ export function ReportsView({
                         <div className="text-[10px] text-slate-400">
                           USDT {b.usdtRate.toFixed(2)} · BCV {b.bcvRate.toFixed(2)}
                         </div>
+                      </td>
+                      <td className="p-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          data-testid={`btn-report-carga-jpg-${b.id}`}
+                          title="Abrir comprobante .JPG de esta carga masiva"
+                          aria-label={`Ver comprobante .JPG de carga ${b.fileName}`}
+                          onClick={() =>
+                            handleOpenRowVoucher({ kind: 'cargas', row: b })
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                        >
+                          <Receipt className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          JPG
+                        </button>
                       </td>
                     </tr>
                   ))
@@ -1456,6 +1597,12 @@ export function ReportsView({
         brandIdentity={brandIdentity}
         onExportExcel={handleExportExcel}
         onClose={() => setIsDocModalOpen(false)}
+      />
+
+      <VoucherReceiptModal
+        voucher={activeVoucher}
+        brandIdentity={brandIdentity}
+        onClose={() => setActiveVoucher(null)}
       />
     </div>
   );
