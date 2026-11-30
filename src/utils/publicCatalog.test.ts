@@ -910,7 +910,7 @@ test('Multi-item public cart enforces max stock per (modelKey + size) and syncs 
   assert.equal(emptied.length, 0);
 });
 
-test('calculatePublicCartTotals sums USD accurately and computes BCV official Bs equivalent', () => {
+test('calculatePublicCartTotals sums USD accurately and computes Bs equivalent using usdtRate', () => {
   const items: PublicCartItem[] = [
     {
       id: 'k1::M',
@@ -937,23 +937,25 @@ test('calculatePublicCartTotals sums USD accurately and computes BCV official Bs
     },
   ];
 
-  // 2 * 28 + 1 * 22.5 = 78.50 USD; 78.50 * 46.25 = 3630.625 -> 3630.63
-  const totalsWithBcv = calculatePublicCartTotals(items, 46.25);
-  assert.equal(totalsWithBcv.totalItems, 3);
-  assert.equal(totalsWithBcv.distinctLines, 2);
-  assert.equal(totalsWithBcv.totalUsd, 78.5);
-  assert.equal(totalsWithBcv.bcvRate, 46.25);
-  assert.equal(totalsWithBcv.totalBs, 3630.63);
+  // 2 * 28 + 1 * 22.5 = 78.50 USD; 78.50 * 54.25 USDT = 4258.625 -> 4258.63
+  const totalsWithUsdt = calculatePublicCartTotals(items, 54.25);
+  assert.equal(totalsWithUsdt.totalItems, 3);
+  assert.equal(totalsWithUsdt.distinctLines, 2);
+  assert.equal(totalsWithUsdt.totalUsd, 78.5);
+  assert.equal(totalsWithUsdt.usdtRate, 54.25);
+  assert.equal(totalsWithUsdt.totalBs, 4258.63);
+  assert.equal(totalsWithUsdt.comboEvaluation.usdtRate, 54.25);
+  assert.equal(totalsWithUsdt.comboEvaluation.subtotalFinalBs, 4258.63);
 
-  // When BCV rate is 0 or invalid, totalBs is null while totalUsd still computes
-  const totalsNoBcv = calculatePublicCartTotals(items, 0);
-  assert.equal(totalsNoBcv.totalItems, 3);
-  assert.equal(totalsNoBcv.totalUsd, 78.5);
-  assert.equal(totalsNoBcv.bcvRate, null);
-  assert.equal(totalsNoBcv.totalBs, null);
+  // When USDT rate is 0 or invalid, totalBs is null while totalUsd still computes
+  const totalsNoUsdt = calculatePublicCartTotals(items, 0);
+  assert.equal(totalsNoUsdt.totalItems, 3);
+  assert.equal(totalsNoUsdt.totalUsd, 78.5);
+  assert.equal(totalsNoUsdt.usdtRate, null);
+  assert.equal(totalsNoUsdt.totalBs, null);
 });
 
-test('buildWhatsAppMultiItemMessage formats numbered items, totals, BCV Bs, and optional customer fields', () => {
+test('buildWhatsAppMultiItemMessage formats numbered items, totals, USDT Bs, and omits BCV', () => {
   const items: PublicCartItem[] = [
     {
       id: 'k1::M',
@@ -982,7 +984,7 @@ test('buildWhatsAppMultiItemMessage formats numbered items, totals, BCV Bs, and 
 
   const msgWithClient = buildWhatsAppMultiItemMessage({
     items,
-    bcvRate: 50,
+    usdtRate: 52.5,
     customerName: 'Carlos Pérez',
     deliveryZone: 'Guacara',
   });
@@ -1006,37 +1008,41 @@ test('buildWhatsAppMultiItemMessage formats numbered items, totals, BCV Bs, and 
     true,
   );
   assert.equal(msgWithClient.includes('Total USD: $78.00 USD'), true);
-  assert.equal(msgWithClient.includes('Total en Bolívares (Tasa BCV'), true);
-  assert.equal(msgWithClient.includes('3.900,00'), true);
+  assert.equal(
+    msgWithClient.includes('Total en Bolívares (Tasa del día Bs. 52,50): Bs. 4.095,00'),
+    true,
+  );
+  assert.equal(/bcv/i.test(msgWithClient), false);
   assert.equal(msgWithClient.includes('Nombre: Carlos Pérez'), true);
   assert.equal(msgWithClient.includes('Ciudad / Entrega: Guacara'), true);
 
-  // Without optional fields or valid BCV rate: omits Name, Delivery Zone, and Bs line
+  // Without optional fields or valid USDT rate: omits Name, Delivery Zone, and Bs line
   const msgMinimal = buildWhatsAppMultiItemMessage({
     items: [items[1]],
-    bcvRate: 0,
+    usdtRate: 0,
     customerName: '   ',
     deliveryZone: '',
   });
   assert.equal(msgMinimal.includes('Total USD: $22.00 USD'), true);
   assert.equal(msgMinimal.includes('Total en Bolívares'), false);
+  assert.equal(/bcv/i.test(msgMinimal), false);
   assert.equal(msgMinimal.includes('Nombre:'), false);
   assert.equal(msgMinimal.includes('Ciudad / Entrega:'), false);
 
   // URL generation encodes full message and routes to turn advisor
   const linkInfo = buildCatalogMultiItemWhatsAppHref(0, {
     items,
-    bcvRate: 50,
+    usdtRate: 52.5,
   });
   assert.equal(linkInfo.advisor.waNumber, CATALOG_WHATSAPP_ADVISORS[0].waNumber);
   assert.equal(
     linkInfo.href.startsWith(`https://wa.me/${CATALOG_WHATSAPP_ADVISORS[0].waNumber}?text=`),
     true,
   );
-  assert.equal(
-    decodeURIComponent(linkInfo.href.split('?text=')[1]).includes('$78.00 USD'),
-    true,
-  );
+  const decodedMessage = decodeURIComponent(linkInfo.href.split('?text=')[1]);
+  assert.equal(decodedMessage.includes('$78.00 USD'), true);
+  assert.equal(decodedMessage.includes('Bs. 4.095,00'), true);
+  assert.equal(/bcv/i.test(decodedMessage), false);
 
   // Session storage roundtrip works cleanly
   const mem = createMemoryStorage();

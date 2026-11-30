@@ -1096,7 +1096,6 @@ export function PublicCatalogView({
   };
 
   const usdtRate = state.exchangeRates.usdt;
-  const bcvRate = state.exchangeRates.bcv;
   const catalogEnabled = state.catalogEnabled !== false;
 
   const teamGroups = useMemo(() => buildPublicCatalogGroups(state), [state]);
@@ -1139,15 +1138,15 @@ export function PublicCatalogView({
 
   const cartTotals = useMemo(
     () =>
-      calculatePublicCartTotals(cartItems, bcvRate, effectiveComboSettings),
-    [cartItems, bcvRate, effectiveComboSettings],
+      calculatePublicCartTotals(cartItems, usdtRate, effectiveComboSettings),
+    [cartItems, usdtRate, effectiveComboSettings],
   );
 
   const multiWhatsApp = useMemo(
     () =>
       buildCatalogMultiItemWhatsAppHref(waTurnIndex, {
         items: cartItems,
-        bcvRate,
+        usdtRate,
         customerName,
         deliveryZone,
         playerComboSettings: effectiveComboSettings,
@@ -1155,7 +1154,7 @@ export function PublicCatalogView({
     [
       waTurnIndex,
       cartItems,
-      bcvRate,
+      usdtRate,
       customerName,
       deliveryZone,
       effectiveComboSettings,
@@ -1669,7 +1668,7 @@ export function PublicCatalogView({
                   )}
                   {cartTotals.totalBs !== null && (
                     <span className="hidden font-mono-num text-xs text-slate-400 sm:inline">
-                      · {formatVES(cartTotals.totalBs)} (BCV)
+                      · {formatVES(cartTotals.totalBs)}
                     </span>
                   )}
                 </div>
@@ -1960,10 +1959,10 @@ export function PublicCatalogView({
                     {formatUSD(cartTotals.totalUsd)} USD
                   </span>
                 </div>
-                {cartTotals.totalBs !== null && cartTotals.bcvRate !== null ? (
+                {cartTotals.totalBs !== null && cartTotals.usdtRate !== null ? (
                   <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-slate-800/80 pt-1.5">
                     <span className="text-[11px] text-slate-400">
-                      Equivalente Tasa BCV oficial ({formatVES(cartTotals.bcvRate)})
+                      Equivalente en Bolívares (Tasa del día: {formatVES(cartTotals.usdtRate)})
                     </span>
                     <span
                       data-testid="cart-modal-total-bs"
@@ -1974,7 +1973,7 @@ export function PublicCatalogView({
                   </div>
                 ) : (
                   <p className="text-[11px] text-amber-300">
-                    Equivalente en Bolívares (Tasa BCV) en actualización.
+                    Equivalente en Bolívares (Tasa del día) en actualización.
                   </p>
                 )}
               </div>

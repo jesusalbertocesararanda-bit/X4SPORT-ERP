@@ -1615,7 +1615,7 @@ export interface PublicCartTotals {
   totalUsd: number;
   totalSavingsUsd: number;
   totalBs: number | null;
-  bcvRate: number | null;
+  usdtRate: number | null;
   isPlayerComboActive: boolean;
   totalPlayerUnits: number;
   missingForPlayerCombo: number;
@@ -1624,7 +1624,7 @@ export interface PublicCartTotals {
 
 export interface BuildWhatsAppMultiItemMessageInput {
   items: PublicCartItem[];
-  bcvRate?: number | null;
+  usdtRate?: number | null;
   customerName?: string;
   deliveryZone?: string;
   playerComboSettings?: PlayerComboSettings;
@@ -1797,7 +1797,7 @@ export function syncPublicCartWithCatalogGroups(
 
 export function calculatePublicCartTotals(
   items: PublicCartItem[],
-  bcvRate?: number | null,
+  usdtRate?: number | null,
   playerComboSettings?: PlayerComboSettings,
 ): PublicCartTotals {
   const activeItems = items.filter((item) => {
@@ -1810,6 +1810,7 @@ export function calculatePublicCartTotals(
   const comboEvaluation = calculatePlayerComboCart(
     activeItems,
     playerComboSettings ?? DEFAULT_PLAYER_COMBO_SETTINGS,
+    usdtRate,
   );
 
   let totalItems = 0;
@@ -1818,8 +1819,8 @@ export function calculatePublicCartTotals(
   }
 
   const totalUsd = comboEvaluation.subtotalFinalUsd;
-  const validBcv = isRateValid(bcvRate) ? bcvRate : null;
-  const totalBs = validBcv !== null ? round2(totalUsd * validBcv) : null;
+  const validUsdt = isRateValid(usdtRate) ? usdtRate : null;
+  const totalBs = validUsdt !== null ? round2(totalUsd * validUsdt) : null;
 
   return {
     totalItems,
@@ -1828,7 +1829,7 @@ export function calculatePublicCartTotals(
     totalUsd,
     totalSavingsUsd: comboEvaluation.totalSavingsUsd,
     totalBs,
-    bcvRate: validBcv,
+    usdtRate: validUsdt,
     isPlayerComboActive: comboEvaluation.isComboActive,
     totalPlayerUnits: comboEvaluation.totalPlayerUnits,
     missingForPlayerCombo: comboEvaluation.missingForCombo,
@@ -1838,7 +1839,7 @@ export function calculatePublicCartTotals(
 
 export function buildWhatsAppMultiItemMessage({
   items,
-  bcvRate,
+  usdtRate,
   customerName,
   deliveryZone,
   playerComboSettings,
@@ -1848,7 +1849,7 @@ export function buildWhatsAppMultiItemMessage({
   );
   const totals = calculatePublicCartTotals(
     activeItems,
-    bcvRate,
+    usdtRate,
     playerComboSettings,
   );
   const { minPlayerQty, promoUnitPriceUsd } = totals.comboEvaluation.settings;
@@ -1882,9 +1883,9 @@ export function buildWhatsAppMultiItemMessage({
     );
   }
   lines.push(`Total USD: ${formatUSD(totals.totalUsd)} USD`);
-  if (totals.totalBs !== null && totals.bcvRate !== null) {
+  if (totals.totalBs !== null && totals.usdtRate !== null) {
     lines.push(
-      `Total en Bolívares (Tasa BCV ${formatVES(totals.bcvRate)}): ${formatVES(totals.totalBs)}`,
+      `Total en Bolívares (Tasa del día ${formatVES(totals.usdtRate)}): ${formatVES(totals.totalBs)}`,
     );
   }
 

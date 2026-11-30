@@ -139,7 +139,7 @@ test('3 Player + 1 Retro descuenta SOLO las 3 Player ($45) y mantiene Retro a pr
   assert.equal(result.totalSavingsUsd, 40);
 });
 
-test('PublicCatalog totals y mensaje WhatsApp aplican Promo 3+ Player con ahorro y BCV', () => {
+test('PublicCatalog totals y mensaje WhatsApp aplican Promo 3+ Player con ahorro y Tasa USDT sin BCV', () => {
   const cartItems: PublicCartItem[] = [
     {
       id: 'k1::M',
@@ -168,7 +168,7 @@ test('PublicCatalog totals y mensaje WhatsApp aplican Promo 3+ Player con ahorro
 
   const totals = calculatePublicCartTotals(
     cartItems,
-    50,
+    55,
     DEFAULT_PLAYER_COMBO_SETTINGS,
   );
   assert.equal(totals.isPlayerComboActive, true);
@@ -176,11 +176,13 @@ test('PublicCatalog totals y mensaje WhatsApp aplican Promo 3+ Player con ahorro
   assert.equal(totals.subtotalOriginalUsd, 116);
   assert.equal(totals.totalUsd, 77); // 3 * 15 + 32 = 77
   assert.equal(totals.totalSavingsUsd, 39);
-  assert.equal(totals.totalBs, 3850);
+  assert.equal(totals.usdtRate, 55);
+  assert.equal(totals.totalBs, 4235);
+  assert.equal(totals.comboEvaluation.subtotalFinalBs, 4235);
 
   const msg = buildWhatsAppMultiItemMessage({
     items: cartItems,
-    bcvRate: 50,
+    usdtRate: 55,
     customerName: 'Luis Méndez',
     deliveryZone: 'Valencia',
     playerComboSettings: DEFAULT_PLAYER_COMBO_SETTINGS,
@@ -192,7 +194,11 @@ test('PublicCatalog totals y mensaje WhatsApp aplican Promo 3+ Player con ahorro
   assert.equal(msg.includes('Ahorro aplicado'), true);
   assert.equal(msg.includes('-$39.00 USD'), true);
   assert.equal(msg.includes('Total USD: $77.00 USD'), true);
-  assert.equal(msg.includes('3.850,00'), true);
+  assert.equal(
+    msg.includes('Total en Bolívares (Tasa del día Bs. 55,00): Bs. 4.235,00'),
+    true,
+  );
+  assert.equal(/bcv/i.test(msg), false);
 });
 
 test('evaluateSaleMarginFloor calcula FIFO más antiguo primero, comisión 4% vs 0% y semáforo Verde/Ámbar/Rojo', () => {

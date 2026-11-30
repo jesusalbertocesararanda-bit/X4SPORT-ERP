@@ -102,6 +102,8 @@ export interface PlayerComboCartEvaluation<
   subtotalOriginalUsd: number;
   subtotalFinalUsd: number;
   totalSavingsUsd: number;
+  usdtRate: number | null;
+  subtotalFinalBs: number | null;
 }
 
 export function calculatePlayerComboCart<
@@ -109,6 +111,7 @@ export function calculatePlayerComboCart<
 >(
   items: T[],
   settingsInput?: Partial<PlayerComboSettings> | null,
+  usdtRate?: number | null,
 ): PlayerComboCartEvaluation<T> {
   const settings = normalizePlayerComboSettings(settingsInput);
 
@@ -177,6 +180,12 @@ export function calculatePlayerComboCart<
   const totalSavingsUsd = round2(
     Math.max(0, subtotalOriginalUsd - subtotalFinalUsd),
   );
+  const validUsdtRate =
+    typeof usdtRate === 'number' && Number.isFinite(usdtRate) && usdtRate > 0
+      ? usdtRate
+      : null;
+  const subtotalFinalBs =
+    validUsdtRate !== null ? round2(subtotalFinalUsd * validUsdtRate) : null;
 
   return {
     settings,
@@ -187,6 +196,8 @@ export function calculatePlayerComboCart<
     subtotalOriginalUsd,
     subtotalFinalUsd,
     totalSavingsUsd,
+    usdtRate: validUsdtRate,
+    subtotalFinalBs,
   };
 }
 
