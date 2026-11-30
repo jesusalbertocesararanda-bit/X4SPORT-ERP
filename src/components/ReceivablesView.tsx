@@ -33,6 +33,11 @@ import {
   type VoucherReceiptData,
 } from '../utils/voucherBuilders';
 import { VoucherReceiptModal } from './VoucherReceiptModal';
+import { TransactionConfirmModal } from './TransactionConfirmModal';
+import {
+  formatConfirmUsdt,
+  type TransactionConfirmRequest,
+} from '../utils/transactionConfirm';
 
 interface ReceivablesViewProps {
   state: AppState;
@@ -113,6 +118,11 @@ export function ReceivablesView({
     Record<string, boolean>
   >({});
   const [isSubmittingId, setIsSubmittingId] = useState<string | null>(null);
+  const [pendingConfirmCollection, setPendingConfirmCollection] = useState<{
+    rec: ReceivableItem;
+    partialAmount?: number;
+    request: TransactionConfirmRequest;
+  } | null>(null);
   const [activeVoucher, setActiveVoucher] =
     useState<VoucherReceiptData | null>(null);
   const [pendingDeletePayment, setPendingDeletePayment] = useState<{
@@ -270,6 +280,55 @@ export function ReceivablesView({
     } finally {
       setIsDeletingPayment(false);
     }
+  };
+
+  const handleRequestCollection = (
+    rec: ReceivableItem,
+    partialAmount?: number,
+  ) => {
+    if (isSubmittingId) return;
+    setFeedback(null);
+
+    if (partialAmount !== undefined) {
+      const cleanPartial = round2(partialAmount);
+      if (!Number.isFinite(cleanPartial) || cleanPartial <= 0) {
+        setFeedback({
+          type: 'error',
+          text: 'Ingresa un monto de abono válido mayor a $0.00.',
+        });
+        return;
+      }
+      if (cleanPartial > round2(rec.amount + 0.001)) {
+        setFeedback({
+          type: 'error',
+          text: `El abono no puede superar el saldo pendiente (${formatUSD(rec.amount)}).`,
+        });
+        return;
+      }
+    }
+
+    const payAmount =
+      partialAmount !== undefined ? round2(partialAmount) : round2(rec.amount);
+    const isPartial =
+      partialAmount !== undefined && payAmount < round2(rec.amount - 0.009);
+    const invoiceLabel = resolveInvoiceNumber(state, rec);
+
+    setPendingConfirmCollection({
+      rec,
+      partialAmount,
+      request: {
+        title: isPartial ? '¿Confirmar Abono CxC?' : '¿Confirmar Cobro CxC?',
+        detail: `${rec.debtor} · ${invoiceLabel} · ${collectionMethod}`,
+        subDetail: isPartial
+          ? `Saldo actual: ${formatUSD(rec.amount)} · Resta tras abono: ${formatUSD(
+              round2(Math.max(0, rec.amount - payAmount)),
+            )}`
+          : `Liquidación total de la cuenta pendiente`,
+        amountLabel: formatConfirmUsdt(payAmount, 'plus'),
+        tone: 'emerald',
+        confirmLabel: isPartial ? 'Confirmar Abono' : 'Confirmar Cobro',
+      },
+    });
   };
 
   const handleProcessCollection = async (
@@ -700,7 +759,7 @@ export function ReceivablesView({
                         type="button"
                         data-testid={`btn-liquidar-${rec.id}`}
                         disabled={isBusy}
-                        onClick={() => void handleProcessCollection(rec)}
+                        onClick={() => handleRequestCollection(rec)}
                         aria-label={`Cobrar total ${formatUSD(rec.amount)} a ${rec.debtor}`}
                         className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:opacity-60 whitespace-nowrap"
                       >
@@ -724,10 +783,7 @@ export function ReceivablesView({
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
-                        void handleProcessCollection(
-                          rec,
-                          Number(abonoAmountInput),
-                        );
+                        handleRequestCollection(rec, Number(abonoAmountInput));
                       }}
                       className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#080E1C] p-2.5"
                     >
@@ -907,6 +963,24 @@ export function ReceivablesView({
           </div>
         </div>
       )}
+
+      <TransactionConfirmModal
+        isOpen={Boolean(pendingConfirmCollection)}
+        title={pendingConfirmCollection?.request.title ?? '¿Confirmar Cobro CxC?'}
+        detail={pendingConfirmCollection?.request.detail ?? ''}
+        subDetail={pendingConfirmCollection?.request.subDetail}
+        amountLabel={pendingConfirmCollection?.request.amountLabel ?? '$0.00 USDT'}
+        tone={pendingConfirmCollection?.request.tone ?? 'emerald'}
+        confirmLabel={pendingConfirmCollection?.request.confirmLabel ?? 'Confirmar'}
+        isLoading={Boolean(isSubmittingId)}
+        onConfirm={() => {
+          if (!pendingConfirmCollection) return;
+          const target = pendingConfirmCollection;
+          setPendingConfirmCollection(null);
+          void handleProcessCollection(target.rec, target.partialAmount);
+        }}
+        onCancel={() => setPendingConfirmCollection(null)}
+      />
 
       <VoucherReceiptModal
         voucher={activeVoucher}

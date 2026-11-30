@@ -77,6 +77,11 @@ import {
   renderSaleReceiptJpgDataUrl,
 } from '../utils/receiptJpg';
 import { GoogleCalendarBanner } from './GoogleCalendarBanner';
+import { TransactionConfirmModal } from './TransactionConfirmModal';
+import {
+  formatConfirmUsdt,
+  type TransactionConfirmRequest,
+} from '../utils/transactionConfirm';
 
 interface SalesViewProps {
   state: AppState;
@@ -234,6 +239,8 @@ export function SalesView({
   const customerBoxRef = useRef<HTMLDivElement | null>(null);
 
   const [isSubmittingSale, setIsSubmittingSale] = useState<boolean>(false);
+  const [confirmSaleRequest, setConfirmSaleRequest] =
+    useState<TransactionConfirmRequest | null>(null);
   const [draftOpId, setDraftOpId] = useState<string>(() => createDraftOpId());
   const [pendingCalendarSale, setPendingCalendarSale] =
     useState<SaleRecord | null>(null);
@@ -762,6 +769,71 @@ export function SalesView({
     paymentStatus === 'Pendiente'
       ? round2(Math.max(0, cartTotals.totalAmount - effectivePaidAmount))
       : 0;
+
+  const handleRequestConfirmSale = () => {
+    if (isSubmittingSale) return;
+    setFeedback(null);
+    setPendingCalendarSale(null);
+
+    if (cart.length === 0) {
+      setFeedback({
+        type: 'error',
+        text: 'Agrega al menos un producto al carrito antes de registrar la venta.',
+      });
+      return;
+    }
+
+    if (!saleDate.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(saleDate.trim())) {
+      setFeedback({
+        type: 'error',
+        text: 'Selecciona una fecha válida para la venta.',
+      });
+      return;
+    }
+
+    if (paymentStatus === 'Pendiente') {
+      const parsedPaid = round2(Number(paidAmountInput) || 0);
+      if (parsedPaid < 0) {
+        setFeedback({
+          type: 'error',
+          text: 'El monto pagado inicial no puede ser negativo.',
+        });
+        return;
+      }
+      if (parsedPaid >= round2(cartTotals.totalAmount - 0.009)) {
+        setFeedback({
+          type: 'error',
+          text: 'El monto pagado cubre el 100% de la venta; cambia la condición a Contado.',
+        });
+        return;
+      }
+    }
+
+    const effectiveMethod: PaymentMethod =
+      paymentStatus === 'Pendiente' && paymentMethod === 'Pago Mixto'
+        ? 'Efectivo ($)'
+        : paymentMethod;
+    const summaryCount = cartTotals.totalUnits;
+    const summaryTotal = cartTotals.totalAmount;
+    const cleanCustomer = customerName.trim() || 'Cliente Mostrador';
+    const conditionText =
+      paymentStatus === 'Pendiente'
+        ? `Crédito CxC (Abono ${formatUSD(effectivePaidAmount)} · Resta ${formatUSD(
+            round2(summaryTotal - effectivePaidAmount),
+          )})`
+        : `Contado (${effectiveMethod})`;
+
+    setConfirmSaleRequest({
+      title: '¿Confirmar Venta?',
+      detail: `${cleanCustomer} · ${summaryCount} ${
+        summaryCount === 1 ? 'prenda' : 'prendas'
+      } · Vendedor: ${seller}`,
+      subDetail: `Condición: ${conditionText}`,
+      amountLabel: formatConfirmUsdt(summaryTotal, 'plus'),
+      tone: 'emerald',
+      confirmLabel: 'Confirmar Venta',
+    });
+  };
 
   const handleConfirmTotalSale = async () => {
     if (isSubmittingSale) return;
@@ -2282,7 +2354,7 @@ export function SalesView({
                   <button
                     type="button"
                     data-testid="btn-confirm-total-sale"
-                    onClick={() => void handleConfirmTotalSale()}
+                    onClick={handleRequestConfirmSale}
                     disabled={cart.length === 0 || isSubmittingSale}
                     className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-500 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
                   >
@@ -3081,6 +3153,21 @@ export function SalesView({
           </form>
         </div>
       )}
+      <TransactionConfirmModal
+        isOpen={Boolean(confirmSaleRequest)}
+        title={confirmSaleRequest?.title ?? '¿Confirmar Venta?'}
+        detail={confirmSaleRequest?.detail ?? ''}
+        subDetail={confirmSaleRequest?.subDetail}
+        amountLabel={confirmSaleRequest?.amountLabel ?? '$0.00 USDT'}
+        tone={confirmSaleRequest?.tone ?? 'emerald'}
+        confirmLabel={confirmSaleRequest?.confirmLabel ?? 'Confirmar'}
+        isLoading={isSubmittingSale}
+        onConfirm={() => {
+          setConfirmSaleRequest(null);
+          void handleConfirmTotalSale();
+        }}
+        onCancel={() => setConfirmSaleRequest(null)}
+      />
     </div>
   );
 }

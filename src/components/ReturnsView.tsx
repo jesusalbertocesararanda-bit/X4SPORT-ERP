@@ -32,6 +32,11 @@ import {
   type VoucherReceiptData,
 } from '../utils/voucherBuilders';
 import { VoucherReceiptModal } from './VoucherReceiptModal';
+import { TransactionConfirmModal } from './TransactionConfirmModal';
+import {
+  formatConfirmUsdt,
+  type TransactionConfirmRequest,
+} from '../utils/transactionConfirm';
 
 interface ReturnsViewProps {
   state: AppState;
@@ -102,6 +107,8 @@ export function ReturnsView({
   const [reason, setReason] = useState<string>('');
   const [customerName, setCustomerName] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [confirmReturnRequest, setConfirmReturnRequest] =
+    useState<TransactionConfirmRequest | null>(null);
   const [draftOpId, setDraftOpId] = useState<string>(() => createReturnOpId());
   const [activeVoucher, setActiveVoucher] =
     useState<VoucherReceiptData | null>(null);
@@ -254,7 +261,7 @@ export function ReturnsView({
 
   const differenceUsd = round2(replacementTotal - returnedTotal);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleRequestSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
     setFeedback(null);
@@ -267,6 +274,75 @@ export function ReturnsView({
       return;
     }
 
+    if (parsedRetQty < 1 || parsedRetPrice <= 0) {
+      setFeedback({
+        type: 'error',
+        text: 'Verifica la cantidad y el precio unitario de la prenda devuelta.',
+      });
+      return;
+    }
+
+    if (
+      operationType === 'Cambio' &&
+      (!effectiveReplacementSkuId || parsedRepQty < 1)
+    ) {
+      setFeedback({
+        type: 'error',
+        text: 'Selecciona una prenda de reemplazo con stock y cantidad válida.',
+      });
+      return;
+    }
+
+    const returnedMeta = allCatalogSkus.find(
+      (s) => s.id === effectiveReturnedSkuId,
+    );
+    const returnedLabel = `${returnedMeta?.model ?? 'Prenda'} (${
+      returnedMeta?.size ?? ''
+    }) × ${parsedRetQty}`;
+    const invoicePrefix = selectedSale?.invoiceNumber
+      ? `${selectedSale.invoiceNumber} · `
+      : '';
+    const cleanCustomer =
+      customerName.trim() || selectedSale?.customerName || 'Cliente Mostrador';
+
+    if (operationType === 'Cambio') {
+      const replacementLabel = `${activeReplacementSku?.model ?? 'Reemplazo'} (${
+        activeReplacementSku?.size ?? ''
+      }) × ${parsedRepQty}`;
+      const diffNote =
+        differenceUsd > 0
+          ? 'Diferencia a cobrar'
+          : differenceUsd < 0
+            ? 'Diferencia a reembolsar'
+            : 'Cambio parejo ($0.00)';
+      setConfirmReturnRequest({
+        title: '¿Confirmar Cambio?',
+        detail: `ENTRA: ${returnedLabel} → SALE: ${replacementLabel}`,
+        subDetail: `${invoicePrefix}${cleanCustomer} · ${diffNote} · ${paymentMethod}`,
+        amountLabel:
+          differenceUsd > 0
+            ? formatConfirmUsdt(differenceUsd, 'plus')
+            : differenceUsd < 0
+              ? formatConfirmUsdt(Math.abs(differenceUsd), 'minus')
+              : '$0.00 USDT',
+        tone: 'sky',
+        confirmLabel: 'Confirmar Cambio',
+      });
+    } else {
+      setConfirmReturnRequest({
+        title: '¿Confirmar Devolución?',
+        detail: `${invoicePrefix}${returnedLabel}`,
+        subDetail: `Cliente: ${cleanCustomer} · Reembolso vía ${paymentMethod}`,
+        amountLabel: formatConfirmUsdt(Math.abs(differenceUsd), 'minus'),
+        tone: 'amber',
+        confirmLabel: 'Confirmar Devolución',
+      });
+    }
+  };
+
+  const executeConfirmedReturn = async () => {
+    if (isSubmitting || !effectiveReturnedSkuId) return;
+    setFeedback(null);
     setIsSubmitting(true);
     try {
       const res = await Promise.resolve(
@@ -439,7 +515,7 @@ export function ReturnsView({
             No hay modelos registrados en inventario todavía. Registra una compra para habilitar devoluciones y cambios.
           </div>
         ) : (
-          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-5">
+          <form onSubmit={handleRequestSubmit} className="space-y-5">
             {/* Buscador inteligente de venta original */}
             <div className="rounded-xl border border-slate-800 bg-[#080E1C] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1048,6 +1124,22 @@ export function ReturnsView({
           </div>
         )}
       </section>
+
+      <TransactionConfirmModal
+        isOpen={Boolean(confirmReturnRequest)}
+        title={confirmReturnRequest?.title ?? '¿Confirmar Operación?'}
+        detail={confirmReturnRequest?.detail ?? ''}
+        subDetail={confirmReturnRequest?.subDetail}
+        amountLabel={confirmReturnRequest?.amountLabel ?? '$0.00 USDT'}
+        tone={confirmReturnRequest?.tone ?? 'sky'}
+        confirmLabel={confirmReturnRequest?.confirmLabel ?? 'Confirmar'}
+        isLoading={isSubmitting}
+        onConfirm={() => {
+          setConfirmReturnRequest(null);
+          void executeConfirmedReturn();
+        }}
+        onCancel={() => setConfirmReturnRequest(null)}
+      />
 
       <VoucherReceiptModal
         voucher={activeVoucher}

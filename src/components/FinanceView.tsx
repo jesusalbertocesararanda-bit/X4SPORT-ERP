@@ -62,6 +62,11 @@ import {
   type VoucherReceiptData,
 } from '../utils/voucherBuilders';
 import { VoucherReceiptModal } from './VoucherReceiptModal';
+import { TransactionConfirmModal } from './TransactionConfirmModal';
+import {
+  formatConfirmUsdt,
+  type TransactionConfirmRequest,
+} from '../utils/transactionConfirm';
 
 interface FinanceViewProps {
   state: AppState;
@@ -269,6 +274,16 @@ export function FinanceView({
   );
   const [modalReconcileReason, setModalReconcileReason] = useState('');
 
+  const [showAllMovements, setShowAllMovements] = useState(false);
+  const [activeVoucher, setActiveVoucher] =
+    useState<VoucherReceiptData | null>(null);
+  const [isProcessingConfirmAction, setIsProcessingConfirmAction] =
+    useState(false);
+  const [pendingFinanceConfirm, setPendingFinanceConfirm] = useState<{
+    request: TransactionConfirmRequest;
+    run: () => Promise<void>;
+  } | null>(null);
+
   useEffect(() => {
     setCountedCashInput(state.cashOnHand.toFixed(2));
     if (!isArqueoModalOpen) {
@@ -277,7 +292,7 @@ export function FinanceView({
   }, [state.cashOnHand, isArqueoModalOpen]);
 
   useEffect(() => {
-    if (!isArqueoModalOpen) return;
+    if (!isArqueoModalOpen || pendingFinanceConfirm) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsArqueoModalOpen(false);
@@ -285,11 +300,7 @@ export function FinanceView({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isArqueoModalOpen]);
-
-  const [showAllMovements, setShowAllMovements] = useState(false);
-  const [activeVoucher, setActiveVoucher] =
-    useState<VoucherReceiptData | null>(null);
+  }, [isArqueoModalOpen, pendingFinanceConfirm]);
 
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
@@ -427,7 +438,7 @@ export function FinanceView({
     return found ?? 'Socio X4SPORT';
   };
 
-  const handleCollect = async (
+  const executeCollect = async (
     id: string,
     debtor: string,
     amount: number,
@@ -478,7 +489,53 @@ export function FinanceView({
     }
   };
 
-  const handleReinvest = async (partner: PartnerName, amount: number) => {
+  const handleCollect = (
+    id: string,
+    debtor: string,
+    amount: number,
+    partialAmount?: number,
+  ) => {
+    if (isProcessingConfirmAction) return;
+    setFeedback(null);
+    if (partialAmount !== undefined) {
+      const cleanPartial = round2(partialAmount);
+      if (!Number.isFinite(cleanPartial) || cleanPartial <= 0) {
+        setFeedback({
+          type: 'error',
+          text: 'Ingresa un monto de abono válido mayor a $0.00.',
+        });
+        return;
+      }
+      if (cleanPartial > round2(amount + 0.001)) {
+        setFeedback({
+          type: 'error',
+          text: `El abono no puede superar el saldo pendiente (${formatUSD(amount)}).`,
+        });
+        return;
+      }
+    }
+    const payAmount =
+      partialAmount !== undefined ? round2(partialAmount) : round2(amount);
+    const isPartial =
+      partialAmount !== undefined && payAmount < round2(amount - 0.009);
+    setPendingFinanceConfirm({
+      request: {
+        title: isPartial ? '¿Confirmar Abono CxC?' : '¿Confirmar Cobro CxC?',
+        detail: `${debtor} · ${collectionMethod}`,
+        subDetail: isPartial
+          ? `Saldo pendiente: ${formatUSD(amount)} · Resta: ${formatUSD(
+              round2(Math.max(0, amount - payAmount)),
+            )}`
+          : 'Liquidación total de cuenta por cobrar',
+        amountLabel: formatConfirmUsdt(payAmount, 'plus'),
+        tone: 'emerald',
+        confirmLabel: isPartial ? 'Confirmar Abono' : 'Confirmar Cobro',
+      },
+      run: () => executeCollect(id, debtor, amount, partialAmount),
+    });
+  };
+
+  const executeReinvest = async (partner: PartnerName, amount: number) => {
     const res = await Promise.resolve(onReinvestDividends(partner));
     if (!res.ok) {
       setFeedback({ type: 'error', text: res.error ?? 'No se pudo reinvertir.' });
@@ -504,7 +561,23 @@ export function FinanceView({
     });
   };
 
-  const handleWithdrawDividend = async (partner: PartnerName, amount: number) => {
+  const handleReinvest = (partner: PartnerName, amount: number) => {
+    if (isProcessingConfirmAction || amount <= 0) return;
+    setFeedback(null);
+    setPendingFinanceConfirm({
+      request: {
+        title: '¿Confirmar Reinversión?',
+        detail: `Socio: ${partner} → Fondo de Reinversión ${effectiveMatrixParams.growthReinvestmentPct}%`,
+        subDetail: 'Capitaliza dividendos acumulados sin salida de caja física',
+        amountLabel: formatConfirmUsdt(amount, 'plus'),
+        tone: 'emerald',
+        confirmLabel: 'Confirmar Reinversión',
+      },
+      run: () => executeReinvest(partner, amount),
+    });
+  };
+
+  const executeWithdrawDividend = async (partner: PartnerName, amount: number) => {
     if (!onWithdrawDividends) return;
     const prevPartnerBalance = round2(state.funds.dividendsByPartner[partner] ?? amount);
     const res = await Promise.resolve(onWithdrawDividends(partner, amount));
@@ -536,6 +609,22 @@ export function FinanceView({
     });
   };
 
+  const handleWithdrawDividend = (partner: PartnerName, amount: number) => {
+    if (!onWithdrawDividends || isProcessingConfirmAction || amount <= 0) return;
+    setFeedback(null);
+    setPendingFinanceConfirm({
+      request: {
+        title: '¿Confirmar Pago a Socio?',
+        detail: `Beneficiario: ${partner} · Retiro de Dividendos`,
+        subDetail: 'Se descontará del Efectivo Físico en Caja y del saldo del socio',
+        amountLabel: formatConfirmUsdt(amount, 'minus'),
+        tone: 'amber',
+        confirmLabel: 'Confirmar Pago',
+      },
+      run: () => executeWithdrawDividend(partner, amount),
+    });
+  };
+
   const handleSyncFreeCash = async () => {
     if (!onSyncFreeCashToFunds) return;
     const res = await Promise.resolve(onSyncFreeCashToFunds());
@@ -563,8 +652,7 @@ export function FinanceView({
     }
   };
 
-  const handleExpenseSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeExpenseSubmit = async () => {
     setFeedback(null);
     const parsedAmount = Number(expenseAmount);
     const cleanConcept = expenseConcept.trim();
@@ -621,8 +709,40 @@ export function FinanceView({
     });
   };
 
-  const handleCapitalInjectionSubmit = async (e: React.FormEvent) => {
+  const handleExpenseSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isProcessingConfirmAction) return;
+    setFeedback(null);
+    const parsedAmount = round2(Number(expenseAmount));
+    const cleanConcept = expenseConcept.trim();
+    if (!cleanConcept) {
+      setFeedback({
+        type: 'error',
+        text: 'Ingresa el concepto del gasto operativo.',
+      });
+      return;
+    }
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setFeedback({
+        type: 'error',
+        text: 'Ingresa un monto de gasto válido mayor a $0.00.',
+      });
+      return;
+    }
+    setPendingFinanceConfirm({
+      request: {
+        title: '¿Confirmar Gasto Operativo?',
+        detail: `${cleanConcept} · ${expenseCategory}`,
+        subDetail: `Vía: ${expenseMethod} · Se descontará de caja y fondos`,
+        amountLabel: formatConfirmUsdt(parsedAmount, 'minus'),
+        tone: 'red',
+        confirmLabel: 'Confirmar Gasto',
+      },
+      run: () => executeExpenseSubmit(),
+    });
+  };
+
+  const executeCapitalInjectionSubmit = async () => {
     setFeedback(null);
     const parsedAmount = Number(injAmount);
     const cleanContributor = injContributor.trim();
@@ -669,6 +789,39 @@ export function FinanceView({
     setFeedback({
       type: 'success',
       text: `Inyección de ${formatUSD(parsedAmount)} (${cleanContributor}) conciliada en caja operativa sin alterar el costo FIFO de inventario.`,
+    });
+  };
+
+  const handleCapitalInjectionSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isProcessingConfirmAction) return;
+    setFeedback(null);
+    const parsedAmount = round2(Number(injAmount));
+    const cleanContributor = injContributor.trim() || 'Capital Externo';
+    const cleanConcept = injConcept.trim() || 'Inyección de liquidez';
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setFeedback({
+        type: 'error',
+        text: 'Ingresa un monto de inyección válido mayor a $0.00.',
+      });
+      return;
+    }
+    const destLabel =
+      injDestination === 'growthReinvestment'
+        ? 'Caja + Fondo Reinversión'
+        : injDestination === 'operatingFund'
+          ? 'Caja + Fondo Operativo 10%'
+          : 'Solo Caja Operativa';
+    setPendingFinanceConfirm({
+      request: {
+        title: '¿Confirmar Inyección de Capital?',
+        detail: `${cleanContributor} · ${cleanConcept}`,
+        subDetail: `Destino: ${destLabel} · Método: ${injMethod}`,
+        amountLabel: formatConfirmUsdt(parsedAmount, 'plus'),
+        tone: 'emerald',
+        confirmLabel: 'Confirmar Inyección',
+      },
+      run: () => executeCapitalInjectionSubmit(),
     });
   };
 
@@ -2509,6 +2662,27 @@ export function FinanceView({
           </div>
         </div>
       )}
+
+      <TransactionConfirmModal
+        isOpen={Boolean(pendingFinanceConfirm)}
+        title={pendingFinanceConfirm?.request.title ?? '¿Confirmar Operación?'}
+        detail={pendingFinanceConfirm?.request.detail ?? ''}
+        subDetail={pendingFinanceConfirm?.request.subDetail}
+        amountLabel={pendingFinanceConfirm?.request.amountLabel ?? '$0.00 USDT'}
+        tone={pendingFinanceConfirm?.request.tone ?? 'emerald'}
+        confirmLabel={pendingFinanceConfirm?.request.confirmLabel ?? 'Confirmar'}
+        isLoading={isProcessingConfirmAction}
+        onConfirm={() => {
+          if (!pendingFinanceConfirm || isProcessingConfirmAction) return;
+          const runAction = pendingFinanceConfirm.run;
+          setPendingFinanceConfirm(null);
+          setIsProcessingConfirmAction(true);
+          void runAction().finally(() => {
+            setIsProcessingConfirmAction(false);
+          });
+        }}
+        onCancel={() => setPendingFinanceConfirm(null)}
+      />
 
       <VoucherReceiptModal
         voucher={activeVoucher}

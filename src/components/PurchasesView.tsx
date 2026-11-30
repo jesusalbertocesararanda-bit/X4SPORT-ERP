@@ -69,6 +69,11 @@ import {
   type VoucherReceiptData,
 } from '../utils/voucherBuilders';
 import { VoucherReceiptModal } from './VoucherReceiptModal';
+import { TransactionConfirmModal } from './TransactionConfirmModal';
+import {
+  formatConfirmUsdt,
+  type TransactionConfirmRequest,
+} from '../utils/transactionConfirm';
 
 export interface RegisterImportBatchWithPhotosInput extends RegisterImportBatchInput {
   modelPhotos?: Record<
@@ -405,9 +410,13 @@ export function PurchasesView({
   // Duplicate prevention locks (Stage 2)
   const receiveLockRef = useRef(false);
   const [isSubmittingReceive, setIsSubmittingReceive] = useState(false);
+  const [pendingPurchaseConfirm, setPendingPurchaseConfirm] = useState<{
+    kind: 'save-batch' | 'receive-batch';
+    request: TransactionConfirmRequest;
+  } | null>(null);
 
   useEffect(() => {
-    if (!receivingBatch) return;
+    if (!receivingBatch || pendingPurchaseConfirm) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !receiveLockRef.current) {
         setReceivingBatch(null);
@@ -415,7 +424,7 @@ export function PurchasesView({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [receivingBatch]);
+  }, [receivingBatch, pendingPurchaseConfirm]);
 
   const parsedFreight = Math.max(0, round2(Number(totalFreightCost) || 0));
 
@@ -797,6 +806,71 @@ export function PurchasesView({
     }
   };
 
+  const handleRequestSaveBatch = () => {
+    if (createLockRef.current) return;
+    setFeedback(null);
+    setPendingCalendarBatch(null);
+
+    if (draftItems.length === 0) {
+      setFeedback({
+        type: 'error',
+        text: 'Agrega al menos un producto a la orden antes de confirmar.',
+      });
+      return;
+    }
+
+    if (!fundingSource) {
+      setFeedback({
+        type: 'error',
+        text: 'Selecciona un origen de fondos antes de guardar el lote.',
+      });
+      return;
+    }
+
+    const invalidPriceLine = draftItems.find(
+      (l) => !Number.isFinite(l.salePrice) || l.salePrice <= 0,
+    );
+    if (invalidPriceLine) {
+      setFeedback({
+        type: 'error',
+        text: `Define un PVP mayor a $0.00 para ${invalidPriceLine.model} (${invalidPriceLine.size}).`,
+      });
+      return;
+    }
+
+    const fundLabel = getFundingSourceLabel(fundingSource);
+    const lotLabel = referenceName.trim() || 'Nuevo Lote';
+    const supplierSuffix = supplier.trim() ? ` · ${supplier.trim()}` : '';
+
+    if (flowType === 'direct') {
+      setPendingPurchaseConfirm({
+        kind: 'save-batch',
+        request: {
+          title: '¿Confirmar Compra Directa?',
+          detail: `${lotLabel}${supplierSuffix} · ${batchSummary.totalUnits} uds (Bodega FIFO)`,
+          subDetail: `Origen de fondos: ${fundLabel} · Ingreso inmediato sin tránsito`,
+          amountLabel: formatConfirmUsdt(batchSummary.totalLanded, 'minus'),
+          tone: 'amber',
+          confirmLabel: 'Confirmar Compra',
+        },
+      });
+    } else {
+      setPendingPurchaseConfirm({
+        kind: 'save-batch',
+        request: {
+          title: '¿Confirmar Orden en Tránsito?',
+          detail: `${lotLabel}${supplierSuffix} · ${batchSummary.totalUnits} uds · ${shippingType}`,
+          subDetail: `Fábrica ${formatUSD(batchSummary.totalFactory)} + Flete est. ${formatUSD(
+            parsedFreight,
+          )} · Origen: ${fundLabel}`,
+          amountLabel: formatConfirmUsdt(batchSummary.totalLanded, 'minus'),
+          tone: 'sky',
+          confirmLabel: 'Confirmar Orden',
+        },
+      });
+    }
+  };
+
   const handleSaveBatch = async () => {
     if (createLockRef.current) return;
     setFeedback(null);
@@ -1029,8 +1103,88 @@ export function PurchasesView({
     };
   }, [actualFreightInput, receiveDate, receivedQtys, receivingBatch]);
 
-  const handleConfirmReceive = async (e: React.FormEvent) => {
+  const handleRequestReceive = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!receivingBatch || receiveLockRef.current) return;
+    setReceiveError(null);
+
+    const parsedActualFreight = round2(Number(actualFreightInput));
+    if (!Number.isFinite(parsedActualFreight) || parsedActualFreight < 0) {
+      setReceiveError('El costo real del flete debe ser mayor o igual a $0.00.');
+      return;
+    }
+
+    const uniformPrice = round2(Number(stage2UniformSalePrice) || 0);
+    if (
+      stage2PricingMode === 'uniform' &&
+      (!Number.isFinite(uniformPrice) || uniformPrice <= 0)
+    ) {
+      setReceiveError(
+        'El precio de venta uniforme ($) para el lote debe ser mayor a $0.00.',
+      );
+      return;
+    }
+
+    const receivedItems = receivingBatch.items.map((item, idx) => {
+      const qty = Math.max(0, Math.floor(Number(receivedQtys[idx]) || 0));
+      const rowSalePrice =
+        stage2PricingMode === 'uniform'
+          ? uniformPrice
+          : round2(
+              Number(
+                stage2ItemSalePrices[idx] ??
+                  item.salePrice ??
+                  getDefaultSalePrice(item.version, item.model),
+              ) || 0,
+            );
+      return {
+        itemIndex: idx,
+        receivedQuantity: qty,
+        salePrice: rowSalePrice,
+        modelLabel: `${item.model} (${item.size})`,
+      };
+    });
+
+    if (stage2PricingMode === 'per-item') {
+      const badItem = receivedItems.find(
+        (it) =>
+          it.receivedQuantity > 0 &&
+          (!Number.isFinite(it.salePrice) || it.salePrice <= 0),
+      );
+      if (badItem) {
+        setReceiveError(
+          `Define un PVP ($) mayor a $0.00 para ${badItem.modelLabel}.`,
+        );
+        return;
+      }
+    }
+
+    const arrivedCount = receivedItems.reduce(
+      (sum, item) => sum + item.receivedQuantity,
+      0,
+    );
+    const freightDiff = modalAuditPreview?.freightDiff ?? 0;
+    const diffSummary =
+      freightDiff === 0
+        ? 'sin diferencia de flete'
+        : freightDiff > 0
+          ? `+${formatUSD(freightDiff)} cargo adicional`
+          : `-${formatUSD(Math.abs(freightDiff))} reembolso`;
+
+    setPendingPurchaseConfirm({
+      kind: 'receive-batch',
+      request: {
+        title: '¿Confirmar Recepción FIFO?',
+        detail: `${receivingBatch.referenceName} · ${arrivedCount} uds ingresan a bodega`,
+        subDetail: `Flete real: ${formatUSD(parsedActualFreight)} (${diffSummary}) · Fecha: ${receiveDate}`,
+        amountLabel: formatConfirmUsdt(parsedActualFreight),
+        tone: 'emerald',
+        confirmLabel: 'Confirmar Ingreso',
+      },
+    });
+  };
+
+  const handleConfirmReceive = async () => {
     if (!receivingBatch || receiveLockRef.current) return;
     setReceiveError(null);
 
@@ -1419,7 +1573,7 @@ export function PurchasesView({
                 <button
                   type="button"
                   data-testid="btn-submit-batch"
-                  onClick={() => void handleSaveBatch()}
+                  onClick={handleRequestSaveBatch}
                   disabled={draftItems.length === 0 || isSubmittingCreate}
                   className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold text-white transition-colors active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 ${
                     flowType === 'direct'
@@ -3181,7 +3335,7 @@ export function PurchasesView({
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleConfirmReceive(e)} className="mt-5 space-y-5">
+            <form onSubmit={handleRequestReceive} className="mt-5 space-y-5">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label
@@ -3511,6 +3665,28 @@ export function PurchasesView({
           </div>
         </div>
       )}
+
+      <TransactionConfirmModal
+        isOpen={Boolean(pendingPurchaseConfirm)}
+        title={pendingPurchaseConfirm?.request.title ?? '¿Confirmar Compra?'}
+        detail={pendingPurchaseConfirm?.request.detail ?? ''}
+        subDetail={pendingPurchaseConfirm?.request.subDetail}
+        amountLabel={pendingPurchaseConfirm?.request.amountLabel ?? '$0.00 USDT'}
+        tone={pendingPurchaseConfirm?.request.tone ?? 'amber'}
+        confirmLabel={pendingPurchaseConfirm?.request.confirmLabel ?? 'Confirmar'}
+        isLoading={isSubmittingCreate || isSubmittingReceive}
+        onConfirm={() => {
+          if (!pendingPurchaseConfirm) return;
+          const kind = pendingPurchaseConfirm.kind;
+          setPendingPurchaseConfirm(null);
+          if (kind === 'save-batch') {
+            void handleSaveBatch();
+          } else {
+            void handleConfirmReceive();
+          }
+        }}
+        onCancel={() => setPendingPurchaseConfirm(null)}
+      />
 
       <VoucherReceiptModal
         voucher={activeVoucher}
