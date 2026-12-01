@@ -26,6 +26,56 @@ const PWA_STATIC_ASSETS = {
 const GUIDE_GEMINI_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
 
+const GUIDE_MAX_BODY_BYTES = 16384;
+const GUIDE_MAX_MESSAGE_LENGTH = 1500;
+const GUIDE_STATIC_ALLOWED_ORIGINS = [
+  'https://x4sport-erp.jesusalbertocesararanda.workers.dev',
+  'http://localhost:3000',
+  'http://localhost:5173',
+  'http://127.0.0.1:3000',
+  'http://127.0.0.1:5173',
+];
+
+function parseOrigin(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.origin === 'null') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function getAllowedGuideOrigins(request) {
+  const allowed = new Set(GUIDE_STATIC_ALLOWED_ORIGINS);
+  const selfOrigin = parseOrigin(request.url);
+  if (selfOrigin) {
+    allowed.add(selfOrigin);
+  }
+  return allowed;
+}
+
+function resolveAuthorizedGuideOrigin(request) {
+  const allowedOrigins = getAllowedGuideOrigins(request);
+  const originHeader = request.headers.get('origin');
+
+  if (typeof originHeader === 'string' && originHeader.trim().length > 0) {
+    const parsedOrigin = parseOrigin(originHeader);
+    if (!parsedOrigin || !allowedOrigins.has(parsedOrigin)) {
+      return null;
+    }
+    return parsedOrigin;
+  }
+
+  const refererHeader = request.headers.get('referer');
+  const parsedRefererOrigin = parseOrigin(refererHeader);
+  if (!parsedRefererOrigin || !allowedOrigins.has(parsedRefererOrigin)) {
+    return null;
+  }
+  return parsedRefererOrigin;
+}
+
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -86,31 +136,107 @@ function buildWorkerGuideSystemInstruction({ userName, userRole, activeModule })
 }
 
 async function handleGuideChatRequest(request, env) {
+  if (request.method === 'OPTIONS') {
+    const allowedOrigins = getAllowedGuideOrigins(request);
+    const requestOrigin = parseOrigin(request.headers.get('origin'));
+    if (!requestOrigin || !allowedOrigins.has(requestOrigin)) {
+      return jsonResponse({ error: 'Origen no autorizado' }, 403, {
+        vary: 'Origin',
+      });
+    }
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'access-control-allow-origin': requestOrigin,
+        'access-control-allow-methods': 'POST, OPTIONS',
+        'access-control-allow-headers': 'Content-Type',
+        vary: 'Origin',
+      },
+    });
+  }
+
   if (request.method !== 'POST') {
     return jsonResponse(
       { error: 'Method not allowed' },
       405,
-      { allow: 'POST' },
+      { allow: 'POST, OPTIONS' },
     );
+  }
+
+  const authorizedOrigin = resolveAuthorizedGuideOrigin(request);
+  if (!authorizedOrigin) {
+    return jsonResponse({ error: 'Origen no autorizado' }, 403, {
+      vary: 'Origin',
+    });
+  }
+
+  const corsHeaders = {
+    'access-control-allow-origin': authorizedOrigin,
+    vary: 'Origin',
+  };
+
+  const contentType = (request.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    return jsonResponse(
+      { error: 'Content-Type debe ser application/json' },
+      415,
+      corsHeaders,
+    );
+  }
+
+  const declaredLengthHeader = request.headers.get('content-length');
+  if (declaredLengthHeader) {
+    const declaredLength = Number(declaredLengthHeader);
+    if (Number.isFinite(declaredLength) && declaredLength > GUIDE_MAX_BODY_BYTES) {
+      return jsonResponse(
+        { error: 'Payload too large' },
+        413,
+        corsHeaders,
+      );
+    }
+  }
+
+  let rawBody;
+  try {
+    rawBody = await request.text();
+  } catch {
+    return jsonResponse({ error: 'Invalid request body' }, 400, corsHeaders);
+  }
+
+  if (
+    rawBody.length > GUIDE_MAX_BODY_BYTES ||
+    new TextEncoder().encode(rawBody).byteLength > GUIDE_MAX_BODY_BYTES
+  ) {
+    return jsonResponse({ error: 'Payload too large' }, 413, corsHeaders);
   }
 
   let body;
   try {
-    body = await request.json();
+    body = JSON.parse(rawBody);
   } catch {
-    return jsonResponse({ error: 'Invalid JSON payload' }, 400);
+    return jsonResponse({ error: 'Invalid JSON payload' }, 400, corsHeaders);
   }
 
-  const rawMessage = typeof body?.message === 'string' ? body.message.trim() : '';
-  if (!rawMessage) {
-    return jsonResponse({ error: 'Message is required' }, 400);
+  if (typeof body?.message !== 'string') {
+    return jsonResponse({ error: 'Message is required' }, 400, corsHeaders);
   }
-  const message = rawMessage.slice(0, 1500);
+
+  const message = body.message.trim();
+  if (!message) {
+    return jsonResponse({ error: 'Message is required' }, 400, corsHeaders);
+  }
+  if (message.length > GUIDE_MAX_MESSAGE_LENGTH) {
+    return jsonResponse(
+      { error: 'Message exceeds maximum length of 1500 characters' },
+      400,
+      corsHeaders,
+    );
+  }
 
   const apiKey =
     typeof env?.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
   if (!apiKey) {
-    return jsonResponse({ fallback: true }, 200);
+    return jsonResponse({ fallback: true }, 200, corsHeaders);
   }
 
   const userName =
@@ -135,7 +261,7 @@ async function handleGuideChatRequest(request, env) {
     )
     .map((item) => ({
       role: item.role === 'user' ? 'user' : 'model',
-      parts: [{ text: item.text.trim().slice(0, 1500) }],
+      parts: [{ text: item.text.trim().slice(0, GUIDE_MAX_MESSAGE_LENGTH) }],
     }));
 
   const systemInstruction = buildWorkerGuideSystemInstruction({
@@ -148,33 +274,33 @@ async function handleGuideChatRequest(request, env) {
   const timeoutId = setTimeout(() => controller.abort(), 12000);
 
   try {
-    const geminiRes = await fetch(
-      `${GUIDE_GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          system_instruction: {
-            parts: [{ text: systemInstruction }],
-          },
-          contents: [
-            ...sanitizedHistory,
-            {
-              role: 'user',
-              parts: [{ text: message }],
-            },
-          ],
-          generationConfig: {
-            temperature: 0.35,
-            maxOutputTokens: 650,
-          },
-        }),
+    const geminiRes = await fetch(GUIDE_GEMINI_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': apiKey,
       },
-    );
+      signal: controller.signal,
+      body: JSON.stringify({
+        system_instruction: {
+          parts: [{ text: systemInstruction }],
+        },
+        contents: [
+          ...sanitizedHistory,
+          {
+            role: 'user',
+            parts: [{ text: message }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.35,
+          maxOutputTokens: 650,
+        },
+      }),
+    });
 
     if (!geminiRes.ok) {
-      return jsonResponse({ fallback: true }, 200);
+      return jsonResponse({ fallback: true }, 200, corsHeaders);
     }
 
     const data = await geminiRes.json();
@@ -187,12 +313,12 @@ async function handleGuideChatRequest(request, env) {
       : '';
 
     if (!reply) {
-      return jsonResponse({ fallback: true }, 200);
+      return jsonResponse({ fallback: true }, 200, corsHeaders);
     }
 
-    return jsonResponse({ reply, source: 'gemini' }, 200);
+    return jsonResponse({ reply, source: 'gemini' }, 200, corsHeaders);
   } catch {
-    return jsonResponse({ fallback: true }, 200);
+    return jsonResponse({ fallback: true }, 200, corsHeaders);
   } finally {
     clearTimeout(timeoutId);
   }
