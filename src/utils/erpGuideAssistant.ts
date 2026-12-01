@@ -1378,6 +1378,10 @@ const ERP_DOMAIN_KEYWORDS = [
   'módulos',
   'resumen',
   'ayuda',
+  'rol',
+  'roles',
+  'tipo de usuario',
+  'tipos de usuario',
 ];
 
 const OUT_OF_SCOPE_PATTERNS: RegExp[] = [
@@ -1591,23 +1595,36 @@ function resolveIntentSpecificAnswer(
     );
   }
 
-  // 1. Permisos y restricciones de socios no-admin vs Admin
-  const asksPermissions =
-    /(no[- ]?admin|no pueden|no puedo|restricci|permiso|que puede|que no puede|solo admin|exclusivo|bloqued|bloqueado)/i.test(
+  // 1. Usuarios, tipos de usuario, roles, socios, permisos, contraseñas y huella biométrica
+  const asksEditEmail =
+    /(correo|email)/.test(norm) &&
+    /(editar|cambi|actualiz|socio|usuario)/.test(norm);
+  const asksUsersRolesPermissions =
+    !asksEditEmail &&
+    (/(tipo[s]? de usuario|usuario[s]?|rol|roles|permiso[s]?|contrasena|huella|face id|biometric|webauthn|no[- ]?admin|no pueden|no puedo|restricci|que puede|que no puede|solo admin|exclusivo|bloquead)/.test(
       norm,
-    ) && !/(abono|cxc|papelera)/.test(norm);
-  if (asksPermissions) {
-    if (userRole === 'admin') {
-      return (
-        `${cleanName}, como Administrador Principal (**53.65%**) tienes acceso total al sistema:\n\n` +
-        '• **Lo que sí operan los socios (Josué Ojeda · 40.43% y Gabriel Guevara · 5.92%):** registrar ventas (ganando su 4% de comisión), abonar y cobrar en CxC, crear compras directas o pedidos `EN TRÁNSITO`, recibir cargas en Guacara, consultar stock/reposición, hacer conteos físicos en Auditoría, registrar gastos operativos y emitir comprobantes `.JPG` y reportes.\n' +
-        '• **Exclusivo tuyo (Administrador):** entrar a **Menú > Configuración** (editar Matriz de 4 Capas, promo `3+ Player`, `Editar Correo`, `Reiniciar contraseña`, eliminar usuarios y revisar la **Bitácora de Auditoría de Acciones Sensibles**), autorizar ventas bajo el piso de margen FIFO, ejecutar **Cargas Masivas (.xlsx)** y **eliminar abonos** ya asentados en CxC con la papelera roja.'
-      );
-    }
+    ) ||
+      (/\bsocio[s]?\b/.test(norm) &&
+        !/(reparto|retirar|dividendo|reinvertir|matriz|4 capas|porcentaje)/.test(
+          norm,
+        ))) &&
+    !/(abono|cxc|papelera|audit|bitacora|promo|player|margen|piso)/.test(norm);
+
+  if (asksUsersRolesPermissions) {
+    const roleBanner =
+      userRole === 'admin'
+        ? `${cleanName}, tu sesión actual tiene perfil de **Administrador Principal** (acceso total).`
+        : `${cleanName}, tu sesión actual tiene perfil de **Socio Operativo / Vendedor** (acceso operativo diario).`;
+
     return (
-      `${cleanName}, con tu perfil de Socio Operativo puedes manejar toda la operación diaria sin trabas:\n\n` +
-      '• **Sí puedes:** registrar ventas (con tu **4% de comisión**), cobrar y abonar en CxC, registrar compras directas y pedidos `EN TRÁNSITO`, recibir cargas en Guacara, consultar stock/reposición, realizar conteos físicos, cargar gastos operativos y abrir comprobantes `.JPG` y reportes.\n' +
-      '• **Exclusivo del Administrador (Jesús César):** eliminar abonos ya asentados en **Ventas > Cuentas por Cobrar (CxC)**, entrar a **Menú > Configuración** (Matriz de 4 Capas, promo `3+ Player`, usuarios, **Bitácora de Auditoría**), autorizar ventas por debajo del piso de margen FIFO y ejecutar **Cargas Masivas (.xlsx)**.'
+      `${roleBanner} En **X4SPORT ERP** existen dos niveles de usuario y acceso biométrico:\n\n` +
+      '• **1. Administrador Principal (`Jesús César` · 53.65%):**\n' +
+      '  - Acceso total al sistema. Es el único habilitado para entrar a **Menú > Configuración** (modificar parámetros de la **Matriz de 4 Capas** y promo `3+ Player`, gestionar usuarios/correos y usar `Reiniciar contraseña`), ejecutar **Cargas Masivas (.xlsx)**, realizar **Arqueo de Caja**, **eliminar abonos** ya asentados en CxC (papelera roja), autorizar excepcionalmente ventas bajo el **piso FIFO** y consultar la **Bitácora de Auditoría**.\n\n' +
+      '• **2. Socios Operativos / Vendedores (`Josué Ojeda` · 40.43% y `Gabriel Guevara` · 5.92%):**\n' +
+      '  - **Sí pueden:** registrar ventas (devengando **4% de comisión directa**), registrar abonos en **CxC**, crear compras directas y pedidos **en tránsito**, hacer recepciones con prorrateo, devoluciones/cambios, gastos operativos, consultas de stock/reportes y emitir comprobantes `.JPG`.\n' +
+      '  - **No pueden:** eliminar abonos CxC, editar usuarios o porcentajes, entrar a **Menú > Configuración**, ejecutar **Cargas Masivas** ni vender bajo el **piso FIFO** en rojo.\n\n' +
+      '• **3. Acceso Biométrico (`WebAuthn`) y Contraseñas:**\n' +
+      '  - Cada socio puede vincular su huella dactilar o Face ID localmente en su teléfono con **Ingresar con Huella** / **Activar huella** (guardado en `localStorage` del dispositivo mediante **WebAuthn**, sin subir datos biométricos a la nube), manteniendo siempre su correo y contraseña en **Configuración > Usuarios y Seguridad**.'
     );
   }
 
@@ -1725,7 +1742,7 @@ function resolveIntentSpecificAnswer(
     );
   }
 
-  // 10. Huella biométrica
+  // 10. Huella biométrica (cubierta arriba; respaldo directo si incluyó alguna palabra excluida)
   if (/(huella|face id|biometric|webauthn)/.test(norm)) {
     return (
       'Puedes activar el acceso rápido con **Ingresar con Huella** desde el aviso al entrar al sistema o en **Configuración > Usuarios y Seguridad**.\n\n' +

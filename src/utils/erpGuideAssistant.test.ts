@@ -387,6 +387,20 @@ test('covers dual Audit module explanation, 3+ Player, 4-Layer Matrix, Transit, 
   assert.match(openErpMapReply, /Compras y Tránsito/i);
   assert.match(openErpMapReply, /Inventario, Reposición y Auditoría/i);
   assert.match(openErpMapReply, /Finanzas y Caja/i);
+
+  const userTypesReply = resolveErpGuideLocalQuery({
+    question: 'Tipos de usuario en el sistema',
+    userName: 'Josué Ojeda',
+    userRole: 'partner',
+  });
+  assert.match(userTypesReply, /Administrador Principal/i);
+  assert.match(userTypesReply, /Jesús César.*53\.65%/);
+  assert.match(userTypesReply, /Socios Operativos/i);
+  assert.match(userTypesReply, /Josué Ojeda.*40\.43%/);
+  assert.match(userTypesReply, /Gabriel Guevara.*5\.92%/);
+  assert.match(userTypesReply, /4% de comisión directa/i);
+  assert.match(userTypesReply, /Bitácora de Auditoría/i);
+  assert.match(userTypesReply, /WebAuthn/i);
 });
 
 test('activates offline fallback automatically when offline, on fetch failure, or when timeout expires', async () => {
