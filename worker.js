@@ -36,49 +36,41 @@ const GUIDE_STATIC_ALLOWED_ORIGINS = [
   'http://127.0.0.1:5173',
 ];
 
-function parseOrigin(value) {
+function parseOriginUrl(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
   try {
     const parsed = new URL(value.trim());
     if (parsed.origin === 'null') return null;
-    return parsed.origin;
+    return parsed;
   } catch {
     return null;
   }
 }
 
-function getAllowedGuideOrigins(request) {
-  const allowed = new Set(GUIDE_STATIC_ALLOWED_ORIGINS);
-  const selfOrigin = parseOrigin(request.url);
-  if (selfOrigin) {
-    allowed.add(selfOrigin);
-  }
-  return allowed;
+function isAllowedOrigin(originValue, request) {
+  const parsed = parseOriginUrl(originValue);
+  if (!parsed) return false;
+  const reqUrl = new URL(request.url);
+  return (
+    parsed.origin === reqUrl.origin ||
+    parsed.host === reqUrl.host ||
+    GUIDE_STATIC_ALLOWED_ORIGINS.includes(parsed.origin) ||
+    parsed.hostname === 'localhost' ||
+    parsed.hostname === '127.0.0.1'
+  );
 }
 
 function resolveAuthorizedGuideOrigin(request) {
-  const allowedOrigins = getAllowedGuideOrigins(request);
   const originHeader = request.headers.get('origin');
-
   if (typeof originHeader === 'string' && originHeader.trim().length > 0) {
-    const parsedOrigin = parseOrigin(originHeader);
-    if (!parsedOrigin || !allowedOrigins.has(parsedOrigin)) {
+    if (!isAllowedOrigin(originHeader, request)) {
       return null;
     }
-    return parsedOrigin;
+    return new URL(originHeader.trim()).origin;
   }
 
-  const refererHeader = request.headers.get('referer');
-  if (typeof refererHeader === 'string' && refererHeader.trim().length > 0) {
-    const parsedRefererOrigin = parseOrigin(refererHeader);
-    if (!parsedRefererOrigin || !allowedOrigins.has(parsedRefererOrigin)) {
-      return null;
-    }
-    return parsedRefererOrigin;
-  }
-
-  // Petición directa same-origin (ej. PWA instalada en Android/iOS/PC que omite Origin y Referer)
-  return parseOrigin(request.url) || 'same-origin';
+  // Si Origin está vacío (PWA standalone, Chrome móvil o fetch same-origin), permitir
+  return new URL(request.url).origin || 'same-origin';
 }
 
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
@@ -157,13 +149,15 @@ function buildWorkerGuideSystemInstruction({ userName, userRole, activeModule })
 
 async function handleGuideChatRequest(request, env) {
   if (request.method === 'OPTIONS') {
-    const allowedOrigins = getAllowedGuideOrigins(request);
-    const requestOrigin = parseOrigin(request.headers.get('origin'));
-    if (!requestOrigin || !allowedOrigins.has(requestOrigin)) {
-      return jsonResponse({ error: 'Origen no autorizado' }, 403, {
-        vary: 'Origin',
-      });
+    const originHeader = request.headers.get('origin');
+    if (!originHeader || !isAllowedOrigin(originHeader, request)) {
+      return jsonResponse(
+        { ok: false, reason: 'FORBIDDEN_ORIGIN', error: 'Origen no autorizado' },
+        403,
+        { vary: 'Origin' },
+      );
     }
+    const requestOrigin = new URL(originHeader.trim()).origin;
     return new Response(null, {
       status: 204,
       headers: {
@@ -177,7 +171,7 @@ async function handleGuideChatRequest(request, env) {
 
   if (request.method !== 'POST') {
     return jsonResponse(
-      { error: 'Method not allowed' },
+      { ok: false, reason: `HTTP_${request.method}`, error: 'Method not allowed' },
       405,
       { allow: 'POST, OPTIONS' },
     );
@@ -185,9 +179,11 @@ async function handleGuideChatRequest(request, env) {
 
   const authorizedOrigin = resolveAuthorizedGuideOrigin(request);
   if (!authorizedOrigin) {
-    return jsonResponse({ error: 'Origen no autorizado' }, 403, {
-      vary: 'Origin',
-    });
+    return jsonResponse(
+      { ok: false, reason: 'FORBIDDEN_ORIGIN', error: 'Origen no autorizado' },
+      403,
+      { vary: 'Origin' },
+    );
   }
 
   const corsHeaders =
@@ -259,7 +255,16 @@ async function handleGuideChatRequest(request, env) {
   const apiKey =
     typeof env?.GEMINI_API_KEY === 'string' ? env.GEMINI_API_KEY.trim() : '';
   if (!apiKey) {
-    return jsonResponse({ fallback: true }, 200, corsHeaders);
+    return jsonResponse(
+      {
+        ok: false,
+        fallback: true,
+        reason: 'MISSING_API_KEY',
+        detail: 'GEMINI_API_KEY no configurada en Cloudflare Worker',
+      },
+      200,
+      corsHeaders,
+    );
   }
 
   const userName =
@@ -294,7 +299,7 @@ async function handleGuideChatRequest(request, env) {
   });
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 12000);
+  const timeoutId = setTimeout(() => controller.abort(), 22000);
 
   try {
     const geminiRes = await fetch(GUIDE_GEMINI_ENDPOINT, {
@@ -316,14 +321,36 @@ async function handleGuideChatRequest(request, env) {
           },
         ],
         generationConfig: {
-          temperature: 0.4,
-          maxOutputTokens: 900,
+          temperature: 0.35,
+          maxOutputTokens: 750,
+          thinkingConfig: {
+            thinkingBudget: 0,
+          },
         },
       }),
     });
 
     if (!geminiRes.ok) {
-      return jsonResponse({ fallback: true }, 200, corsHeaders);
+      let detail = `HTTP ${geminiRes.status}`;
+      try {
+        const errPayload = await geminiRes.json();
+        const errMsg = errPayload?.error?.message;
+        if (typeof errMsg === 'string' && errMsg.trim()) {
+          detail = errMsg.trim().slice(0, 200);
+        }
+      } catch {
+        // Keep HTTP status detail
+      }
+      return jsonResponse(
+        {
+          ok: false,
+          fallback: true,
+          reason: `GEMINI_HTTP_${geminiRes.status}`,
+          detail,
+        },
+        200,
+        corsHeaders,
+      );
     }
 
     const data = await geminiRes.json();
@@ -336,12 +363,34 @@ async function handleGuideChatRequest(request, env) {
       : '';
 
     if (!reply) {
-      return jsonResponse({ fallback: true }, 200, corsHeaders);
+      return jsonResponse(
+        {
+          ok: false,
+          fallback: true,
+          reason: 'GEMINI_EMPTY_REPLY',
+          detail: 'Gemini devolvió una respuesta vacía',
+        },
+        200,
+        corsHeaders,
+      );
     }
 
-    return jsonResponse({ reply, source: 'gemini' }, 200, corsHeaders);
-  } catch {
-    return jsonResponse({ fallback: true }, 200, corsHeaders);
+    return jsonResponse({ ok: true, reply, source: 'gemini' }, 200, corsHeaders);
+  } catch (err) {
+    const isAbort =
+      Boolean(err) && typeof err === 'object' && err.name === 'AbortError';
+    return jsonResponse(
+      {
+        ok: false,
+        fallback: true,
+        reason: isAbort ? 'GEMINI_TIMEOUT' : 'GEMINI_NETWORK_ERROR',
+        detail: isAbort
+          ? 'Tiempo de espera agotado con Gemini'
+          : 'Error de red consultando Gemini',
+      },
+      200,
+      corsHeaders,
+    );
   } finally {
     clearTimeout(timeoutId);
   }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'x4sport-pwa-v2';
+const CACHE_NAME = 'x4sport-pwa-v3';
 
 const BYPASSED_HOST_KEYWORDS = [
   'firebaseio.com',
@@ -72,6 +72,15 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  try {
+    const reqUrl = new URL(event.request.url);
+    if (reqUrl.pathname.startsWith('/api/')) {
+      return;
+    }
+  } catch {
+    return;
+  }
+
   if (shouldBypassRequest(event.request)) {
     return;
   }

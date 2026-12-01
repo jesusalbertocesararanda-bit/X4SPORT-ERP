@@ -14,6 +14,7 @@ import {
   clearGuideChatSession,
   computeAdaptiveChatWindowRect,
   ERP_GUIDE_QUICK_CHIPS,
+  formatGuideOfflineStatusLabel,
   GUIDE_DRAG_THRESHOLD_PX,
   isGuideSessionExpired,
   loadGuideBubblePosition,
@@ -224,6 +225,11 @@ export function ErpGuideChat({
       ? 'offline'
       : 'gemini',
   );
+  const [offlineReason, setOfflineReason] = useState<string | undefined>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false
+      ? 'OFFLINE_NO_SIGNAL'
+      : undefined,
+  );
   const [session, setSession] = useState<ErpGuideSessionState>(() =>
     loadGuideChatSession(currentUser.id, currentUser.name, currentUser.role),
   );
@@ -247,8 +253,14 @@ export function ErpGuideChat({
   // Track real online/offline network transitions
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const handleOnline = () => setResponseMode('gemini');
-    const handleOffline = () => setResponseMode('offline');
+    const handleOnline = () => {
+      setResponseMode('gemini');
+      setOfflineReason(undefined);
+    };
+    const handleOffline = () => {
+      setResponseMode('offline');
+      setOfflineReason('OFFLINE_NO_SIGNAL');
+    };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
@@ -514,6 +526,7 @@ export function ErpGuideChat({
       });
 
       setResponseMode(reply.source === 'gemini' ? 'gemini' : 'offline');
+      setOfflineReason(reply.source === 'gemini' ? undefined : reply.reason);
 
       const replyTimestamp = Date.now();
       const assistantMessage: ErpGuideMessage = {
@@ -602,7 +615,7 @@ export function ErpGuideChat({
                   <span className="truncate">
                     {responseMode === 'gemini'
                       ? 'IA Gemini · En línea'
-                      : 'Modo Offline · Guía Automática'}
+                      : formatGuideOfflineStatusLabel(offlineReason)}
                   </span>
                 </p>
               </div>

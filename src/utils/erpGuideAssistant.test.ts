@@ -6,12 +6,14 @@ import {
   clampBubblePosition,
   computeAdaptiveChatWindowRect,
   ERP_GUIDE_QUICK_CHIPS,
+  formatGuideOfflineStatusLabel,
   getGuideBubbleEnabled,
   getGuideChatStorageKey,
   GUIDE_BUBBLE_POS_STORAGE_KEY,
   GUIDE_BUBBLE_SIZE,
   GUIDE_BUBBLE_STORAGE_KEY,
   GUIDE_INACTIVITY_TIMEOUT_MS,
+  GUIDE_REQUEST_TIMEOUT_MS,
   GUIDE_VIEWPORT_MARGIN,
   isGuideSessionExpired,
   isOutOfErpScopeQuery,
@@ -405,6 +407,11 @@ test('activates offline fallback automatically when offline, on fetch failure, o
   );
   assert.equal(fetchCallsWhenOffline, 0);
   assert.equal(offlineResult.source, 'local');
+  assert.equal(offlineResult.reason, 'OFFLINE_NO_SIGNAL');
+  assert.equal(
+    formatGuideOfflineStatusLabel(offlineResult.reason),
+    'Modo Offline · Sin señal',
+  );
   assert.match(offlineResult.text, /Auditoría Física y Conteos/i);
   assert.match(offlineResult.text, /Bitácora de Auditoría de Acciones Sensibles/i);
 
@@ -426,6 +433,11 @@ test('activates offline fallback automatically when offline, on fetch failure, o
     },
   );
   assert.equal(timeoutResult.source, 'local');
+  assert.equal(timeoutResult.reason, 'TIMEOUT');
+  assert.equal(
+    formatGuideOfflineStatusLabel(timeoutResult.reason),
+    'Modo Offline · Red lenta (Timeout)',
+  );
   assert.match(timeoutResult.text, /Matriz de 4 Capas/);
 
   const networkFailResult = await askErpGuideAssistant(
@@ -442,8 +454,120 @@ test('activates offline fallback automatically when offline, on fetch failure, o
     },
   );
   assert.equal(networkFailResult.source, 'local');
+  assert.equal(networkFailResult.reason, 'NETWORK_ERROR');
+  assert.equal(
+    formatGuideOfflineStatusLabel(networkFailResult.reason),
+    'Modo Offline · Sin señal',
+  );
   assert.match(networkFailResult.text, /Tasa del día/i);
   assert.equal(/\bbcv\b/i.test(networkFailResult.text), false);
+});
+
+test('classifies 25s timeout, HTML instead of API, 404/405, missing GEMINI_API_KEY, and Google HTTP error reasons', async () => {
+  assert.equal(GUIDE_REQUEST_TIMEOUT_MS, 25000);
+
+  const htmlInsteadOfApi = await askErpGuideAssistant(
+    {
+      question: '¿Cómo funciona la Matriz de 4 Capas?',
+      userName: 'Jesús César',
+      userRole: 'admin',
+    },
+    {
+      isOnline: true,
+      fetchFn: (async () =>
+        new Response('<!doctype html><html></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })) as typeof fetch,
+    },
+  );
+  assert.equal(htmlInsteadOfApi.source, 'local');
+  assert.equal(htmlInsteadOfApi.reason, 'HTML_EN_VEZ_DE_API');
+  assert.equal(
+    formatGuideOfflineStatusLabel(htmlInsteadOfApi.reason),
+    'Modo Offline · Ruta API no desplegada',
+  );
+
+  const route405 = await askErpGuideAssistant(
+    {
+      question: '¿Cómo funciona la Matriz de 4 Capas?',
+      userName: 'Jesús César',
+      userRole: 'admin',
+    },
+    {
+      isOnline: true,
+      fetchFn: (async () =>
+        new Response('Method Not Allowed', {
+          status: 405,
+          headers: { 'content-type': 'text/plain' },
+        })) as typeof fetch,
+    },
+  );
+  assert.equal(route405.reason, 'HTTP_405');
+  assert.equal(
+    formatGuideOfflineStatusLabel(route405.reason),
+    'Modo Offline · Ruta API no desplegada',
+  );
+
+  const missingKey = await askErpGuideAssistant(
+    {
+      question: '¿Cómo recibo un pedido en tránsito?',
+      userName: 'Josué Ojeda',
+      userRole: 'partner',
+    },
+    {
+      isOnline: true,
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({
+            ok: false,
+            fallback: true,
+            reason: 'MISSING_API_KEY',
+            detail: 'GEMINI_API_KEY no configurada en Cloudflare Worker',
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        )) as typeof fetch,
+    },
+  );
+  assert.equal(missingKey.source, 'local');
+  assert.equal(missingKey.reason, 'MISSING_API_KEY');
+  assert.equal(
+    formatGuideOfflineStatusLabel(missingKey.reason),
+    'Modo Offline · Falta GEMINI_API_KEY',
+  );
+
+  const googleHttp429 = await askErpGuideAssistant(
+    {
+      question: '¿Cómo recibo un pedido en tránsito?',
+      userName: 'Gabriel Guevara',
+      userRole: 'partner',
+    },
+    {
+      isOnline: true,
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({
+            ok: false,
+            fallback: true,
+            reason: 'GEMINI_HTTP_429',
+            detail: 'Quota exceeded',
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        )) as typeof fetch,
+    },
+  );
+  assert.equal(googleHttp429.source, 'local');
+  assert.equal(googleHttp429.reason, 'GEMINI_HTTP_429');
+  assert.equal(
+    formatGuideOfflineStatusLabel(googleHttp429.reason),
+    'Modo Offline · API (429)',
+  );
 });
 
 test('conversation resets automatically after 30 minutes of inactivity', () => {
