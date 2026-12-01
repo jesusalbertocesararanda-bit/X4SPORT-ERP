@@ -55,6 +55,162 @@ function getViewportDimensions(): { width: number; height: number } {
   };
 }
 
+function renderFormattedInlineText(
+  text: string,
+  keyPrefix: string,
+  isUser: boolean,
+) {
+  const sanitizedText = text.replace(/\*\*([^*\n]+)\*\*/g, '**$1**');
+  const codeParts = sanitizedText.split(/(`[^`\n]+`)/g);
+
+  return codeParts.flatMap((part, codeIdx) => {
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+      return (
+        <code
+          key={`${keyPrefix}-c-${codeIdx}`}
+          className={
+            isUser
+              ? 'rounded bg-slate-950/15 px-1 py-0.5 font-mono text-[11px] font-semibold text-slate-950'
+              : 'rounded bg-slate-200/80 px-1 py-0.5 font-mono text-[11px] text-slate-900 dark:bg-slate-800/90 dark:text-sky-200'
+          }
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+
+    return parseGuideBoldSegments(part).map((segment, segIdx) => {
+      const cleanSegmentText = segment.text.replace(/\*\*/g, '');
+      return segment.bold ? (
+        <strong
+          key={`${keyPrefix}-b-${codeIdx}-${segIdx}`}
+          className={
+            isUser
+              ? 'font-bold text-slate-950'
+              : 'font-semibold text-slate-950 dark:text-white'
+          }
+        >
+          {cleanSegmentText}
+        </strong>
+      ) : (
+        <span key={`${keyPrefix}-t-${codeIdx}-${segIdx}`}>
+          {cleanSegmentText}
+        </span>
+      );
+    });
+  });
+}
+
+function renderFormattedGuideMessage(
+  text: string,
+  msgId: string,
+  isUser: boolean,
+) {
+  const lines = text.split(/\r?\n/);
+  const blocks: Array<
+    | { type: 'paragraph'; lines: string[] }
+    | { type: 'list'; items: Array<{ marker: string; content: string; nested: boolean }> }
+  > = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      continue;
+    }
+
+    const bulletMatch = rawLine.match(/^(\s*)(?:•|-|\*)\s+(.+)$/);
+    const numberedMatch = rawLine.match(/^(\s*)(\d+\.)\s+(.+)$/);
+
+    if (bulletMatch) {
+      const nested = bulletMatch[1].length >= 2;
+      const content = bulletMatch[2];
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === 'list') {
+        last.items.push({ marker: '•', content, nested });
+      } else {
+        blocks.push({ type: 'list', items: [{ marker: '•', content, nested }] });
+      }
+      continue;
+    }
+
+    if (numberedMatch) {
+      const nested = numberedMatch[1].length >= 2;
+      const content = numberedMatch[3];
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === 'list') {
+        last.items.push({ marker: numberedMatch[2], content, nested });
+      } else {
+        blocks.push({
+          type: 'list',
+          items: [{ marker: numberedMatch[2], content, nested }],
+        });
+      }
+      continue;
+    }
+
+    const last = blocks[blocks.length - 1];
+    if (last && last.type === 'paragraph') {
+      last.lines.push(trimmed);
+    } else {
+      blocks.push({ type: 'paragraph', lines: [trimmed] });
+    }
+  }
+
+  if (blocks.length === 0) {
+    return <span>{text}</span>;
+  }
+
+  return (
+    <div className="space-y-2 break-words">
+      {blocks.map((block, blockIdx) => {
+        if (block.type === 'list') {
+          return (
+            <ul key={`${msgId}-ul-${blockIdx}`} className="space-y-1">
+              {block.items.map((item, itemIdx) => (
+                <li
+                  key={`${msgId}-li-${blockIdx}-${itemIdx}`}
+                  className={`flex items-start gap-1.5 ${item.nested ? 'pl-3' : ''}`}
+                >
+                  <span
+                    className={`shrink-0 font-semibold ${
+                      isUser ? 'text-slate-900' : 'text-[#38bdf8]'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {item.marker}
+                  </span>
+                  <span className="min-w-0 flex-1 leading-relaxed">
+                    {renderFormattedInlineText(
+                      item.content,
+                      `${msgId}-li-${blockIdx}-${itemIdx}`,
+                      isUser,
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          );
+        }
+
+        return (
+          <p key={`${msgId}-p-${blockIdx}`} className="leading-relaxed">
+            {block.lines.map((line, lineIdx) => (
+              <span key={`${msgId}-p-${blockIdx}-l-${lineIdx}`}>
+                {lineIdx > 0 && <br />}
+                {renderFormattedInlineText(
+                  line,
+                  `${msgId}-p-${blockIdx}-l-${lineIdx}`,
+                  isUser,
+                )}
+              </span>
+            ))}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 export function ErpGuideChat({
   currentUser,
   activeSubModule,
@@ -63,6 +219,11 @@ export function ErpGuideChat({
   const [isOpen, setIsOpen] = useState(false);
   const [inputValue, setInputValue] = useState('');
   const [isReplying, setIsReplying] = useState(false);
+  const [responseMode, setResponseMode] = useState<'gemini' | 'offline'>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false
+      ? 'offline'
+      : 'gemini',
+  );
   const [session, setSession] = useState<ErpGuideSessionState>(() =>
     loadGuideChatSession(currentUser.id, currentUser.name, currentUser.role),
   );
@@ -82,6 +243,19 @@ export function ErpGuideChat({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const dragRef = useRef<ActiveDragState | null>(null);
   const suppressNextClickRef = useRef(false);
+
+  // Track real online/offline network transitions
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => setResponseMode('gemini');
+    const handleOffline = () => setResponseMode('offline');
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   // Sync / reload session when authenticated user changes
   useEffect(() => {
@@ -339,6 +513,8 @@ export function ErpGuideChat({
         history: baseMessages.slice(-8),
       });
 
+      setResponseMode(reply.source === 'gemini' ? 'gemini' : 'offline');
+
       const replyTimestamp = Date.now();
       const assistantMessage: ErpGuideMessage = {
         id: `assistant-${replyTimestamp}`,
@@ -404,16 +580,29 @@ export function ErpGuideChat({
               </div>
               <div className="min-w-0">
                 <p className="truncate text-xs font-bold tracking-tight text-white">
-                  Guía X4SPORT
+                  Guía X4SPORT ·{' '}
+                  <span className="font-medium text-slate-300">
+                    {currentUser.role === 'admin' ? 'Admin' : 'Socio'}
+                  </span>
                 </p>
-                <p className="flex items-center gap-1.5 text-[11px] text-sky-300">
+                <p
+                  data-testid="erp-guide-status"
+                  className={`flex items-center gap-1.5 truncate text-[11px] ${
+                    responseMode === 'gemini' ? 'text-sky-300' : 'text-amber-300'
+                  }`}
+                >
                   <span
-                    className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400"
+                    className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
+                      responseMode === 'gemini'
+                        ? 'bg-emerald-400'
+                        : 'bg-amber-400'
+                    }`}
                     aria-hidden="true"
                   />
-                  <span>
-                    En línea ·{' '}
-                    {currentUser.role === 'admin' ? 'Admin' : 'Socio'}
+                  <span className="truncate">
+                    {responseMode === 'gemini'
+                      ? 'IA Gemini · En línea'
+                      : 'Modo Offline · Guía Automática'}
                   </span>
                 </p>
               </div>
@@ -443,28 +632,13 @@ export function ErpGuideChat({
                   className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[85%] rounded-2xl px-3 py-2 text-xs leading-relaxed whitespace-pre-line ${
+                    className={`max-w-[88%] rounded-2xl px-3 py-2 text-xs leading-relaxed ${
                       isUser
                         ? 'rounded-tr-sm bg-[#38bdf8] font-medium text-slate-950'
                         : 'rounded-tl-sm border border-slate-200 bg-slate-100 text-slate-800 dark:border-slate-800 dark:bg-[#131F38] dark:text-slate-100'
                     }`}
                   >
-                    {parseGuideBoldSegments(msg.text).map((segment, idx) =>
-                      segment.bold ? (
-                        <strong
-                          key={`${msg.id}-b-${idx}`}
-                          className={
-                            isUser
-                              ? 'font-bold text-slate-950'
-                              : 'font-semibold text-slate-950 dark:text-white'
-                          }
-                        >
-                          {segment.text}
-                        </strong>
-                      ) : (
-                        <span key={`${msg.id}-t-${idx}`}>{segment.text}</span>
-                      ),
-                    )}
+                    {renderFormattedGuideMessage(msg.text, msg.id, isUser)}
                   </div>
                 </div>
               );
@@ -474,7 +648,7 @@ export function ErpGuideChat({
               <div className="flex justify-start">
                 <div className="inline-flex items-center gap-1.5 rounded-2xl rounded-tl-sm border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-[#131F38] dark:text-slate-300">
                   <Sparkles className="h-3.5 w-3.5 text-[#38bdf8]" aria-hidden="true" />
-                  <span>Buscando ruta exacta...</span>
+                  <span>Consultando Guía X4SPORT...</span>
                 </div>
               </div>
             )}

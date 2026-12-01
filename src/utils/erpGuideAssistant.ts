@@ -894,11 +894,11 @@ export const ERP_KNOWLEDGE_BASE: ErpKnowledgeEntry[] = [
     requiredRole: 'all',
     buttons: ['Compartir por WhatsApp', 'Vista Previa', 'Agregar al Carrito', 'Enviar Pedido por WhatsApp'],
     summary:
-      'Catálogo público sin inicio de sesión (solo lectura) en ?catalogo=1 con fuente única de fotos, carrito multi-prenda limitado al stock real y envío por WhatsApp en USD + Bs BCV.',
+      'Catálogo público sin inicio de sesión (solo lectura) en ?catalogo=1 con fuente única de fotos, carrito multi-prenda limitado al stock real, promo 3+ Player en vivo y conversión a Bolívares exclusivamente a Tasa USDT bajo la etiqueta Tasa del día.',
     steps: [
       'Abre Menú > Catálogo Público en el ERP para administrar las fotos y palabras clave.',
       'Pulsa "Compartir por WhatsApp" para enviar el enlace público directo sin login: https://x4sport-erp.jesusalbertocesararanda.workers.dev/?catalogo=1.',
-      'Tus clientes pueden armar un carrito multi-prenda (limitado automáticamente al stock real disponible) y enviarte el pedido por WhatsApp con total en USD y Bs a tasa BCV.',
+      'Tus clientes arman su carrito multi-prenda (limitado al stock real y con la promo 3+ Player = $15.00 c/u aplicada en vivo) y envían el pedido por WhatsApp con total en USD y Bolívares calculado exclusivamente con la Tasa USDT bajo la etiqueta "Tasa del día".',
     ],
     keywords: [
       'catalogo',
@@ -911,12 +911,15 @@ export const ERP_KNOWLEDGE_BASE: ErpKnowledgeEntry[] = [
       'sin login',
       'fotos',
       'bs',
+      'tasa del dia',
+      'usdt',
     ],
     phrases: [
       'compartir el catalogo',
       'catalogo por whatsapp',
       'enlace del catalogo',
       'catalogo publico',
+      'tasa del dia',
     ],
   },
   {
@@ -1359,6 +1362,22 @@ const ERP_DOMAIN_KEYWORDS = [
   'transaccion',
   'transacción',
   'transacciones',
+  'sensible',
+  'sensibles',
+  'reverso',
+  'bloque',
+  'tasa del dia',
+  'tasa del día',
+  'orientame',
+  'oriéntame',
+  'explicame',
+  'explícame',
+  'guia',
+  'guía',
+  'modulos',
+  'módulos',
+  'resumen',
+  'ayuda',
 ];
 
 const OUT_OF_SCOPE_PATTERNS: RegExp[] = [
@@ -1477,28 +1496,31 @@ function formatConversationalEntry(
   entry: ErpKnowledgeEntry,
   userRole: UserRole,
   userName?: string,
-  asksWhereOrButton?: boolean,
 ): string {
   const cleanName = userName?.trim() || 'compañero';
   const parts: string[] = [];
 
   if (entry.requiredRole === 'admin' && userRole !== 'admin') {
     parts.push(
-      `${cleanName}, esta sección (${entry.route}) está reservada únicamente para el Administrador Principal (Jesús César). Como socio operativo no puedes modificar esos parámetros ni gestionar usuarios.`,
-    );
-  } else if (asksWhereOrButton) {
-    parts.push(
-      `Lo encuentras en **${entry.route}** (botones clave: ${entry.buttons.join(', ')}).`,
+      `${cleanName}, esta sección (**${entry.route}**) está reservada exclusivamente para el Administrador Principal (**Jesús César**). Como socio operativo puedes operar el día a día, pero no modificar estos parámetros ni administrar usuarios.`,
     );
   } else {
-    parts.push(`En **${entry.route}** puedes manejar esto directamente.`);
+    parts.push(
+      `**${entry.title}** — Ruta: **${entry.route}**\n${entry.summary}`,
+    );
   }
 
-  parts.push(entry.steps.join(' '));
+  if (entry.steps.length > 0) {
+    parts.push(entry.steps.map((step) => `• ${step}`).join('\n'));
+  }
+
+  if (entry.buttons.length > 0) {
+    parts.push(`**Botones clave:** ${entry.buttons.join(' · ')}`);
+  }
 
   if (entry.id === 'ventas-cxc' && userRole !== 'admin') {
     parts.push(
-      'Nota importante para tu rol: puedes usar "Abonar", "Cobrar" y revisar el "Historial de abonos", pero eliminar un abono ya asentado con la papelera roja es exclusivo de Jesús César.',
+      'Nota para tu rol: puedes usar **Abonar**, **Cobrar** y revisar el **Historial de abonos**, pero eliminar un abono ya asentado con la papelera roja es exclusivo de Jesús César.',
     );
   }
 
@@ -1513,12 +1535,61 @@ export interface GuideQueryContext {
   history?: ErpGuideMessage[];
 }
 
+export function buildErpGuideMapResponse(
+  userName: string,
+  userRole: UserRole = 'partner',
+  activeSubModule?: SubModuleId,
+): string {
+  const cleanName = userName.trim() || 'compañero';
+  const activeRoute = activeSubModule
+    ? getBreadcrumbParts(activeSubModule)
+    : null;
+  const whereNow = activeRoute
+    ? ` Ahora mismo estás en **${activeRoute.moduleLabel} > ${activeRoute.subModuleLabel}**.`
+    : '';
+  const configNote =
+    userRole === 'admin'
+      ? '• **Configuración y Bitácora (Admin):** en **Menú > Configuración** ajustas la Matriz de 4 Capas, la promo `3+ Player`, tasas, usuarios/huella y la **Bitácora de Auditoría de Acciones Sensibles**.'
+      : '• **Configuración (solo Admin):** los parámetros de la Matriz, la promo `3+ Player`, usuarios y la Bitácora de Auditoría están reservados a **Jesús César**.';
+
+  return (
+    `${cleanName}, aquí tienes el mapa rápido de **X4SPORT ERP** para ubicarte de inmediato:${whereNow}\n\n` +
+    '• **Ventas y CxC:** registra ventas con carrito multi-talla, promo **3+ Player = $15.00 c/u**, Candado de Margen FIFO, devoluciones/cambios y cobros o abonos en **Cuentas por Cobrar (CxC)**.\n' +
+    '• **Compras y Tránsito:** registra compras directas o pedidos en 2 etapas (**EN TRÁNSITO** Aéreo/Marítimo -> **Recepción y Prorrateo** de flete).\n' +
+    '• **Inventario, Reposición y Auditoría:** consulta **Stock Disponible** (`Matriz Tallas` / `Detalle FIFO`), planifica pedidos en **Reposición y Pedidos** (Excel proveedor y Cargas Masivas) y haz conteos o descruce de tallas en **Auditoría y Conteos**.\n' +
+    '• **Finanzas y Caja:** revisa la **Matriz de 4 Capas**, cascada puente `Reposición <-> Reinversión`, gastos, inyecciones, reparto de socios y **Cuadre / Arqueo de Caja**.\n' +
+    '• **Reportes, .JPG y Catálogo Público:** abre comprobantes `.JPG` desde **Movimientos** o **Reportes** (`Ver Documento`), y comparte el **Catálogo Público (`?catalogo=1`)** a **Tasa del día (USDT)** por WhatsApp.\n' +
+    `${configNote}\n\n` +
+    '¿Qué te gustaría revisar primero? Puedes preguntarme por ejemplo:\n' +
+    '• ¿Cómo funciona el módulo completo de auditoría?\n' +
+    '• ¿Cómo se reparte la Matriz de 4 Capas?\n' +
+    '• ¿Cómo recibo un pedido en tránsito?'
+  );
+}
+
 function resolveIntentSpecificAnswer(
   norm: string,
   userName: string,
   userRole: UserRole,
 ): string | null {
   const cleanName = userName.trim() || 'compañero';
+
+  // 0. Auditoría (distinción obligatoria entre Auditoría Física/Conteos y Bitácora de Acciones Sensibles)
+  if (/(auditoria|bitacora|conteo|descruce)/.test(norm)) {
+    const bitacoraAccessNote =
+      userRole === 'admin'
+        ? 'Como Administrador (**Jesús César**) tienes acceso completo para consultarla y filtrarla en todo momento.'
+        : 'Su acceso y revisión en **Menú > Configuración** es exclusivo del Administrador (**Jesús César**), aunque tú sí puedes ejecutar conteos físicos en Inventario.';
+    return (
+      `${cleanName}, en **X4SPORT ERP** el concepto de **Auditoría** abarca dos herramientas distintas y complementarias:\n\n` +
+      '• **1. Auditoría Física y Conteos (`Menú > Inventario > Auditoría y Conteos`):**\n' +
+      '  - Sirve para hacer el conteo físico real de franelas por talla (`S` a `XXXL`), guardar progreso parcial (`Guardar Progreso`) si no terminas en una sola sesión y validar diferencias contra el sistema.\n' +
+      '  - Incluye el **descruce de tallas** (`Descruzar Tallas`), que corrige cruces físicos ocurridos al despachar transfiriendo el costo FIFO exacto de una talla a otra **sin alterar el valor total del inventario ni tocar la caja**.\n\n' +
+      '• **2. Bitácora de Auditoría de Acciones Sensibles (`Menú > Configuración > Bitácora de Auditoría`):**\n' +
+      '  - Es el registro cronológico inmutable de los últimos **400 eventos críticos** del ERP: `Reverso CxC`, `Ajuste Stock`, `Edición en Bloque`, `Arqueo de Caja`, `Usuarios / Config` y `Bajo Margen`.\n' +
+      `  - Se filtra por socio y tipo de acción mostrando el cambio exacto \`Antes -> Después\`. ${bitacoraAccessNote}`
+    );
+  }
 
   // 1. Permisos y restricciones de socios no-admin vs Admin
   const asksPermissions =
@@ -1528,14 +1599,15 @@ function resolveIntentSpecificAnswer(
   if (asksPermissions) {
     if (userRole === 'admin') {
       return (
-        `${cleanName}, como Administrador Principal (53.65%) tienes acceso total al sistema. ` +
-        'Los socios operativos no-admin (Josué Ojeda · 40.43% y Gabriel Guevara · 5.92%) sí pueden vender (4% comisión), cobrar/abonar en CxC, registrar compras directas o pedidos EN TRÁNSITO, recibir cargas en Guacara, consultar stock/reposición, registrar gastos y emitir comprobantes .JPG; ' +
-        'pero NO pueden entrar a Menú > Configuración para cambiar porcentajes de la Matriz de 4 Capas, usar "Editar Correo" / "Reiniciar contraseña" / eliminar usuarios, ejecutar Cargas Masivas (.xlsx) ni eliminar abonos ya asentados en CxC (esa papelera roja es exclusiva tuya).'
+        `${cleanName}, como Administrador Principal (**53.65%**) tienes acceso total al sistema:\n\n` +
+        '• **Lo que sí operan los socios (Josué Ojeda · 40.43% y Gabriel Guevara · 5.92%):** registrar ventas (ganando su 4% de comisión), abonar y cobrar en CxC, crear compras directas o pedidos `EN TRÁNSITO`, recibir cargas en Guacara, consultar stock/reposición, hacer conteos físicos en Auditoría, registrar gastos operativos y emitir comprobantes `.JPG` y reportes.\n' +
+        '• **Exclusivo tuyo (Administrador):** entrar a **Menú > Configuración** (editar Matriz de 4 Capas, promo `3+ Player`, `Editar Correo`, `Reiniciar contraseña`, eliminar usuarios y revisar la **Bitácora de Auditoría de Acciones Sensibles**), autorizar ventas bajo el piso de margen FIFO, ejecutar **Cargas Masivas (.xlsx)** y **eliminar abonos** ya asentados en CxC con la papelera roja.'
       );
     }
     return (
-      `${cleanName}, con tu perfil de Socio Operativo puedes operar el día a día sin trabas: registrar ventas (con tu 4% de comisión), cobrar y abonar en CxC, registrar compras directas y pedidos EN TRÁNSITO, recibir cargas en Guacara, consultar stock/reposición, cargar gastos operativos y emitir comprobantes .JPG.\n\n` +
-      'Lo que está restringido exclusivamente al Administrador (Jesús César) es: eliminar abonos ya asentados en Ventas > Cuentas por Cobrar (CxC), entrar a Menú > Configuración (cambiar porcentajes de la Matriz de 4 Capas, editar correos, reiniciar contraseñas o eliminar usuarios) y ejecutar Cargas Masivas (.xlsx) o ajustes críticos de fondos.'
+      `${cleanName}, con tu perfil de Socio Operativo puedes manejar toda la operación diaria sin trabas:\n\n` +
+      '• **Sí puedes:** registrar ventas (con tu **4% de comisión**), cobrar y abonar en CxC, registrar compras directas y pedidos `EN TRÁNSITO`, recibir cargas en Guacara, consultar stock/reposición, realizar conteos físicos, cargar gastos operativos y abrir comprobantes `.JPG` y reportes.\n' +
+      '• **Exclusivo del Administrador (Jesús César):** eliminar abonos ya asentados en **Ventas > Cuentas por Cobrar (CxC)**, entrar a **Menú > Configuración** (Matriz de 4 Capas, promo `3+ Player`, usuarios, **Bitácora de Auditoría**), autorizar ventas por debajo del piso de margen FIFO y ejecutar **Cargas Masivas (.xlsx)**.'
     );
   }
 
@@ -1545,25 +1617,56 @@ function resolveIntentSpecificAnswer(
     /(0\.00|\$0|cero|vacio|agot|cascada|puente|alcanza|cubr)/.test(norm);
   if (asksFundZero) {
     return (
-      'Cuando un fondo aparece en $0.00 es porque una compra directa o un gasto superó su saldo disponible y el sistema activó la **cascada puente** automática (por ejemplo, entre Fondo de Reposición <-> Fondo de Reinversión o prorrateo hacia Reinversión).\n\n' +
-      'Para no descuadrar la caja ni mostrar negativos, el fondo origen se consume hasta quedar exactamente en $0.00 y el monto restante se cubre automáticamente desde el fondo de respaldo. Puedes comprobar el desglose y validar que el efectivo físico siga cuadrado en **Finanzas > Matriz de 4 Capas** o **Finanzas > Cuadre de Caja**.'
+      'Cuando un fondo aparece en **$0.00** es porque una compra directa o un gasto superó su saldo disponible y el sistema activó la **cascada puente** bidireccional automática (`Reposición <-> Reinversión`, o prorrateo operativo).\n\n' +
+      '• El fondo origen se consume hasta quedar exactamente en **$0.00** (nunca en negativo).\n' +
+      '• El monto restante se cubre automáticamente desde el fondo respaldo para mantener exacta la regla contable `cashOnHand == SUM(fondos)`.\n' +
+      '• Puedes comprobar el desglose en **Finanzas > Matriz de 4 Capas** o ejecutar el arqueo en **Finanzas > Cuadre de Caja**.'
     );
   }
 
-  // 3. Diferencia entre Venta y Abono CxC
+  // 3. Matriz de 4 Capas financiera
+  if (
+    /(matriz|4 capas|cuatro capas|capa 1|capa 2|capa 3|capa 4|dividendos|porcentaje.*socio|como se reparten)/.test(
+      norm,
+    )
+  ) {
+    return (
+      'La **Matriz de 4 Capas** (en **Menú > Finanzas > Matriz de 4 Capas**) distribuye automáticamente cada dólar cobrado en ventas de contado o abonos CxC así:\n\n' +
+      '• **Capa 1 — Costo FIFO (100%):** recupera el costo exacto del lote hacia el **Fondo de Reposición**.\n' +
+      '• **Capa 2 — Comisión (4%):** 4% de la venta neta para **Josué Ojeda** o **Gabriel Guevara** (si vende Jesús César o Sin Asignar, pasa directo al **Fondo de Reinversión**).\n' +
+      '• **Capa 3 — Operativo (10%):** 10% de la Utilidad Neta va al **Fondo Operativo y Publicidad**.\n' +
+      '• **Capa 4 — Capital y Dividendos:** el restante se reparte **80% Fondo de Reinversión** y **20% Dividendos** (`Jesús César 53.65%`, `Josué Ojeda 40.43%`, `Gabriel Guevara 5.92%`).\n\n' +
+      'Además cuenta con **cascada puente bidireccional** (`Reposición <-> Reinversión`) y validación constante `cashOnHand == SUM(fondos)` en **Arqueo de Caja**.'
+    );
+  }
+
+  // 4. Catálogo Público (?catalogo=1) y tasa del día USDT
+  if (
+    /(catalogo|whatsapp|tasa del dia|sin login)/.test(norm) &&
+    !/(marca|logo|configuracion)/.test(norm)
+  ) {
+    return (
+      'El **Catálogo Público (`?catalogo=1`)** permite a tus clientes ver el stock real disponible sin iniciar sesión ni poder editar nada:\n\n' +
+      '• **Cómo compartirlo:** entra a **Menú > Catálogo Público** y pulsa **Compartir por WhatsApp** para enviar el enlace público (`https://x4sport-erp.jesusalbertocesararanda.workers.dev/?catalogo=1`).\n' +
+      '• **Carrito y Promo `3+ Player` en vivo:** el cliente selecciona tallas disponibles limitadas al stock real y recibe automáticamente la promo **3+ Player = $15.00 c/u** si reúne 3 o más franelas `Player`.\n' +
+      '• **Conversión a Bolívares:** todos los montos equivalentes en Bs. del Catálogo Público y del mensaje de pedido por WhatsApp se calculan **exclusivamente con la Tasa USDT** configurada en el ERP bajo la etiqueta **Tasa del día**.'
+    );
+  }
+
+  // 5. Diferencia entre Venta y Abono CxC
   const asksSaleVsCxc =
     /diferencia/.test(norm) &&
     /venta/.test(norm) &&
     /(abono|cxc|cobrar|credito)/.test(norm);
   if (asksSaleVsCxc) {
     return (
-      'La diferencia clave está en cuándo entra el dinero a caja y se reparte en la Matriz de 4 Capas:\n\n' +
-      '• Una **Venta** (en **Ventas > Registrar Venta**) siempre descuenta las unidades del inventario FIFO al momento. Si es de **Contado**, el dinero entra enseguida a caja, reparte las 4 capas y genera factura .JPG (FAC-XXXX). Si es a **Crédito**, sale la mercancía pero la caja no suma nada todavía: pasa como deuda pendiente a CxC.\n' +
-      '• Un **Abono CxC** (en **Ventas > Cuentas por Cobrar (CxC)** con los botones "Abonar" o "Cobrar") no vuelve a descontar inventario; simplemente cobra parcial o totalmente esa deuda y distribuye proporcionalmente ese dinero cobrado en las 4 capas financieras, emitiendo su comprobante .JPG (con el sello verde CUENTA CANCELADA POR COMPLETO ($0.00) al saldarla).'
+      'La diferencia clave está en cuándo entra el dinero a caja y se reparte en la **Matriz de 4 Capas**:\n\n' +
+      '• **Venta (`Ventas > Registrar Venta`):** siempre descuenta las unidades del inventario FIFO al momento. Si es de **Contado**, el dinero entra enseguida a caja, reparte las 4 capas y genera factura `.JPG` (`FAC-XXXX`). Si es a **Crédito**, sale la mercancía pero la caja no suma nada todavía: pasa como deuda pendiente a CxC.\n' +
+      '• **Abono CxC (`Ventas > Cuentas por Cobrar (CxC)`):** con los botones **Abonar** o **Cobrar** no se vuelve a descontar inventario; simplemente cobra parcial o totalmente esa deuda y distribuye proporcionalmente ese cobro en las 4 capas, emitiendo su comprobante `.JPG` (con sello verde `CUENTA CANCELADA POR COMPLETO ($0.00)` al saldarla).'
     );
   }
 
-  // 4. Eliminar abono CxC (pregunta directa sobre CxC / borrar abono)
+  // 6. Eliminar abono CxC (pregunta directa sobre CxC / borrar abono)
   if (
     /(cxc|abono|abonar|cobrar)/.test(norm) &&
     /(elimin|borr|revert|anular|papelera|quitar)/.test(norm)
@@ -1571,26 +1674,29 @@ function resolveIntentSpecificAnswer(
     const roleNote =
       userRole === 'admin'
         ? `${cleanName}, como Administrador Principal eres el único habilitado para hacerlo.`
-        : `${cleanName}, ten en cuenta que esta acción es exclusiva del Administrador (Jesús César); con rol de Socio Operativo no podrás ver ni ejecutar el borrado.`;
+        : `${cleanName}, ten en cuenta que esta acción es exclusiva del Administrador (**Jesús César**); como Socio Operativo no podrás ejecutar el borrado.`;
     return (
       `Para eliminar o revertir un abono ya asentado ve a **Ventas > Cuentas por Cobrar (CxC)**, abre la cuenta del cliente y despliega **Historial de abonos**. ${roleNote}\n\n` +
-      'Junto al pago verás el botón rojo de **papelera**: al pulsarlo se abrirá una ventana flotante de confirmación con los botones **Cancelar** y **Aceptar**. Al confirmar con **Aceptar**, el sistema restaura el saldo pendiente del cliente y revierte automáticamente los montos en las 4 capas financieras.'
+      '• Junto al pago verás el botón rojo de **papelera**: al pulsarlo se abrirá la ventana flotante de confirmación con **Cancelar** y **Aceptar**.\n' +
+      '• Al confirmar con **Aceptar**, el sistema restaura la deuda pendiente, revierte las 4 capas financieras y deja el registro en la **Bitácora de Auditoría**.'
     );
   }
 
-  // 5. Recibir mercancía / pedido en tránsito
+  // 7. Recibir mercancía / pedido en tránsito (Compras en 2 etapas)
   if (
-    /(transito|mercancia en camino|pedido en camino)/.test(norm) &&
-    /(recib|lleg|confirm|recepcion|guacara|flete|aduana|como)/.test(norm)
+    /(transito|mercancia en camino|pedido en camino|compras? en 2 etapas|dos etapas)/.test(
+      norm,
+    ) ||
+    (/prorrateo/.test(norm) && /(flete|aduana|compra|transito)/.test(norm))
   ) {
     return (
-      'Los pedidos que vienen de afuera trabajan en 2 etapas dentro de **Compras > Pedidos en Tránsito e Historial**:\n\n' +
-      '1. Mientras está **EN TRÁNSITO** (Aéreo ~18d o Marítimo ~90d), el sistema solo descontó el costo de fábrica sin sumar camisas al stock.\n' +
-      '2. Cuando llega la carga a Guacara, ubica el pedido y pulsa **Recibido** (o **Confirmar Recepción**). Ingresa el flete real y aduana pagados: el ERP prorratea el costo real con la fórmula `Costo Fábrica * (1 + Flete / Mercancía)`, fusiona la foto sin duplicar en el Catálogo Público, suma los lotes al inventario FIFO y genera el comprobante .JPG.'
+      'Las importaciones trabajan en **2 etapas** dentro de **Compras > Pedidos en Tránsito e Historial**:\n\n' +
+      '• **Etapa 1 — Orden en Tránsito:** al registrar un envío **Aéreo (~18d)** o **Marítimo (~90d)** como `EN TRÁNSITO`, se descuenta únicamente el costo de fábrica sin sumar camisas al stock disponible todavía.\n' +
+      '• **Etapa 2 — Recepción y Prorrateo:** al llegar la carga a Guacara, ubica el pedido y pulsa **Recibido** (o **Confirmar Recepción**). Ingresas el flete real + aduana pagados y el sistema prorratea el costo unitario con `Costo Fábrica * (1 + Flete / Mercancía)`, fusiona la foto sin duplicar en el Catálogo Público, suma los lotes al inventario FIFO y emite el comprobante `.JPG`.'
     );
   }
 
-  // 6. Editar correo de un socio sin perder historial
+  // 8. Editar correo de un socio sin perder historial
   if (
     /(correo|email)/.test(norm) &&
     /(editar|cambi|actualiz|socio|usuario)/.test(norm)
@@ -1598,33 +1704,37 @@ function resolveIntentSpecificAnswer(
     const adminPrefix =
       userRole === 'admin'
         ? 'Como Administrador puedes cambiarlo en segundos'
-        : 'Esta gestión solo puede realizarla el Administrador (Jesús César)';
+        : 'Esta gestión solo puede realizarla el Administrador (**Jesús César**)';
     return (
       `${adminPrefix} entrando en **Configuración > Usuarios y Seguridad** y pulsando **Editar Correo** sobre la cuenta del socio.\n\n` +
-      'El nombre oficial (Jesús César, Josué Ojeda o Gabriel Guevara) se mantiene bloqueado intencionalmente para proteger sus comisiones del 4% y dividendos, pero el correo de acceso se actualiza al instante sin borrar ni alterar ningún historial.'
+      '• El nombre oficial (`Jesús César`, `Josué Ojeda` o `Gabriel Guevara`) queda bloqueado intencionalmente para proteger sus comisiones del 4% y dividendos.\n' +
+      '• El correo de acceso se actualiza al instante sin borrar ni alterar ningún historial.'
     );
   }
 
-  // 7. Descargar lista proveedor o cargas masivas en Reposición
+  // 9. Reposición inteligente y exportación doble Excel
   if (
-    /(proveedor|reposicion|alta rotacion)/.test(norm) &&
-    /(excel|xlsx|descarg|lista)/.test(norm)
+    /(reposicion|reponer|alta rotacion|puente urgente|lista proveedor)/.test(norm) ||
+    (/(proveedor|excel|xlsx)/.test(norm) && /(descarg|lista|reposicion|cargas)/.test(norm))
   ) {
     return (
-      'Eso lo generas desde **Inventario > Reposición y Pedidos**. Allí el asesor marca los modelos de **Alta Rotación** (>= 1 ud/semana y >= 3 uds vendidas), cruza lo que ya viene en tránsito (Aéreo ~18d vs Marítimo ~90d) y te permite usar **Incluir / Excluir Modelo** con 3 tarifas editables (Player, Fans, Retro).\n\n' +
-      'Cuando tengas tu selección lista, pulsa **Descargar Lista Proveedor (.xlsx)** para enviársela directo al proveedor o **Descargar para Cargas Masivas (.xlsx)** para reimportar el pedido luego sin tipear todo de nuevo.'
+      'En **Menú > Inventario > Reposición y Pedidos** planificas exactamente qué pedir según la demanda real:\n\n' +
+      '• **Rotación real por talla y Alta Rotación:** identifica automáticamente modelos con `>= 1 ud/semana` y `>= 3 uds vendidas`, cruza lo que ya viene en tránsito (**Aéreo ~18d** vs **Marítimo ~90d**), sugiere puente urgente aéreo si hace falta y muestra la alerta estacional de mayo a julio.\n' +
+      '• **Tarifas y filtros:** usa **Incluir / Excluir Modelo** y ajusta las 3 tarifas editables (`Player`, `Fans`, `Retro`).\n' +
+      '• **Doble exportación Excel:** pulsa **Descargar Lista Proveedor (.xlsx)** (sin precios, listo para enviar al proveedor) o **Descargar para Cargas Masivas (.xlsx)** para reimportar el pedido al sistema luego.'
     );
   }
 
-  // 8. Huella biométrica
+  // 10. Huella biométrica
   if (/(huella|face id|biometric|webauthn)/.test(norm)) {
     return (
       'Puedes activar el acceso rápido con **Ingresar con Huella** desde el aviso al entrar al sistema o en **Configuración > Usuarios y Seguridad**.\n\n' +
-      'La huella o Face ID usa WebAuthn local en tu propio teléfono (`localStorage` de ese dispositivo): ningún dato biométrico se sube a la nube ni a Firebase, y siempre puedes seguir entrando con tu contraseña tradicional.'
+      '• Usa **WebAuthn** guardado localmente en ese dispositivo (`localStorage`): ningún dato biométrico se sube a la nube ni a Firebase.\n' +
+      '• Siempre conservas tu inicio de sesión tradicional con correo y contraseña.'
     );
   }
 
-  // 9. Promo Volumen Player (3+ Player = $15.00) y Candado de Piso de Margen FIFO
+  // 11. Promo Volumen Player (3+ Player = $15.00) y Candado de Piso de Margen FIFO
   if (
     /(promo|promocion|3\s*player|tres\s*player|15\.00|\$15|detal\s*normal|volumen)/.test(
       norm,
@@ -1633,29 +1743,30 @@ function resolveIntentSpecificAnswer(
   ) {
     const configHint =
       userRole === 'admin'
-        ? 'Como Administrador puedes activarla, desactivarla o editar su umbral y precio desde **Menú > Configuración**.'
-        : 'Su activación o ajuste en **Menú > Configuración** es exclusivo del Administrador (Jesús César), pero en cada venta tú puedes desactivarla puntualmente.';
+        ? 'Como Administrador puedes activarla, desactivarla o ajustar sus parámetros desde **Menú > Configuración**.'
+        : 'Su activación o ajuste en **Menú > Configuración** es exclusivo del Administrador (**Jesús César**), aunque en cada factura tú puedes anularla puntualmente.';
     return (
-      'La regla promocional aplica automáticamente **3+ franelas Player = $15.00 c/u** tanto en **Ventas > Registrar Venta** como en el **Catálogo Público (`?catalogo=1`)**.\n\n' +
-      '• **Condición exacta:** solo se activa cuando el carrito reúne **3 o más franelas de versión `Player`** (por ejemplo, `2 Player + 1 Retro` **no** activa el precio promocional).\n' +
-      '• **Control en factura:** si no deseas aplicar la promo en una venta específica, pulsa el botón **Cobrar Detal Normal**.\n' +
-      `• **Parámetros y Piso de Margen FIFO:** ${configHint} Además, el **Candado de Piso de Margen FIFO** (semáforo Verde/Ámbar/Rojo) protege \`Costo Base FIFO + Comisión 4%\` y bloquea ventas por debajo del piso para socios no-admin sin autorización del Administrador.`
+      'La regla promocional aplica automáticamente **3+ franelas Player = $15.00 c/u** tanto en **Ventas > Registrar Venta** como en el **Catálogo Público (`?catalogo=1`)**:\n\n' +
+      '• **Condición exacta:** solo se activa cuando el carrito reúne **3 o más franelas de versión `Player`** (por ejemplo, `2 Player + 1 Retro` **no** activa la promo; `Retro` y `Fans` conservan siempre su PVP normal).\n' +
+      '• **Control en factura:** si no deseas aplicar la promo en una venta puntual, pulsa el botón **Cobrar Detal Normal** dentro del carrito.\n' +
+      `• **Piso de Margen FIFO y Configuración:** ${configHint} Además, el **Candado de Piso de Margen FIFO** (semáforo Verde/Ámbar/Rojo) protege \`Costo Base FIFO + Comisión 4%\` y bloquea ventas por debajo del piso para socios no-admin sin autorización del Administrador.`
     );
   }
 
-  // 10. Ventana flotante de Confirmación Rápida (Enter / Esc y guardia 80 ms)
+  // 12. Ventana flotante de Confirmación Rápida (Enter / Esc y guardia 80 ms)
   if (
     /(confirmacion rapida|confirmar.*enter|enter.*esc|esc.*cancelar|80\s*ms|anti[- ]?rebote|ventana.*confirmar)/.test(
       norm,
     )
   ) {
     return (
-      'Antes de guardar cualquier operación que emite comprobante **.JPG** (Ventas, Abonos CxC, Devoluciones/Cambios, Compras, Recepciones, Gastos, Inyecciones y Pagos a Socios), se abre una ventana flotante compacta con **Cancelar** y **Confirmar**.\n\n' +
-      'En PC puedes presionar **Enter** para confirmar al instante o **Esc** para cancelar; además incluye una guardia anti-rebote de **80 ms** para evitar confirmaciones accidentales justo al abrirse.'
+      'Antes de asentar cualquier operación que genera comprobante **.JPG** (Ventas, Abonos CxC, Devoluciones/Cambios, Compras, Recepciones, Gastos, Inyecciones y Reparto a Socios), se abre una ventana flotante compacta con **Cancelar** y **Confirmar**.\n\n' +
+      '• En PC puedes presionar **Enter** para confirmar al instante o **Esc** para cancelar.\n' +
+      '• Incluye una guardia anti-rebote de **80 ms** para evitar confirmaciones accidentales justo al abrirse la ventana.'
     );
   }
 
-  // 11. Velocidad, rendimiento, arquitectura, offline y seguridad técnica
+  // 13. Velocidad, rendimiento, arquitectura, offline y seguridad técnica
   if (
     /(velocidad|rapido|rapida|rapidez|lento|rendimiento|arquitectura|cloudflare|pwa|offline|sin internet|semaforo|sincroniz|concurrente|simultaneo|sobrescri|liviano|ligero|150\s*kb)/.test(
       norm,
@@ -1665,14 +1776,14 @@ function resolveIntentSpecificAnswer(
   ) {
     return (
       `${cleanName}, **X4SPORT ERP** está diseñado para responder en milisegundos incluso en conexiones móviles:\n\n` +
-      '• **PWA local + Cloudflare Workers:** la interfaz se carga al instante desde la caché local del dispositivo y se entrega desde la red edge global de Cloudflare.\n' +
+      '• **PWA local + Cloudflare Workers:** la interfaz corre como PWA instalable cacheada en tu dispositivo y se entrega desde la red edge global de Cloudflare.\n' +
       '• **Transacciones atómicas en Firebase RTDB (`transactErpState`):** cada venta, compra o abono se sincroniza en milisegundos sin sobrescrituras cuando varios socios operan al mismo tiempo.\n' +
-      '• **Modo offline y semáforo de red:** incluye una cola automática de sincronización offline y un semáforo de calidad de red de 5 niveles.\n' +
-      '• **Seguridad biométrica y peso ligero:** el acceso con huella (WebAuthn) nunca sale de tu teléfono y los comprobantes **.JPG** (< 150 KB) se generan localmente al vuelo sin inflar la base de datos.'
+      '• **Modo offline y semáforo de red:** incluye cola automática de sincronización offline y un semáforo de calidad de red de 5 niveles.\n' +
+      '• **Seguridad biométrica y peso ligero:** el acceso con huella (WebAuthn) nunca sale de tu teléfono y los comprobantes **.JPG** (`< 150 KB`) se generan localmente al vuelo sin inflar la base de datos.'
     );
   }
 
-  // 12. Comprobantes .JPG universales en Movimientos, Reportes y Ver Documento
+  // 14. Comprobantes .JPG universales en Movimientos, Reportes y Ver Documento
   if (
     (/(jpg|comprobante|factura|recibo|reimprimir|ver documento|movimiento)/.test(
       norm,
@@ -1684,7 +1795,7 @@ function resolveIntentSpecificAnswer(
     )
   ) {
     return (
-      'Todas las operaciones clave generan comprobantes **.JPG** livianos reconstruidos al vuelo (con el campo **Registrado por:** en todo comprobante y **Vendedor** en facturas), sin guardar imágenes en Firebase.\n\n' +
+      'Todas las operaciones clave generan comprobantes **.JPG** livianos reconstruidos al vuelo (con el campo **Registrado por:** en todo comprobante y **Vendedor** en facturas), sin guardar imágenes en Firebase:\n\n' +
       '• **Desde Movimientos:** entra en la pestaña **Movimientos** (tanto en **Finanzas** como en **Inventario**) y pulsa el botón **JPG** en cualquier fila.\n' +
       '• **Desde Reportes:** en **Menú > Reportes** cada fila transaccional tiene su botón **JPG** individual, y el botón superior **Ver Documento** abre el visor oficial consolidado para **Imprimir / PDF**, descargar en **.JPG** o exportar a **Excel (.xlsx)**.'
     );
@@ -1709,8 +1820,8 @@ export function resolveErpGuideLocalQuery(context: GuideQueryContext): string {
       ? ` Veo que estás en **${activeRoute.moduleLabel} > ${activeRoute.subModuleLabel}**.`
       : '';
     return (
-      `¡Hola, ${userName.trim() || 'Usuario'}! Estoy aquí para echarte una mano con X4SPORT ERP.${currentWhere}\n\n` +
-      'Pregúntame con confianza cómo hacer cualquier movimiento, qué permisos tiene tu rol, cómo funciona la Matriz de 4 Capas, la promo 3+ Player, los comprobantes .JPG o la velocidad del sistema.'
+      `¡Hola, ${userName.trim() || 'Usuario'}! Estoy aquí para ayudarte con **X4SPORT ERP**.${currentWhere}\n\n` +
+      'Pregúntame cómo usar cualquier módulo, los permisos de tu rol, cómo funciona la **Matriz de 4 Capas**, la promo **3+ Player**, las **Auditorías** (física y bitácora), los comprobantes **.JPG** o la velocidad del sistema.'
     );
   }
 
@@ -1735,18 +1846,10 @@ export function resolveErpGuideLocalQuery(context: GuideQueryContext): string {
   }
 
   if (!bestEntry || bestScore < 3) {
-    return buildOutOfScopeResponse(userName);
+    return buildErpGuideMapResponse(userName, userRole, activeSubModule);
   }
 
-  const asksWhereOrButton = /\b(donde|queda|esta|boton|menu|ruta|ubico|encuentro)\b/.test(
-    norm,
-  );
-  return formatConversationalEntry(
-    bestEntry,
-    userRole,
-    userName,
-    asksWhereOrButton,
-  );
+  return formatConversationalEntry(bestEntry, userRole, userName);
 }
 
 export interface GuideApiRequestPayload {
@@ -1761,20 +1864,44 @@ export type GuideApiCaller = (
   payload: GuideApiRequestPayload,
 ) => Promise<{ reply?: string; fallback?: boolean } | null>;
 
+export interface AskErpGuideOptions {
+  apiCaller?: GuideApiCaller;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+  isOnline?: boolean;
+}
+
 async function defaultWorkerGuideApiCaller(
   payload: GuideApiRequestPayload,
+  options?: Pick<AskErpGuideOptions, 'fetchFn' | 'timeoutMs' | 'isOnline'>,
 ): Promise<{ reply?: string; fallback?: boolean } | null> {
-  if (typeof fetch !== 'function') return { fallback: true };
+  const navigatorOnline =
+    typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean'
+      ? navigator.onLine
+      : true;
+  const isOnline = options?.isOnline ?? navigatorOnline;
+  if (!isOnline) {
+    return { fallback: true };
+  }
+
+  const fetchImpl =
+    options?.fetchFn ?? (typeof fetch === 'function' ? fetch : null);
+  if (!fetchImpl) return { fallback: true };
+
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 12000;
 
   const controller =
     typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeoutId =
     controller && typeof setTimeout === 'function'
-      ? setTimeout(() => controller.abort(), 12000)
+      ? setTimeout(() => controller.abort(), timeoutMs)
       : null;
 
   try {
-    const res = await fetch(GUIDE_CHAT_API_PATH, {
+    const res = await fetchImpl(GUIDE_CHAT_API_PATH, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -1808,9 +1935,7 @@ async function defaultWorkerGuideApiCaller(
 
 export async function askErpGuideAssistant(
   context: GuideQueryContext,
-  options?: {
-    apiCaller?: GuideApiCaller;
-  },
+  options?: AskErpGuideOptions,
 ): Promise<{ text: string; source: 'local' | 'gemini' }> {
   const activeRoute = context.activeSubModule
     ? getBreadcrumbParts(context.activeSubModule)
@@ -1841,8 +1966,13 @@ export async function askErpGuideAssistant(
   };
 
   try {
-    const caller = options?.apiCaller ?? defaultWorkerGuideApiCaller;
-    const response = await caller(payload);
+    const response = options?.apiCaller
+      ? await options.apiCaller(payload)
+      : await defaultWorkerGuideApiCaller(payload, {
+          fetchFn: options?.fetchFn,
+          timeoutMs: options?.timeoutMs,
+          isOnline: options?.isOnline,
+        });
     if (
       response &&
       !response.fallback &&

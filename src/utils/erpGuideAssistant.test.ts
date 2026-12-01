@@ -316,6 +316,136 @@ test('local conversational engine handles specific ERP intents naturally', () =>
   assert.match(saleVsAbnReply, /Abono CxC/i);
 });
 
+test('covers dual Audit module explanation, 3+ Player, 4-Layer Matrix, Transit, and Public Catalog USDT Tasa del día', () => {
+  const auditReply = resolveErpGuideLocalQuery({
+    question: 'Cómo funciona el módulo completo de auditoría',
+    userName: 'Jesús César',
+    userRole: 'admin',
+  });
+  assert.match(auditReply, /Auditoría Física y Conteos/i);
+  assert.match(auditReply, /Menú > Inventario > Auditoría y Conteos/);
+  assert.match(auditReply, /descruce de tallas/i);
+  assert.match(auditReply, /Bitácora de Auditoría de Acciones Sensibles/i);
+  assert.match(auditReply, /Menú > Configuración > Bitácora de Auditoría/);
+  assert.match(auditReply, /400/);
+  assert.match(auditReply, /Antes -> Después/);
+
+  const catalogReply = resolveErpGuideLocalQuery({
+    question: '¿Cómo funciona el Catálogo Público y a qué tasa convierte a Bs?',
+    userName: 'Josué Ojeda',
+    userRole: 'partner',
+  });
+  assert.match(catalogReply, /\?catalogo=1/);
+  assert.match(catalogReply, /3\+ Player/i);
+  assert.match(catalogReply, /Tasa USDT/i);
+  assert.match(catalogReply, /Tasa del día/i);
+  assert.equal(/\bbcv\b/i.test(catalogReply), false);
+
+  const matrixReply = resolveErpGuideLocalQuery({
+    question: 'Explícame la Matriz de 4 Capas completa',
+    userName: 'Gabriel Guevara',
+    userRole: 'partner',
+  });
+  assert.match(matrixReply, /Capa 1/i);
+  assert.match(matrixReply, /100% Costo FIFO|Costo FIFO \(100%\)/i);
+  assert.match(matrixReply, /4%/);
+  assert.match(matrixReply, /10%/);
+  assert.match(matrixReply, /80%/);
+  assert.match(matrixReply, /53\.65%/);
+  assert.match(matrixReply, /40\.43%/);
+  assert.match(matrixReply, /5\.92%/);
+
+  const transitReply = resolveErpGuideLocalQuery({
+    question: '¿Cómo funcionan las compras en tránsito y el prorrateo?',
+    userName: 'Josué Ojeda',
+    userRole: 'partner',
+  });
+  assert.match(transitReply, /EN TRÁNSITO/);
+  assert.match(transitReply, /Aéreo \(?~18d\)?/);
+  assert.match(transitReply, /Marítimo \(?~90d\)?/);
+  assert.match(transitReply, /Confirmar Recepción/);
+  assert.match(transitReply, /Costo Fábrica \* \(1 \+ Flete \/ Mercancía\)/);
+
+  const promoReply = resolveErpGuideLocalQuery({
+    question: '¿Cómo funciona la promo de 3 Player y el margen?',
+    userName: 'Josué Ojeda',
+    userRole: 'partner',
+  });
+  assert.match(promoReply, /3\+ franelas Player = \$15\.00/i);
+  assert.match(promoReply, /Cobrar Detal Normal/);
+  assert.match(promoReply, /Piso de Margen FIFO/i);
+
+  const openErpMapReply = resolveErpGuideLocalQuery({
+    question: 'Oriéntame sobre los módulos del sistema',
+    userName: 'Gabriel Guevara',
+    userRole: 'partner',
+    activeSubModule: 'dashboard',
+  });
+  assert.match(openErpMapReply, /Ventas y CxC/i);
+  assert.match(openErpMapReply, /Compras y Tránsito/i);
+  assert.match(openErpMapReply, /Inventario, Reposición y Auditoría/i);
+  assert.match(openErpMapReply, /Finanzas y Caja/i);
+});
+
+test('activates offline fallback automatically when offline, on fetch failure, or when timeout expires', async () => {
+  let fetchCallsWhenOffline = 0;
+  const offlineResult = await askErpGuideAssistant(
+    {
+      question: 'Cómo funciona el módulo completo de auditoría',
+      userName: 'Jesús César',
+      userRole: 'admin',
+    },
+    {
+      isOnline: false,
+      fetchFn: (async () => {
+        fetchCallsWhenOffline += 1;
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch,
+    },
+  );
+  assert.equal(fetchCallsWhenOffline, 0);
+  assert.equal(offlineResult.source, 'local');
+  assert.match(offlineResult.text, /Auditoría Física y Conteos/i);
+  assert.match(offlineResult.text, /Bitácora de Auditoría de Acciones Sensibles/i);
+
+  const timeoutResult = await askErpGuideAssistant(
+    {
+      question: '¿Cómo funciona la Matriz de 4 Capas?',
+      userName: 'Josué Ojeda',
+      userRole: 'partner',
+    },
+    {
+      isOnline: true,
+      timeoutMs: 20,
+      fetchFn: ((_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        })) as typeof fetch,
+    },
+  );
+  assert.equal(timeoutResult.source, 'local');
+  assert.match(timeoutResult.text, /Matriz de 4 Capas/);
+
+  const networkFailResult = await askErpGuideAssistant(
+    {
+      question: '¿Cómo comparto el catálogo por WhatsApp?',
+      userName: 'Gabriel Guevara',
+      userRole: 'partner',
+    },
+    {
+      isOnline: true,
+      fetchFn: (async () => {
+        throw new Error('Failed to fetch');
+      }) as typeof fetch,
+    },
+  );
+  assert.equal(networkFailResult.source, 'local');
+  assert.match(networkFailResult.text, /Tasa del día/i);
+  assert.equal(/\bbcv\b/i.test(networkFailResult.text), false);
+});
+
 test('conversation resets automatically after 30 minutes of inactivity', () => {
   const storage = createMemoryStorage();
   const baseTime = 1_700_000_000_000;
