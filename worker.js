@@ -375,11 +375,26 @@ async function handleGuideChatRequest(request, env) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const normalizedPathname = url.pathname.replace(/\/+$/, '') || '/';
 
-    if (url.pathname === '/api/guide-chat') {
+    if (normalizedPathname === '/api/guide-chat') {
       return handleGuideChatRequest(request, env);
     }
 
-    return env.ASSETS.fetch(request);
+    if (normalizedPathname.startsWith('/api/')) {
+      return jsonResponse(
+        { ok: false, reason: 'HTTP_404', error: 'API route not found' },
+        404,
+      );
+    }
+
+    if (env?.ASSETS && typeof env.ASSETS.fetch === 'function') {
+      return env.ASSETS.fetch(request);
+    }
+
+    return jsonResponse(
+      { ok: false, error: 'ASSETS binding not configured' },
+      500,
+    );
   },
 };
