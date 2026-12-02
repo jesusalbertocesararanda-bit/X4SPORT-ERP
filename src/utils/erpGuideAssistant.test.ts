@@ -83,8 +83,8 @@ test('buildSanitizedGuidePayload sends only { message, history } with max 6 vali
   ]);
 });
 
-test('uses gemini-2.5-flash and >= 60s timeout for online-only requests', async () => {
-  assert.equal(GUIDE_MODEL_NAME, 'gemini-2.5-flash');
+test('uses gemini-3.8-flash and >= 60s timeout for online-only requests', async () => {
+  assert.equal(GUIDE_MODEL_NAME, 'gemini-3.8-flash');
   assert.ok(GUIDE_REQUEST_TIMEOUT_MS >= 60000);
 
   const capturedPayloads: GuideApiRequestPayload[] = [];

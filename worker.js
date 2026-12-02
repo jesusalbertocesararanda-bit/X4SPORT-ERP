@@ -1,6 +1,6 @@
 // @ts-nocheck
 const GUIDE_GEMINI_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent';
 
 const GUIDE_MAX_BODY_BYTES = 16384;
 const GUIDE_MAX_MESSAGE_LENGTH = 1500;

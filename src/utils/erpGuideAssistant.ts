@@ -6,7 +6,7 @@ export const GUIDE_BUBBLE_STORAGE_KEY = 'x4sport_erp_guide_bubble_enabled';
 export const GUIDE_BUBBLE_POS_STORAGE_KEY = 'x4sport_erp_guide_bubble_pos';
 export const GUIDE_CHAT_STORAGE_KEY_PREFIX = 'x4sport_erp_guide_chat_v1';
 export const GUIDE_INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutos
-export const GUIDE_MODEL_NAME = 'gemini-2.5-flash';
+export const GUIDE_MODEL_NAME = 'gemini-3.8-flash';
 export const GUIDE_CHAT_API_PATH = '/api/guide-chat';
 export const GUIDE_REQUEST_TIMEOUT_MS = 60000; // 60 segundos
 
