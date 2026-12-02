@@ -1,8 +1,6 @@
 // @ts-nocheck
 const GUIDE_GEMINI_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
-const GUIDE_GEMINI_FALLBACK_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent';
 
 const GUIDE_MAX_BODY_BYTES = 16384;
 const GUIDE_MAX_MESSAGE_LENGTH = 1500;
@@ -62,19 +60,13 @@ function jsonResponse(payload, status = 200, extraHeaders = {}) {
   });
 }
 
-function buildWorkerGuideSystemInstruction({ userName, userRole, activeModule }) {
-  const roleLabel =
-    userRole === 'admin'
-      ? 'Administrador Principal (Jesús César — acceso total)'
-      : 'Socio Operativo no-admin (acceso operativo, con restricciones administrativas)';
-
+function buildWorkerGuideSystemInstruction() {
   return [
     'Eres el Consultor Experto y Arquitecto Oficial de "X4SPORT ERP". Respondes al equipo por chat con criterio humano, cercano, preciso y práctico.',
-    `Usuario actual: ${userName}. Rol actual: ${roleLabel}. Pantalla activa: ${activeModule}.`,
     '',
     'ESTILO Y RAZONAMIENTO CONVERSACIONAL:',
     '- Habla en español natural y humano, como un consultor senior que conoce al dedillo el negocio y cada pantalla del ERP. Nunca uses frases robóticas ni plantillas fijas repetitivas.',
-    '- Adapta cada respuesta exactamente a lo que preguntó el usuario y a su rol actual, manteniendo coherencia con el historial reciente (incluyendo repreguntas cortas como "¿y cómo lo desactivo?" o "¿eso afecta la caja?").',
+    '- Adapta cada respuesta exactamente a lo que preguntó el usuario, manteniendo coherencia con el historial reciente (incluyendo repreguntas cortas como "¿y cómo lo desactivo?" o "¿eso afecta la caja?").',
     '- Usa **negritas** con criterio para rutas, botones literales o cifras importantes, y listas con viñetas claras cuando expliques pasos o comparativas.',
     '- SOLO declina amablemente temas totalmente ajenos a X4SPORT ERP o al negocio (clima, recetas de cocina, tareas escolares, deportes generales, chistes, política, etc.). Todo lo técnico, operativo, financiero o de uso del ERP SÍ entra en tu alcance.',
     '',
@@ -90,13 +82,13 @@ function buildWorkerGuideSystemInstruction({ userName, userRole, activeModule })
     '- Seguridad biométrica local (`WebAuthn`, botón `Ingresar con Huella` / `Activar huella`): la biometría vive únicamente en el dispositivo del usuario y jamás se sube a la nube ni a Firebase.',
     '- Comprobantes `.JPG` livianos (`< 150 KB`) generados al vuelo en el dispositivo sin almacenar imágenes ni inflar la base de datos.',
     '',
-    '3. PERMISOS EXACTOS (ADMINISTRADOR VS. SOCIOS OPERATIVOS):',
+    '3. USUARIOS, ROLES Y PERMISOS EXACTOS:',
     '- **Administrador Principal (Jesús César · 53.65%):** acceso total. Es el ÚNICO que puede:',
     '  1. Eliminar o revertir abonos ya asentados en `Menú > Ventas > Cuentas por Cobrar (CxC) > Historial de abonos` usando el botón rojo de papelera (confirma con `Aceptar` o aborta con `Cancelar`, restaura deuda y revierte las 4 capas).',
     '  2. Entrar a `Menú > Configuración` para ajustar la Matriz de 4 Capas, la promo `3+ Player`, alertas, marca/catálogo, tasas de cambio, respaldo (`.xlsx` / `.json`), revisar la `Bitácora de Auditoría de Acciones Sensibles` y gestionar `Usuarios y Seguridad` (`Editar Correo` conservando historial y bloqueando nombre oficial, `Reiniciar contraseña`, eliminar cuentas ficticias).',
-    '  3. Autorizar ventas por debajo del Piso de Margen FIFO, ejecutar `Cargas Masivas (.xlsx)` y realizar ajustes críticos de fondos.',
-    '- **Socios Operativos no-admin (Josué Ojeda · 40.43% y Gabriel Guevara · 5.92%):**',
-    '  - SÍ pueden: registrar ventas (con su 4% de comisión), abonar y cobrar en CxC (`Abonar` / `Cobrar`), registrar compras directas y pedidos `EN TRÁNSITO`, recibir cargas en Guacara, consultar stock/reposición, hacer conteos físicos en Auditoría, registrar gastos operativos, ver movimientos y emitir/reimprimir comprobantes `.JPG` y reportes.',
+    '  3. Autorizar ventas por debajo del Piso de Margen FIFO, ejecutar `Cargas Masivas (.xlsx)` y realizar ajustes críticos de fondos y `Arqueo de Caja`.',
+    '- **Socios Operativos / Vendedores no-admin (Josué Ojeda · 40.43% y Gabriel Guevara · 5.92%):**',
+    '  - SÍ pueden: registrar ventas (con su **4% de comisión directa**), abonar y cobrar en CxC (`Abonar` / `Cobrar`), registrar compras directas y pedidos `EN TRÁNSITO`, recibir cargas en Guacara, consultar stock/reposición, hacer conteos físicos en Auditoría, registrar gastos operativos, ver movimientos y emitir/reimprimir comprobantes `.JPG` y reportes.',
     '  - NO pueden: abrir `Menú > Configuración`, editar porcentajes o promo Player, editar/crear/eliminar usuarios, ver la Bitácora de Auditoría sensible, autorizar ventas bajo el piso de margen FIFO, ejecutar `Cargas Masivas` ni borrar abonos ya asentados en CxC.',
     '',
     '4. VENTAS, PROMO `3+ PLAYER = $15.00`, CANDADO FIFO Y CONFIRMACIÓN RÁPIDA:',
@@ -125,12 +117,90 @@ function buildWorkerGuideSystemInstruction({ userName, userRole, activeModule })
   ].join('\n');
 }
 
+function buildSanitizedGeminiContents(rawHistory, currentMessage) {
+  const historyList = Array.isArray(rawHistory) ? rawHistory : [];
+  const validTurns = [];
+
+  for (const item of historyList.slice(-6)) {
+    if (!item || typeof item !== 'object') continue;
+    const text = typeof item.text === 'string' ? item.text.trim() : '';
+    if (!text) continue;
+
+    const rawRole = item.role;
+    const role =
+      rawRole === 'user'
+        ? 'user'
+        : rawRole === 'model' || rawRole === 'assistant'
+          ? 'model'
+          : null;
+    if (!role) continue;
+
+    validTurns.push({
+      role,
+      text: text.slice(0, GUIDE_MAX_MESSAGE_LENGTH),
+    });
+  }
+
+  validTurns.push({
+    role: 'user',
+    text: currentMessage,
+  });
+
+  // El primer turno en Gemini contents debe ser siempre 'user'
+  while (validTurns.length > 0 && validTurns[0].role !== 'user') {
+    validTurns.shift();
+  }
+
+  // Garantizar que nunca haya dos roles consecutivos iguales ni textos vacíos
+  const normalizedContents = [];
+  for (const turn of validTurns) {
+    const cleanText = turn.text.trim();
+    if (!cleanText) continue;
+
+    const last = normalizedContents[normalizedContents.length - 1];
+    if (last && last.role === turn.role) {
+      const prevText = last.parts[0].text;
+      if (prevText !== cleanText) {
+        last.parts[0].text = `${prevText}\n\n${cleanText}`;
+      }
+    } else {
+      normalizedContents.push({
+        role: turn.role,
+        parts: [{ text: cleanText }],
+      });
+    }
+  }
+
+  return normalizedContents;
+}
+
+function extractGeminiErrorMessage(rawBody, httpStatus) {
+  const trimmed = typeof rawBody === 'string' ? rawBody.trim() : '';
+  if (!trimmed) {
+    return `HTTP ${httpStatus}`;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    const errMsg = parsed?.error?.message;
+    const errStatus = parsed?.error?.status;
+    if (typeof errMsg === 'string' && errMsg.trim()) {
+      return (errStatus ? `${errStatus}: ${errMsg.trim()}` : errMsg.trim()).slice(
+        0,
+        400,
+      );
+    }
+  } catch {
+    // Mantener el cuerpo crudo si no es JSON
+  }
+  return trimmed.slice(0, 400);
+}
+
 async function handleGuideChatRequest(request, env) {
   if (request.method === 'OPTIONS') {
     const originHeader = request.headers.get('origin');
     if (!originHeader || !isAllowedOrigin(originHeader, request)) {
       return jsonResponse(
-        { ok: false, reason: 'FORBIDDEN_ORIGIN', error: 'Origen no autorizado' },
+        { ok: false, status: 403, error: 'Origen no autorizado' },
         403,
         { vary: 'Origin' },
       );
@@ -149,7 +219,7 @@ async function handleGuideChatRequest(request, env) {
 
   if (request.method !== 'POST') {
     return jsonResponse(
-      { ok: false, reason: `HTTP_${request.method}`, error: 'Method not allowed' },
+      { ok: false, status: 405, error: 'Method not allowed' },
       405,
       { allow: 'POST, OPTIONS' },
     );
@@ -158,7 +228,7 @@ async function handleGuideChatRequest(request, env) {
   const authorizedOrigin = resolveAuthorizedGuideOrigin(request);
   if (!authorizedOrigin) {
     return jsonResponse(
-      { ok: false, reason: 'FORBIDDEN_ORIGIN', error: 'Origen no autorizado' },
+      { ok: false, status: 403, error: 'Origen no autorizado' },
       403,
       { vary: 'Origin' },
     );
@@ -175,7 +245,7 @@ async function handleGuideChatRequest(request, env) {
   const contentType = (request.headers.get('content-type') || '').toLowerCase();
   if (!contentType.includes('application/json')) {
     return jsonResponse(
-      { error: 'Content-Type debe ser application/json' },
+      { ok: false, status: 415, error: 'Content-Type debe ser application/json' },
       415,
       corsHeaders,
     );
@@ -186,7 +256,7 @@ async function handleGuideChatRequest(request, env) {
     const declaredLength = Number(declaredLengthHeader);
     if (Number.isFinite(declaredLength) && declaredLength > GUIDE_MAX_BODY_BYTES) {
       return jsonResponse(
-        { error: 'Payload too large' },
+        { ok: false, status: 413, error: 'Payload too large' },
         413,
         corsHeaders,
       );
@@ -197,34 +267,58 @@ async function handleGuideChatRequest(request, env) {
   try {
     rawBody = await request.text();
   } catch {
-    return jsonResponse({ error: 'Invalid request body' }, 400, corsHeaders);
+    return jsonResponse(
+      { ok: false, status: 400, error: 'Invalid request body' },
+      400,
+      corsHeaders,
+    );
   }
 
   if (
     rawBody.length > GUIDE_MAX_BODY_BYTES ||
     new TextEncoder().encode(rawBody).byteLength > GUIDE_MAX_BODY_BYTES
   ) {
-    return jsonResponse({ error: 'Payload too large' }, 413, corsHeaders);
+    return jsonResponse(
+      { ok: false, status: 413, error: 'Payload too large' },
+      413,
+      corsHeaders,
+    );
   }
 
   let body;
   try {
     body = JSON.parse(rawBody);
   } catch {
-    return jsonResponse({ error: 'Invalid JSON payload' }, 400, corsHeaders);
+    return jsonResponse(
+      { ok: false, status: 400, error: 'Invalid JSON payload' },
+      400,
+      corsHeaders,
+    );
   }
 
   if (typeof body?.message !== 'string') {
-    return jsonResponse({ error: 'Message is required' }, 400, corsHeaders);
+    return jsonResponse(
+      { ok: false, status: 400, error: 'Message is required' },
+      400,
+      corsHeaders,
+    );
   }
 
   const message = body.message.trim();
   if (!message) {
-    return jsonResponse({ error: 'Message is required' }, 400, corsHeaders);
+    return jsonResponse(
+      { ok: false, status: 400, error: 'Message is required' },
+      400,
+      corsHeaders,
+    );
   }
   if (message.length > GUIDE_MAX_MESSAGE_LENGTH) {
     return jsonResponse(
-      { error: 'Message exceeds maximum length of 1500 characters' },
+      {
+        ok: false,
+        status: 400,
+        error: 'Message exceeds maximum length of 1500 characters',
+      },
       400,
       corsHeaders,
     );
@@ -236,113 +330,72 @@ async function handleGuideChatRequest(request, env) {
     return jsonResponse(
       {
         ok: false,
-        fallback: true,
         status: 500,
         error: 'GEMINI_API_KEY no configurada en Cloudflare Worker',
-        reason: 'MISSING_API_KEY',
-        detail: 'GEMINI_API_KEY no configurada en Cloudflare Worker',
       },
-      200,
+      500,
       corsHeaders,
     );
   }
 
-  const userName =
-    typeof body?.userName === 'string' && body.userName.trim()
-      ? body.userName.trim().slice(0, 80)
-      : 'Usuario';
-  const userRole = body?.userRole === 'admin' ? 'admin' : 'partner';
-  const activeModule =
-    typeof body?.activeModule === 'string' && body.activeModule.trim()
-      ? body.activeModule.trim().slice(0, 120)
-      : 'Panel Principal';
+  const contents = buildSanitizedGeminiContents(body?.history, message);
+  const systemInstruction = buildWorkerGuideSystemInstruction();
 
-  const rawHistory = Array.isArray(body?.history) ? body.history : [];
-  const sanitizedHistory = rawHistory
-    .slice(-8)
-    .filter(
-      (item) =>
-        item &&
-        typeof item.text === 'string' &&
-        item.text.trim().length > 0 &&
-        (item.role === 'user' || item.role === 'assistant' || item.role === 'model'),
-    )
-    .map((item) => ({
-      role: item.role === 'user' ? 'user' : 'model',
-      parts: [{ text: item.text.trim().slice(0, GUIDE_MAX_MESSAGE_LENGTH) }],
-    }));
-
-  const systemInstruction = buildWorkerGuideSystemInstruction({
-    userName,
-    userRole,
-    activeModule,
-  });
-
-  const baseContents = [
-    ...sanitizedHistory,
-    {
-      role: 'user',
-      parts: [{ text: message }],
-    },
-  ];
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 22000);
-
-  const callGeminiEndpoint = async (endpoint, includeThinkingConfig) => {
-    const generationConfig = includeThinkingConfig
-      ? {
-          temperature: 0.35,
-          maxOutputTokens: 750,
-          thinkingConfig: {
-            thinkingBudget: 0,
-          },
-        }
-      : {
-          temperature: 0.35,
-          maxOutputTokens: 750,
-        };
-
-    const res = await fetch(endpoint, {
+  try {
+    const geminiRes = await fetch(GUIDE_GEMINI_ENDPOINT, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         'x-goog-api-key': apiKey,
       },
-      signal: controller.signal,
       body: JSON.stringify({
         system_instruction: {
           parts: [{ text: systemInstruction }],
         },
-        contents: baseContents,
-        generationConfig,
+        contents,
+        generationConfig: {
+          temperature: 0.35,
+          maxOutputTokens: 1024,
+          thinkingConfig: {
+            thinkingBudget: 0,
+          },
+        },
       }),
     });
 
-    if (!res.ok) {
-      const rawErrText = await res.text();
-      let errorText = rawErrText.trim();
-      try {
-        const errPayload = JSON.parse(rawErrText);
-        const errMsg = errPayload?.error?.message;
-        const errStatus = errPayload?.error?.status;
-        if (typeof errMsg === 'string' && errMsg.trim()) {
-          errorText = errStatus ? `${errStatus}: ${errMsg.trim()}` : errMsg.trim();
-        }
-      } catch {
-        // Keep rawErrText when not JSON
-      }
-      if (!errorText) {
-        errorText = `HTTP ${res.status}`;
-      }
-      return {
-        ok: false,
-        status: res.status,
-        error: errorText.slice(0, 300),
-      };
+    const rawGeminiText = await geminiRes.text();
+
+    if (!geminiRes.ok) {
+      const exactError = extractGeminiErrorMessage(
+        rawGeminiText,
+        geminiRes.status,
+      );
+      return jsonResponse(
+        {
+          ok: false,
+          status: geminiRes.status,
+          error: exactError,
+        },
+        geminiRes.status,
+        corsHeaders,
+      );
     }
 
-    const data = await res.json();
+    let data;
+    try {
+      data = JSON.parse(rawGeminiText);
+    } catch {
+      return jsonResponse(
+        {
+          ok: false,
+          status: 502,
+          error: `Respuesta JSON inválida de Gemini: ${rawGeminiText.trim().slice(0, 300)}`,
+        },
+        502,
+        corsHeaders,
+      );
+    }
+
     const parts = data?.candidates?.[0]?.content?.parts;
     const reply = Array.isArray(parts)
       ? parts
@@ -352,81 +405,35 @@ async function handleGuideChatRequest(request, env) {
       : '';
 
     if (!reply) {
-      return {
-        ok: false,
-        status: 502,
-        error: 'Gemini devolvió una respuesta vacía',
-        emptyReply: true,
-      };
-    }
-
-    return { ok: true, reply };
-  };
-
-  try {
-    let attempt = await callGeminiEndpoint(GUIDE_GEMINI_ENDPOINT, true);
-
-    if (
-      !attempt.ok &&
-      !attempt.emptyReply &&
-      (attempt.status === 400 || attempt.status === 404 || attempt.status >= 500)
-    ) {
-      const fallbackAttempt = await callGeminiEndpoint(
-        GUIDE_GEMINI_FALLBACK_ENDPOINT,
-        false,
-      );
-      if (fallbackAttempt.ok) {
-        attempt = fallbackAttempt;
-      } else if (attempt.status === 404 || attempt.status === 400) {
-        attempt = fallbackAttempt;
-      }
-    }
-
-    if (!attempt.ok) {
-      const reason = attempt.emptyReply
-        ? 'GEMINI_EMPTY_REPLY'
-        : `GEMINI_HTTP_${attempt.status}`;
+      const blockReason = data?.promptFeedback?.blockReason;
+      const finishReason = data?.candidates?.[0]?.finishReason;
+      const reasonDetail = blockReason || finishReason || 'respuesta vacía';
       return jsonResponse(
         {
           ok: false,
-          fallback: true,
-          status: attempt.status,
-          error: attempt.error,
-          reason,
-          detail: attempt.error,
+          status: 502,
+          error: `Gemini no devolvió texto (${reasonDetail})`,
         },
-        200,
+        502,
         corsHeaders,
       );
     }
 
-    return jsonResponse(
-      { ok: true, reply: attempt.reply, source: 'gemini' },
-      200,
-      corsHeaders,
-    );
+    return jsonResponse({ ok: true, reply, source: 'gemini' }, 200, corsHeaders);
   } catch (err) {
-    const isAbort =
-      Boolean(err) && typeof err === 'object' && err.name === 'AbortError';
-    const errorMessage = isAbort
-      ? 'Tiempo de espera agotado con Gemini'
-      : err && typeof err === 'object' && typeof err.message === 'string' && err.message.trim()
+    const errorMessage =
+      err && typeof err === 'object' && typeof err.message === 'string' && err.message.trim()
         ? err.message.trim().slice(0, 300)
         : 'Error de red consultando Gemini';
     return jsonResponse(
       {
         ok: false,
-        fallback: true,
-        status: isAbort ? 504 : 502,
+        status: 502,
         error: errorMessage,
-        reason: isAbort ? 'GEMINI_TIMEOUT' : 'GEMINI_NETWORK_ERROR',
-        detail: errorMessage,
       },
-      200,
+      502,
       corsHeaders,
     );
-  } finally {
-    clearTimeout(timeoutId);
   }
 }
 
@@ -441,7 +448,7 @@ export default {
 
     if (normalizedPathname.startsWith('/api/')) {
       return jsonResponse(
-        { ok: false, reason: 'HTTP_404', error: 'API route not found' },
+        { ok: false, status: 404, error: 'API route not found' },
         404,
       );
     }
@@ -451,7 +458,7 @@ export default {
     }
 
     return jsonResponse(
-      { ok: false, error: 'ASSETS binding not configured' },
+      { ok: false, status: 500, error: 'ASSETS binding not configured' },
       500,
     );
   },

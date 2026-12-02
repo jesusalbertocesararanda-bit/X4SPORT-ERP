@@ -4,7 +4,15 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Bot, MessageCircle, Minus, Send, Sparkles } from 'lucide-react';
+import {
+  AlertCircle,
+  Bot,
+  MessageCircle,
+  Minus,
+  RotateCcw,
+  Send,
+  Sparkles,
+} from 'lucide-react';
 import type { SubModuleId } from '../types/erp';
 import type { ERPUser } from '../utils/auth';
 import {
@@ -14,7 +22,6 @@ import {
   clearGuideChatSession,
   computeAdaptiveChatWindowRect,
   ERP_GUIDE_QUICK_CHIPS,
-  formatGuideOfflineStatusLabel,
   GUIDE_DRAG_THRESHOLD_PX,
   isGuideSessionExpired,
   loadGuideBubblePosition,
@@ -110,7 +117,10 @@ function renderFormattedGuideMessage(
   const lines = text.split(/\r?\n/);
   const blocks: Array<
     | { type: 'paragraph'; lines: string[] }
-    | { type: 'list'; items: Array<{ marker: string; content: string; nested: boolean }> }
+    | {
+        type: 'list';
+        items: Array<{ marker: string; content: string; nested: boolean }>;
+      }
   > = [];
 
   for (const rawLine of lines) {
@@ -129,7 +139,10 @@ function renderFormattedGuideMessage(
       if (last && last.type === 'list') {
         last.items.push({ marker: '•', content, nested });
       } else {
-        blocks.push({ type: 'list', items: [{ marker: '•', content, nested }] });
+        blocks.push({
+          type: 'list',
+          items: [{ marker: '•', content, nested }],
+        });
       }
       continue;
     }
@@ -214,25 +227,13 @@ function renderFormattedGuideMessage(
 
 export function ErpGuideChat({
   currentUser,
-  activeSubModule,
+  activeSubModule: _activeSubModule,
   visible,
 }: ErpGuideChatProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [inputValue, setInputValue] = useState('');
   const [isReplying, setIsReplying] = useState(false);
-  const [responseMode, setResponseMode] = useState<'gemini' | 'offline'>(() =>
-    typeof navigator !== 'undefined' && navigator.onLine === false
-      ? 'offline'
-      : 'gemini',
-  );
-  const [offlineReason, setOfflineReason] = useState<string | undefined>(() =>
-    typeof navigator !== 'undefined' && navigator.onLine === false
-      ? 'OFFLINE_NO_SIGNAL'
-      : undefined,
-  );
-  const [offlineError, setOfflineError] = useState<
-    { status?: number; error?: string } | undefined
-  >(undefined);
+  const [lastErrorStatus, setLastErrorStatus] = useState<number | null>(null);
   const [session, setSession] = useState<ErpGuideSessionState>(() =>
     loadGuideChatSession(currentUser.id, currentUser.name, currentUser.role),
   );
@@ -253,42 +254,34 @@ export function ErpGuideChat({
   const dragRef = useRef<ActiveDragState | null>(null);
   const suppressNextClickRef = useRef(false);
 
-  // Track real online/offline network transitions
+  // Limpiar estado de error al recuperar conexión
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleOnline = () => {
-      setResponseMode('gemini');
-      setOfflineReason(undefined);
-      setOfflineError(undefined);
-    };
-    const handleOffline = () => {
-      setResponseMode('offline');
-      setOfflineReason('OFFLINE_NO_SIGNAL');
-      setOfflineError(undefined);
+      setLastErrorStatus(null);
     };
     window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
     return () => {
       window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
     };
   }, []);
 
-  // Sync / reload session when authenticated user changes
+  // Sincronizar / recargar sesión al cambiar de usuario
   useEffect(() => {
     setSession(
       loadGuideChatSession(currentUser.id, currentUser.name, currentUser.role),
     );
+    setLastErrorStatus(null);
   }, [currentUser.id, currentUser.name, currentUser.role]);
 
-  // Collapse chat window cleanly if Sidebar toggle hides the bubble
+  // Colapsar ventana si el sidebar oculta la burbuja
   useEffect(() => {
     if (!visible) {
       setIsOpen(false);
     }
   }, [visible]);
 
-  // Keep bubble & adaptive chat window inside visible bounds on resize / rotation
+  // Mantener burbuja y chat dentro del viewport al rotar o redimensionar
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -317,7 +310,7 @@ export function ErpGuideChat({
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // 30-minute inactivity auto-cleanup check every 30s
+  // Limpieza automática tras 30 minutos de inactividad
   useEffect(() => {
     const checkExpiration = () => {
       setSession((prev) => {
@@ -336,7 +329,7 @@ export function ErpGuideChat({
     return () => window.clearInterval(intervalId);
   }, [currentUser.id, currentUser.name, currentUser.role]);
 
-  // Scroll to newest message when open
+  // Desplazar al mensaje más reciente
   useEffect(() => {
     if (!isOpen) return;
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -449,7 +442,6 @@ export function ErpGuideChat({
     setIsDragging(false);
     setDragCoords(null);
 
-    // Prevent synthetic browser click after pointerUp from double-firing or opening after drag
     suppressNextClickRef.current = true;
     window.setTimeout(() => {
       suppressNextClickRef.current = false;
@@ -495,6 +487,84 @@ export function ErpGuideChat({
     handleOpenChat();
   };
 
+  const executeQuestion = async (
+    questionText: string,
+    messagesBeforeCall: ErpGuideMessage[],
+    appendUserMessage: boolean,
+  ) => {
+    const trimmed = questionText.trim();
+    if (!trimmed || isReplying) return;
+
+    const nowMs = Date.now();
+    const workingMessages = appendUserMessage
+      ? [
+          ...messagesBeforeCall,
+          {
+            id: `user-${nowMs}`,
+            role: 'user' as const,
+            text: trimmed,
+            timestamp: nowMs,
+          },
+        ]
+      : messagesBeforeCall;
+
+    const optimisticSession: ErpGuideSessionState = {
+      messages: workingMessages,
+      lastInteractionAt: nowMs,
+    };
+
+    setSession(optimisticSession);
+    saveGuideChatSession(currentUser.id, optimisticSession);
+    if (appendUserMessage) {
+      setInputValue('');
+    }
+    setIsReplying(true);
+    setLastErrorStatus(null);
+
+    try {
+      const result = await askErpGuideAssistant(trimmed, {
+        history: messagesBeforeCall,
+      });
+
+      const replyTimestamp = Date.now();
+
+      if (result.ok) {
+        setLastErrorStatus(null);
+        const assistantMessage: ErpGuideMessage = {
+          id: `assistant-${replyTimestamp}`,
+          role: 'assistant',
+          text: result.reply,
+          timestamp: replyTimestamp,
+        };
+        const nextSession: ErpGuideSessionState = {
+          messages: [...optimisticSession.messages, assistantMessage],
+          lastInteractionAt: replyTimestamp,
+        };
+        setSession(nextSession);
+        saveGuideChatSession(currentUser.id, nextSession);
+      } else {
+        setLastErrorStatus(result.status);
+        const errorMessage: ErpGuideMessage = {
+          id: `error-${replyTimestamp}`,
+          role: 'assistant',
+          text: result.error,
+          timestamp: replyTimestamp,
+          isError: true,
+          errorStatus: result.status,
+          retryQuestion: trimmed,
+        };
+        const nextSession: ErpGuideSessionState = {
+          messages: [...optimisticSession.messages, errorMessage],
+          lastInteractionAt: replyTimestamp,
+        };
+        setSession(nextSession);
+        saveGuideChatSession(currentUser.id, nextSession);
+      }
+    } finally {
+      setIsReplying(false);
+    }
+  };
+
   const handleSendQuestion = async (rawQuestion: string) => {
     const trimmed = rawQuestion.trim();
     if (!trimmed || isReplying) return;
@@ -504,61 +574,35 @@ export function ErpGuideChat({
       ? [buildInitialGreeting(currentUser.name, currentUser.role)]
       : session.messages;
 
-    const userMessage: ErpGuideMessage = {
-      id: `user-${nowMs}`,
-      role: 'user',
-      text: trimmed,
-      timestamp: nowMs,
-    };
-
-    const optimisticSession: ErpGuideSessionState = {
-      messages: [...baseMessages, userMessage],
-      lastInteractionAt: nowMs,
-    };
-
-    setSession(optimisticSession);
-    saveGuideChatSession(currentUser.id, optimisticSession);
-    setInputValue('');
-    setIsReplying(true);
-
-    try {
-      const reply = await askErpGuideAssistant({
-        question: trimmed,
-        userName: currentUser.name,
-        userRole: currentUser.role,
-        activeSubModule,
-        history: baseMessages.slice(-8),
-      });
-
-      setResponseMode(reply.source === 'gemini' ? 'gemini' : 'offline');
-      setOfflineReason(reply.source === 'gemini' ? undefined : reply.reason);
-      setOfflineError(
-        reply.source === 'gemini'
-          ? undefined
-          : reply.error || reply.status !== undefined
-            ? { status: reply.status, error: reply.error }
-            : undefined,
-      );
-
-      const replyTimestamp = Date.now();
-      const assistantMessage: ErpGuideMessage = {
-        id: `assistant-${replyTimestamp}`,
-        role: 'assistant',
-        text: reply.text,
-        timestamp: replyTimestamp,
-        source: reply.source,
-      };
-
-      const nextSession: ErpGuideSessionState = {
-        messages: [...optimisticSession.messages, assistantMessage],
-        lastInteractionAt: replyTimestamp,
-      };
-      setSession(nextSession);
-      saveGuideChatSession(currentUser.id, nextSession);
-    } finally {
-      setIsReplying(false);
-    }
+    await executeQuestion(trimmed, baseMessages, true);
   };
+
+  const handleRetryFailedMessage = async (errorMsg: ErpGuideMessage) => {
+    if (isReplying || !errorMsg.retryQuestion) return;
+
+    const errorIdx = session.messages.findIndex((m) => m.id === errorMsg.id);
+    const messagesWithoutThisError =
+      errorIdx >= 0
+        ? [
+            ...session.messages.slice(0, errorIdx),
+            ...session.messages.slice(errorIdx + 1),
+          ]
+        : session.messages.filter((m) => m.id !== errorMsg.id);
+
+    await executeQuestion(
+      errorMsg.retryQuestion,
+      messagesWithoutThisError,
+      false,
+    );
+  };
+
+  const headerStatusText = isReplying
+    ? 'IA Gemini · Pensando...'
+    : lastErrorStatus !== null
+      ? `IA Gemini · Error (${lastErrorStatus})`
+      : 'IA Gemini · En línea';
+
+  const isHeaderError = !isReplying && lastErrorStatus !== null;
 
   return (
     <div data-testid="erp-guide-container" className="print:hidden">
@@ -612,28 +656,22 @@ export function ErpGuideChat({
                 </p>
                 <p
                   data-testid="erp-guide-status"
-                  title={
-                    responseMode === 'gemini'
-                      ? 'IA Gemini · En línea'
-                      : formatGuideOfflineStatusLabel(offlineReason, offlineError)
-                  }
-                  className={`flex items-start gap-1.5 text-[11px] leading-tight ${
-                    responseMode === 'gemini' ? 'text-sky-300' : 'text-amber-300'
+                  title={headerStatusText}
+                  className={`flex items-center gap-1.5 truncate text-[11px] ${
+                    isHeaderError ? 'text-rose-300' : 'text-sky-300'
                   }`}
                 >
                   <span
-                    className={`mt-1 inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
-                      responseMode === 'gemini'
-                        ? 'bg-emerald-400'
-                        : 'bg-amber-400'
+                    className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
+                      isReplying
+                        ? 'animate-pulse bg-sky-400'
+                        : isHeaderError
+                          ? 'bg-rose-400'
+                          : 'bg-emerald-400'
                     }`}
                     aria-hidden="true"
                   />
-                  <span className="line-clamp-2 break-words">
-                    {responseMode === 'gemini'
-                      ? 'IA Gemini · En línea'
-                      : formatGuideOfflineStatusLabel(offlineReason, offlineError)}
-                  </span>
+                  <span className="truncate">{headerStatusText}</span>
                 </p>
               </div>
             </div>
@@ -656,6 +694,47 @@ export function ErpGuideChat({
           >
             {session.messages.map((msg) => {
               const isUser = msg.role === 'user';
+              if (msg.isError) {
+                return (
+                  <div key={msg.id} className="flex justify-start">
+                    <div
+                      data-testid="erp-guide-error-bubble"
+                      className="max-w-[90%] space-y-2 rounded-2xl rounded-tl-sm border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-900 dark:border-rose-500/40 dark:bg-rose-950/50 dark:text-rose-100"
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertCircle
+                          className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="font-semibold text-rose-800 dark:text-rose-200">
+                            No se pudo obtener respuesta
+                            {typeof msg.errorStatus === 'number'
+                              ? ` (HTTP ${msg.errorStatus})`
+                              : ''}
+                          </p>
+                          <p className="break-words font-mono text-[11px] leading-relaxed text-rose-700 dark:text-rose-200/90">
+                            {msg.text}
+                          </p>
+                        </div>
+                      </div>
+                      {msg.retryQuestion && (
+                        <button
+                          type="button"
+                          data-testid="erp-guide-retry-btn"
+                          disabled={isReplying}
+                          onClick={() => void handleRetryFailedMessage(msg)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-rose-500/40 dark:bg-rose-900/50 dark:text-rose-100 dark:hover:bg-rose-900"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          <span>Reintentar</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
               return (
                 <div
                   key={msg.id}
@@ -676,9 +755,15 @@ export function ErpGuideChat({
 
             {isReplying && (
               <div className="flex justify-start">
-                <div className="inline-flex items-center gap-1.5 rounded-2xl rounded-tl-sm border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-[#131F38] dark:text-slate-300">
-                  <Sparkles className="h-3.5 w-3.5 text-[#38bdf8]" aria-hidden="true" />
-                  <span>Consultando Guía X4SPORT...</span>
+                <div
+                  data-testid="erp-guide-loading-bubble"
+                  className="inline-flex items-center gap-1.5 rounded-2xl rounded-tl-sm border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-[#131F38] dark:text-slate-300"
+                >
+                  <Sparkles
+                    className="h-3.5 w-3.5 animate-pulse text-[#38bdf8]"
+                    aria-hidden="true"
+                  />
+                  <span>Consultando IA Gemini...</span>
                 </div>
               </div>
             )}
@@ -694,7 +779,7 @@ export function ErpGuideChat({
                   type="button"
                   disabled={isReplying}
                   onClick={() => void handleSendQuestion(chip)}
-                  className="shrink-0 rounded-full border border-sky-500/30 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-[#38bdf8] hover:text-sky-700 disabled:opacity-50 dark:bg-[#0D1526] dark:text-sky-200 dark:hover:bg-sky-500/15 dark:hover:text-white"
+                  className="shrink-0 rounded-full border border-sky-500/30 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-[#38bdf8] hover:text-sky-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#0D1526] dark:text-sky-200 dark:hover:bg-sky-500/15 dark:hover:text-white"
                 >
                   {chip}
                 </button>
