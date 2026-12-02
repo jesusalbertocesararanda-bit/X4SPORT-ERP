@@ -345,16 +345,13 @@ async function handleGuideChatRequest(request, env) {
   const contents = buildSanitizedGeminiContents(body?.history, message);
   const systemInstruction = buildWorkerGuideSystemInstruction();
   const requestPayload = JSON.stringify({
-    system_instruction: {
+    systemInstruction: {
       parts: [{ text: systemInstruction }],
     },
     contents,
     generationConfig: {
       temperature: 0.35,
       maxOutputTokens: 1024,
-      thinkingConfig: {
-        thinkingBudget: 0,
-      },
     },
   });
 
