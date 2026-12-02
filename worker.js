@@ -1,6 +1,11 @@
 // @ts-nocheck
 const GUIDE_GEMINI_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent';
+const GUIDE_GEMINI_LITE_ENDPOINT =
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite:generateContent';
+const GUIDE_GEMINI_LITE_BACKUP_ENDPOINT =
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent';
+const GUIDE_RETRY_DELAYS_MS = [1000, 2000]; // Hasta 3 intentos (1s, luego 2s)
 
 const GUIDE_MAX_BODY_BYTES = 16384;
 const GUIDE_MAX_MESSAGE_LENGTH = 1500;
@@ -340,60 +345,51 @@ async function handleGuideChatRequest(request, env) {
 
   const contents = buildSanitizedGeminiContents(body?.history, message);
   const systemInstruction = buildWorkerGuideSystemInstruction();
+  const requestPayload = JSON.stringify({
+    system_instruction: {
+      parts: [{ text: systemInstruction }],
+    },
+    contents,
+    generationConfig: {
+      temperature: 0.35,
+      maxOutputTokens: 1024,
+      thinkingConfig: {
+        thinkingBudget: 0,
+      },
+    },
+  });
 
-  try {
-    const geminiRes = await fetch(GUIDE_GEMINI_ENDPOINT, {
+  const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const callGeminiOnce = async (endpoint) => {
+    const geminiRes = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         'x-goog-api-key': apiKey,
       },
-      body: JSON.stringify({
-        system_instruction: {
-          parts: [{ text: systemInstruction }],
-        },
-        contents,
-        generationConfig: {
-          temperature: 0.35,
-          maxOutputTokens: 1024,
-          thinkingConfig: {
-            thinkingBudget: 0,
-          },
-        },
-      }),
+      body: requestPayload,
     });
 
     const rawGeminiText = await geminiRes.text();
 
     if (!geminiRes.ok) {
-      const exactError = extractGeminiErrorMessage(
-        rawGeminiText,
-        geminiRes.status,
-      );
-      return jsonResponse(
-        {
-          ok: false,
-          status: geminiRes.status,
-          error: exactError,
-        },
-        geminiRes.status,
-        corsHeaders,
-      );
+      return {
+        ok: false,
+        status: geminiRes.status,
+        error: extractGeminiErrorMessage(rawGeminiText, geminiRes.status),
+      };
     }
 
     let data;
     try {
       data = JSON.parse(rawGeminiText);
     } catch {
-      return jsonResponse(
-        {
-          ok: false,
-          status: 502,
-          error: `Respuesta JSON inválida de Gemini: ${rawGeminiText.trim().slice(0, 300)}`,
-        },
-        502,
-        corsHeaders,
-      );
+      return {
+        ok: false,
+        status: 502,
+        error: `Respuesta JSON inválida de Gemini: ${rawGeminiText.trim().slice(0, 300)}`,
+      };
     }
 
     const parts = data?.candidates?.[0]?.content?.parts;
@@ -408,18 +404,65 @@ async function handleGuideChatRequest(request, env) {
       const blockReason = data?.promptFeedback?.blockReason;
       const finishReason = data?.candidates?.[0]?.finishReason;
       const reasonDetail = blockReason || finishReason || 'respuesta vacía';
-      return jsonResponse(
-        {
-          ok: false,
-          status: 502,
-          error: `Gemini no devolvió texto (${reasonDetail})`,
-        },
-        502,
-        corsHeaders,
-      );
+      return {
+        ok: false,
+        status: 502,
+        error: `Gemini no devolvió texto (${reasonDetail})`,
+      };
     }
 
-    return jsonResponse({ ok: true, reply, source: 'gemini' }, 200, corsHeaders);
+    return { ok: true, reply };
+  };
+
+  try {
+    let attemptResult = null;
+    const maxAttempts = GUIDE_RETRY_DELAYS_MS.length + 1; // 3 intentos totales
+
+    for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx += 1) {
+      attemptResult = await callGeminiOnce(GUIDE_GEMINI_ENDPOINT);
+      if (attemptResult.ok) {
+        return jsonResponse(
+          { ok: true, reply: attemptResult.reply, source: 'gemini' },
+          200,
+          corsHeaders,
+        );
+      }
+
+      const isTransientDemand =
+        attemptResult.status === 503 || attemptResult.status === 429;
+      if (!isTransientDemand || attemptIdx >= GUIDE_RETRY_DELAYS_MS.length) {
+        break;
+      }
+
+      await waitMs(GUIDE_RETRY_DELAYS_MS[attemptIdx]);
+    }
+
+    if (attemptResult && attemptResult.status === 503) {
+      let liteResult = await callGeminiOnce(GUIDE_GEMINI_LITE_ENDPOINT);
+      if (!liteResult.ok && liteResult.status === 404) {
+        liteResult = await callGeminiOnce(GUIDE_GEMINI_LITE_BACKUP_ENDPOINT);
+      }
+      if (liteResult.ok) {
+        return jsonResponse(
+          { ok: true, reply: liteResult.reply, source: 'gemini' },
+          200,
+          corsHeaders,
+        );
+      }
+      attemptResult = liteResult;
+    }
+
+    const finalStatus = attemptResult?.status || 502;
+    const finalError = attemptResult?.error || 'Error consultando Gemini';
+    return jsonResponse(
+      {
+        ok: false,
+        status: finalStatus,
+        error: finalError,
+      },
+      finalStatus,
+      corsHeaders,
+    );
   } catch (err) {
     const errorMessage =
       err && typeof err === 'object' && typeof err.message === 'string' && err.message.trim()
