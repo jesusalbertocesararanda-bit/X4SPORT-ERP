@@ -83,9 +83,9 @@ test('buildSanitizedGuidePayload sends only { message, history } with max 6 vali
   ]);
 });
 
-test('uses gemini-3.8-flash and >= 60s timeout for online-only requests', async () => {
-  assert.equal(GUIDE_MODEL_NAME, 'gemini-3.8-flash');
-  assert.ok(GUIDE_REQUEST_TIMEOUT_MS >= 60000);
+test('uses gemini-3.5-flash-lite and 25000 ms timeout for online-only requests', async () => {
+  assert.equal(GUIDE_MODEL_NAME, 'gemini-3.5-flash-lite');
+  assert.equal(GUIDE_REQUEST_TIMEOUT_MS, 25000);
 
   const capturedPayloads: GuideApiRequestPayload[] = [];
   const result = await askErpGuideAssistant('¿Cómo funciona la Matriz de 4 Capas?', {

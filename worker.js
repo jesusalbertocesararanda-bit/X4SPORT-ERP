@@ -1,11 +1,10 @@
 // @ts-nocheck
 const GUIDE_GEMINI_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent';
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
 const GUIDE_GEMINI_LITE_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite:generateContent';
-const GUIDE_GEMINI_LITE_BACKUP_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent';
-const GUIDE_RETRY_DELAYS_MS = [1000, 2000]; // Hasta 3 intentos (1s, luego 2s)
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent';
+const GUIDE_GEMINI_CALL_TIMEOUT_MS = 10000;
+const GUIDE_RETRY_DELAYS_MS = [400]; // Máximo 1 reintento (400 ms) ante 503 o 429
 
 const GUIDE_MAX_BODY_BYTES = 16384;
 const GUIDE_MAX_MESSAGE_LENGTH = 1500;
@@ -362,61 +361,84 @@ async function handleGuideChatRequest(request, env) {
   const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   const callGeminiOnce = async (endpoint) => {
-    const geminiRes = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: requestPayload,
-    });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(
+      () => controller.abort(),
+      GUIDE_GEMINI_CALL_TIMEOUT_MS,
+    );
 
-    const rawGeminiText = await geminiRes.text();
-
-    if (!geminiRes.ok) {
-      return {
-        ok: false,
-        status: geminiRes.status,
-        error: extractGeminiErrorMessage(rawGeminiText, geminiRes.status),
-      };
-    }
-
-    let data;
     try {
-      data = JSON.parse(rawGeminiText);
-    } catch {
-      return {
-        ok: false,
-        status: 502,
-        error: `Respuesta JSON inválida de Gemini: ${rawGeminiText.trim().slice(0, 300)}`,
-      };
+      const geminiRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        signal: controller.signal,
+        body: requestPayload,
+      });
+
+      const rawGeminiText = await geminiRes.text();
+
+      if (!geminiRes.ok) {
+        return {
+          ok: false,
+          status: geminiRes.status,
+          error: extractGeminiErrorMessage(rawGeminiText, geminiRes.status),
+        };
+      }
+
+      let data;
+      try {
+        data = JSON.parse(rawGeminiText);
+      } catch {
+        return {
+          ok: false,
+          status: 502,
+          error: `Respuesta JSON inválida de Gemini: ${rawGeminiText.trim().slice(0, 300)}`,
+        };
+      }
+
+      const parts = data?.candidates?.[0]?.content?.parts;
+      const reply = Array.isArray(parts)
+        ? parts
+            .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+            .join('')
+            .trim()
+        : '';
+
+      if (!reply) {
+        const blockReason = data?.promptFeedback?.blockReason;
+        const finishReason = data?.candidates?.[0]?.finishReason;
+        const reasonDetail = blockReason || finishReason || 'respuesta vacía';
+        return {
+          ok: false,
+          status: 502,
+          error: `Gemini no devolvió texto (${reasonDetail})`,
+        };
+      }
+
+      return { ok: true, reply };
+    } catch (err) {
+      const isAbort =
+        controller.signal.aborted ||
+        (Boolean(err) && typeof err === 'object' && err.name === 'AbortError');
+      if (isAbort) {
+        return {
+          ok: false,
+          status: 504,
+          error: 'Tiempo de espera agotado (10s) consultando Gemini',
+        };
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeoutId);
     }
-
-    const parts = data?.candidates?.[0]?.content?.parts;
-    const reply = Array.isArray(parts)
-      ? parts
-          .map((part) => (typeof part?.text === 'string' ? part.text : ''))
-          .join('')
-          .trim()
-      : '';
-
-    if (!reply) {
-      const blockReason = data?.promptFeedback?.blockReason;
-      const finishReason = data?.candidates?.[0]?.finishReason;
-      const reasonDetail = blockReason || finishReason || 'respuesta vacía';
-      return {
-        ok: false,
-        status: 502,
-        error: `Gemini no devolvió texto (${reasonDetail})`,
-      };
-    }
-
-    return { ok: true, reply };
   };
 
   try {
     let attemptResult = null;
-    const maxAttempts = GUIDE_RETRY_DELAYS_MS.length + 1; // 3 intentos totales
+    const maxAttempts = GUIDE_RETRY_DELAYS_MS.length + 1; // 1 intento inicial + máximo 1 reintento
 
     for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx += 1) {
       attemptResult = await callGeminiOnce(GUIDE_GEMINI_ENDPOINT);
@@ -438,10 +460,7 @@ async function handleGuideChatRequest(request, env) {
     }
 
     if (attemptResult && attemptResult.status === 503) {
-      let liteResult = await callGeminiOnce(GUIDE_GEMINI_LITE_ENDPOINT);
-      if (!liteResult.ok && liteResult.status === 404) {
-        liteResult = await callGeminiOnce(GUIDE_GEMINI_LITE_BACKUP_ENDPOINT);
-      }
+      const liteResult = await callGeminiOnce(GUIDE_GEMINI_LITE_ENDPOINT);
       if (liteResult.ok) {
         return jsonResponse(
           { ok: true, reply: liteResult.reply, source: 'gemini' },
