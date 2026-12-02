@@ -566,6 +566,8 @@ test('classifies 25s timeout, HTML instead of API, 404/405, missing GEMINI_API_K
           JSON.stringify({
             ok: false,
             fallback: true,
+            status: 429,
+            error: 'Quota exceeded',
             reason: 'GEMINI_HTTP_429',
             detail: 'Quota exceeded',
           }),
@@ -578,9 +580,83 @@ test('classifies 25s timeout, HTML instead of API, 404/405, missing GEMINI_API_K
   );
   assert.equal(googleHttp429.source, 'local');
   assert.equal(googleHttp429.reason, 'GEMINI_HTTP_429');
+  assert.equal(googleHttp429.status, 429);
+  assert.equal(googleHttp429.error, 'Quota exceeded');
   assert.equal(
     formatGuideOfflineStatusLabel(googleHttp429.reason),
     'Modo Offline · API (429)',
+  );
+  assert.equal(
+    formatGuideOfflineStatusLabel(googleHttp429.reason, {
+      status: googleHttp429.status,
+      error: googleHttp429.error,
+    }),
+    'Error API (429): Quota exceeded',
+  );
+
+  const googleHttp404 = await askErpGuideAssistant(
+    {
+      question: '¿Cómo funciona la Matriz de 4 Capas?',
+      userName: 'Jesús César',
+      userRole: 'admin',
+    },
+    {
+      isOnline: true,
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({
+            ok: false,
+            fallback: true,
+            status: 404,
+            error: 'NOT_FOUND: model not found',
+            reason: 'GEMINI_HTTP_404',
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        )) as typeof fetch,
+    },
+  );
+  assert.equal(googleHttp404.status, 404);
+  assert.equal(googleHttp404.error, 'NOT_FOUND: model not found');
+  assert.equal(
+    formatGuideOfflineStatusLabel(googleHttp404.reason, {
+      status: googleHttp404.status,
+      error: googleHttp404.error,
+    }),
+    'Error API (404): NOT_FOUND: model not found',
+  );
+
+  const nonOkJson = await askErpGuideAssistant(
+    {
+      question: '¿Cómo funciona la Matriz de 4 Capas?',
+      userName: 'Jesús César',
+      userRole: 'admin',
+    },
+    {
+      isOnline: true,
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({
+            ok: false,
+            error: 'Origen no autorizado',
+          }),
+          {
+            status: 403,
+            headers: { 'content-type': 'application/json' },
+          },
+        )) as typeof fetch,
+    },
+  );
+  assert.equal(nonOkJson.status, 403);
+  assert.equal(nonOkJson.error, 'Origen no autorizado');
+  assert.equal(
+    formatGuideOfflineStatusLabel(nonOkJson.reason, {
+      status: nonOkJson.status,
+      error: nonOkJson.error,
+    }),
+    'Error API (403): Origen no autorizado',
   );
 });
 

@@ -1,6 +1,8 @@
 // @ts-nocheck
 const GUIDE_GEMINI_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+const GUIDE_GEMINI_FALLBACK_ENDPOINT =
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent';
 
 const GUIDE_MAX_BODY_BYTES = 16384;
 const GUIDE_MAX_MESSAGE_LENGTH = 1500;
@@ -235,6 +237,8 @@ async function handleGuideChatRequest(request, env) {
       {
         ok: false,
         fallback: true,
+        status: 500,
+        error: 'GEMINI_API_KEY no configurada en Cloudflare Worker',
         reason: 'MISSING_API_KEY',
         detail: 'GEMINI_API_KEY no configurada en Cloudflare Worker',
       },
@@ -274,11 +278,32 @@ async function handleGuideChatRequest(request, env) {
     activeModule,
   });
 
+  const baseContents = [
+    ...sanitizedHistory,
+    {
+      role: 'user',
+      parts: [{ text: message }],
+    },
+  ];
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 22000);
 
-  try {
-    const geminiRes = await fetch(GUIDE_GEMINI_ENDPOINT, {
+  const callGeminiEndpoint = async (endpoint, includeThinkingConfig) => {
+    const generationConfig = includeThinkingConfig
+      ? {
+          temperature: 0.35,
+          maxOutputTokens: 750,
+          thinkingConfig: {
+            thinkingBudget: 0,
+          },
+        }
+      : {
+          temperature: 0.35,
+          maxOutputTokens: 750,
+        };
+
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -289,47 +314,35 @@ async function handleGuideChatRequest(request, env) {
         system_instruction: {
           parts: [{ text: systemInstruction }],
         },
-        contents: [
-          ...sanitizedHistory,
-          {
-            role: 'user',
-            parts: [{ text: message }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.35,
-          maxOutputTokens: 750,
-          thinkingConfig: {
-            thinkingBudget: 0,
-          },
-        },
+        contents: baseContents,
+        generationConfig,
       }),
     });
 
-    if (!geminiRes.ok) {
-      let detail = `HTTP ${geminiRes.status}`;
+    if (!res.ok) {
+      const rawErrText = await res.text();
+      let errorText = rawErrText.trim();
       try {
-        const errPayload = await geminiRes.json();
+        const errPayload = JSON.parse(rawErrText);
         const errMsg = errPayload?.error?.message;
+        const errStatus = errPayload?.error?.status;
         if (typeof errMsg === 'string' && errMsg.trim()) {
-          detail = errMsg.trim().slice(0, 200);
+          errorText = errStatus ? `${errStatus}: ${errMsg.trim()}` : errMsg.trim();
         }
       } catch {
-        // Keep HTTP status detail
+        // Keep rawErrText when not JSON
       }
-      return jsonResponse(
-        {
-          ok: false,
-          fallback: true,
-          reason: `GEMINI_HTTP_${geminiRes.status}`,
-          detail,
-        },
-        200,
-        corsHeaders,
-      );
+      if (!errorText) {
+        errorText = `HTTP ${res.status}`;
+      }
+      return {
+        ok: false,
+        status: res.status,
+        error: errorText.slice(0, 300),
+      };
     }
 
-    const data = await geminiRes.json();
+    const data = await res.json();
     const parts = data?.candidates?.[0]?.content?.parts;
     const reply = Array.isArray(parts)
       ? parts
@@ -339,30 +352,75 @@ async function handleGuideChatRequest(request, env) {
       : '';
 
     if (!reply) {
+      return {
+        ok: false,
+        status: 502,
+        error: 'Gemini devolvió una respuesta vacía',
+        emptyReply: true,
+      };
+    }
+
+    return { ok: true, reply };
+  };
+
+  try {
+    let attempt = await callGeminiEndpoint(GUIDE_GEMINI_ENDPOINT, true);
+
+    if (
+      !attempt.ok &&
+      !attempt.emptyReply &&
+      (attempt.status === 400 || attempt.status === 404 || attempt.status >= 500)
+    ) {
+      const fallbackAttempt = await callGeminiEndpoint(
+        GUIDE_GEMINI_FALLBACK_ENDPOINT,
+        false,
+      );
+      if (fallbackAttempt.ok) {
+        attempt = fallbackAttempt;
+      } else if (attempt.status === 404 || attempt.status === 400) {
+        attempt = fallbackAttempt;
+      }
+    }
+
+    if (!attempt.ok) {
+      const reason = attempt.emptyReply
+        ? 'GEMINI_EMPTY_REPLY'
+        : `GEMINI_HTTP_${attempt.status}`;
       return jsonResponse(
         {
           ok: false,
           fallback: true,
-          reason: 'GEMINI_EMPTY_REPLY',
-          detail: 'Gemini devolvió una respuesta vacía',
+          status: attempt.status,
+          error: attempt.error,
+          reason,
+          detail: attempt.error,
         },
         200,
         corsHeaders,
       );
     }
 
-    return jsonResponse({ ok: true, reply, source: 'gemini' }, 200, corsHeaders);
+    return jsonResponse(
+      { ok: true, reply: attempt.reply, source: 'gemini' },
+      200,
+      corsHeaders,
+    );
   } catch (err) {
     const isAbort =
       Boolean(err) && typeof err === 'object' && err.name === 'AbortError';
+    const errorMessage = isAbort
+      ? 'Tiempo de espera agotado con Gemini'
+      : err && typeof err === 'object' && typeof err.message === 'string' && err.message.trim()
+        ? err.message.trim().slice(0, 300)
+        : 'Error de red consultando Gemini';
     return jsonResponse(
       {
         ok: false,
         fallback: true,
+        status: isAbort ? 504 : 502,
+        error: errorMessage,
         reason: isAbort ? 'GEMINI_TIMEOUT' : 'GEMINI_NETWORK_ERROR',
-        detail: isAbort
-          ? 'Tiempo de espera agotado con Gemini'
-          : 'Error de red consultando Gemini',
+        detail: errorMessage,
       },
       200,
       corsHeaders,

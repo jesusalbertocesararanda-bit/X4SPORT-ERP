@@ -230,6 +230,9 @@ export function ErpGuideChat({
       ? 'OFFLINE_NO_SIGNAL'
       : undefined,
   );
+  const [offlineError, setOfflineError] = useState<
+    { status?: number; error?: string } | undefined
+  >(undefined);
   const [session, setSession] = useState<ErpGuideSessionState>(() =>
     loadGuideChatSession(currentUser.id, currentUser.name, currentUser.role),
   );
@@ -256,10 +259,12 @@ export function ErpGuideChat({
     const handleOnline = () => {
       setResponseMode('gemini');
       setOfflineReason(undefined);
+      setOfflineError(undefined);
     };
     const handleOffline = () => {
       setResponseMode('offline');
       setOfflineReason('OFFLINE_NO_SIGNAL');
+      setOfflineError(undefined);
     };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
@@ -527,6 +532,13 @@ export function ErpGuideChat({
 
       setResponseMode(reply.source === 'gemini' ? 'gemini' : 'offline');
       setOfflineReason(reply.source === 'gemini' ? undefined : reply.reason);
+      setOfflineError(
+        reply.source === 'gemini'
+          ? undefined
+          : reply.error || reply.status !== undefined
+            ? { status: reply.status, error: reply.error }
+            : undefined,
+      );
 
       const replyTimestamp = Date.now();
       const assistantMessage: ErpGuideMessage = {
@@ -600,22 +612,27 @@ export function ErpGuideChat({
                 </p>
                 <p
                   data-testid="erp-guide-status"
-                  className={`flex items-center gap-1.5 truncate text-[11px] ${
+                  title={
+                    responseMode === 'gemini'
+                      ? 'IA Gemini · En línea'
+                      : formatGuideOfflineStatusLabel(offlineReason, offlineError)
+                  }
+                  className={`flex items-start gap-1.5 text-[11px] leading-tight ${
                     responseMode === 'gemini' ? 'text-sky-300' : 'text-amber-300'
                   }`}
                 >
                   <span
-                    className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
+                    className={`mt-1 inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
                       responseMode === 'gemini'
                         ? 'bg-emerald-400'
                         : 'bg-amber-400'
                     }`}
                     aria-hidden="true"
                   />
-                  <span className="truncate">
+                  <span className="line-clamp-2 break-words">
                     {responseMode === 'gemini'
                       ? 'IA Gemini · En línea'
-                      : formatGuideOfflineStatusLabel(offlineReason)}
+                      : formatGuideOfflineStatusLabel(offlineReason, offlineError)}
                   </span>
                 </p>
               </div>

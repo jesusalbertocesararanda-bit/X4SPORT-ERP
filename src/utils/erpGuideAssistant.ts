@@ -1883,8 +1883,15 @@ export interface GuideApiResponse {
   ok?: boolean;
   reply?: string;
   fallback?: boolean;
+  status?: number;
+  error?: string;
   reason?: string;
   detail?: string;
+}
+
+export interface GuideErrorInfo {
+  status?: number;
+  error?: string;
 }
 
 export type GuideApiCaller = (
@@ -1898,7 +1905,47 @@ export interface AskErpGuideOptions {
   isOnline?: boolean;
 }
 
-export function formatGuideOfflineStatusLabel(reason?: string): string {
+export function formatGuideOfflineStatusLabel(
+  reason?: string,
+  errorInfo?: GuideErrorInfo | string,
+): string {
+  const normalizedError =
+    typeof errorInfo === 'string'
+      ? errorInfo.trim()
+      : typeof errorInfo?.error === 'string'
+        ? errorInfo.error.trim()
+        : '';
+  const normalizedStatus =
+    typeof errorInfo === 'object' &&
+    errorInfo !== null &&
+    typeof errorInfo.status === 'number' &&
+    Number.isFinite(errorInfo.status)
+      ? errorInfo.status
+      : undefined;
+
+  if (reason === 'MISSING_API_KEY') {
+    return 'Modo Offline · Falta GEMINI_API_KEY';
+  }
+
+  if (
+    reason === 'HTML_EN_VEZ_DE_API' ||
+    reason === 'HTTP_404' ||
+    reason === 'HTTP_405'
+  ) {
+    return 'Modo Offline · Ruta API no desplegada';
+  }
+
+  if (normalizedError) {
+    if (normalizedStatus !== undefined) {
+      return `Error API (${normalizedStatus}): ${normalizedError}`;
+    }
+    const statusMatch = reason?.match(/^(?:GEMINI_)?HTTP_(\d+)$/);
+    if (statusMatch) {
+      return `Error API (${statusMatch[1]}): ${normalizedError}`;
+    }
+    return `Error API: ${normalizedError}`;
+  }
+
   if (!reason) {
     return 'Modo Offline · Guía Automática';
   }
@@ -1912,18 +1959,6 @@ export function formatGuideOfflineStatusLabel(reason?: string): string {
   if (reason === 'TIMEOUT' || reason === 'GEMINI_TIMEOUT') {
     return 'Modo Offline · Red lenta (Timeout)';
   }
-  if (reason === 'MISSING_API_KEY') {
-    return 'Modo Offline · Falta GEMINI_API_KEY';
-  }
-  if (
-    reason === 'HTML_EN_VEZ_DE_API' ||
-    reason === 'HTTP_404' ||
-    reason === 'HTTP_405' ||
-    reason === 'GEMINI_HTTP_404' ||
-    reason === 'GEMINI_HTTP_405'
-  ) {
-    return 'Modo Offline · Ruta API no desplegada';
-  }
   const geminiHttpMatch = reason.match(/^GEMINI_HTTP_(\d+)$/);
   if (geminiHttpMatch) {
     return `Modo Offline · API (${geminiHttpMatch[1]})`;
@@ -1931,6 +1966,9 @@ export function formatGuideOfflineStatusLabel(reason?: string): string {
   const genericHttpMatch = reason.match(/^HTTP_(\d+)$/);
   if (genericHttpMatch) {
     return `Modo Offline · API (${genericHttpMatch[1]})`;
+  }
+  if (normalizedStatus !== undefined) {
+    return `Error API (${normalizedStatus})`;
   }
   return 'Modo Offline · Guía Automática';
 }
@@ -1979,14 +2017,21 @@ async function defaultWorkerGuideApiCaller(
       return { ok: false, fallback: true, reason: 'HTML_EN_VEZ_DE_API' };
     }
 
-    if (res.status === 404 || res.status === 405) {
-      return { ok: false, fallback: true, reason: `HTTP_${res.status}` };
-    }
-
     if (!contentType.includes('application/json')) {
+      if (res.status === 404 || res.status === 405) {
+        return { ok: false, fallback: true, reason: `HTTP_${res.status}` };
+      }
+      let rawError = '';
+      try {
+        rawError = (await res.text()).trim().slice(0, 200);
+      } catch {
+        // Ignore body read error
+      }
       return {
         ok: false,
         fallback: true,
+        status: res.status,
+        ...(rawError ? { error: rawError } : {}),
         reason: res.ok ? 'INVALID_CONTENT_TYPE' : `GEMINI_HTTP_${res.status}`,
       };
     }
@@ -1995,20 +2040,39 @@ async function defaultWorkerGuideApiCaller(
       ok?: unknown;
       reply?: unknown;
       fallback?: unknown;
+      status?: unknown;
+      error?: unknown;
       reason?: unknown;
       detail?: unknown;
     };
+
+    const serverStatus =
+      typeof data?.status === 'number' && Number.isFinite(data.status)
+        ? data.status
+        : !res.ok
+          ? res.status
+          : undefined;
+    const serverError =
+      typeof data?.error === 'string' && data.error.trim()
+        ? data.error.trim()
+        : typeof data?.detail === 'string' && data.detail.trim()
+          ? data.detail.trim()
+          : undefined;
 
     if (!res.ok) {
       const reason =
         typeof data?.reason === 'string' && data.reason
           ? data.reason
-          : `GEMINI_HTTP_${res.status}`;
+          : serverStatus !== undefined
+            ? `GEMINI_HTTP_${serverStatus}`
+            : `GEMINI_HTTP_${res.status}`;
       return {
         ok: false,
         fallback: true,
+        status: serverStatus ?? res.status,
+        error: serverError || `HTTP ${res.status}`,
         reason,
-        detail: typeof data?.detail === 'string' ? data.detail : undefined,
+        detail: serverError,
       };
     }
 
@@ -2016,11 +2080,15 @@ async function defaultWorkerGuideApiCaller(
       return {
         ok: false,
         fallback: true,
+        ...(serverStatus !== undefined ? { status: serverStatus } : {}),
+        ...(serverError ? { error: serverError } : {}),
         reason:
           typeof data?.reason === 'string' && data.reason
             ? data.reason
-            : 'UNKNOWN',
-        detail: typeof data?.detail === 'string' ? data.detail : undefined,
+            : serverStatus !== undefined
+              ? `GEMINI_HTTP_${serverStatus}`
+              : 'UNKNOWN',
+        detail: serverError,
       };
     }
 
@@ -2028,7 +2096,13 @@ async function defaultWorkerGuideApiCaller(
       return { ok: true, reply: data.reply.trim() };
     }
 
-    return { ok: false, fallback: true, reason: 'GEMINI_EMPTY_REPLY' };
+    return {
+      ok: false,
+      fallback: true,
+      status: 502,
+      error: 'Gemini devolvió una respuesta vacía',
+      reason: 'GEMINI_EMPTY_REPLY',
+    };
   } catch (err) {
     const isAbort =
       Boolean(controller?.signal?.aborted) ||
@@ -2050,7 +2124,13 @@ async function defaultWorkerGuideApiCaller(
 export async function askErpGuideAssistant(
   context: GuideQueryContext,
   options?: AskErpGuideOptions,
-): Promise<{ text: string; source: 'local' | 'gemini'; reason?: string }> {
+): Promise<{
+  text: string;
+  source: 'local' | 'gemini';
+  reason?: string;
+  status?: number;
+  error?: string;
+}> {
   const activeRoute = context.activeSubModule
     ? getBreadcrumbParts(context.activeSubModule)
     : null;
@@ -2080,6 +2160,8 @@ export async function askErpGuideAssistant(
   };
 
   let fallbackReason: string | undefined;
+  let fallbackStatus: number | undefined;
+  let fallbackError: string | undefined;
 
   try {
     const response = options?.apiCaller
@@ -2101,6 +2183,14 @@ export async function askErpGuideAssistant(
     if (typeof response?.reason === 'string' && response.reason) {
       fallbackReason = response.reason;
     }
+    if (typeof response?.status === 'number' && Number.isFinite(response.status)) {
+      fallbackStatus = response.status;
+    }
+    if (typeof response?.error === 'string' && response.error.trim()) {
+      fallbackError = response.error.trim();
+    } else if (typeof response?.detail === 'string' && response.detail.trim()) {
+      fallbackError = response.detail.trim();
+    }
   } catch {
     fallbackReason = 'NETWORK_ERROR';
   }
@@ -2109,5 +2199,7 @@ export async function askErpGuideAssistant(
     text: resolveErpGuideLocalQuery(context),
     source: 'local',
     ...(fallbackReason ? { reason: fallbackReason } : {}),
+    ...(fallbackStatus !== undefined ? { status: fallbackStatus } : {}),
+    ...(fallbackError ? { error: fallbackError } : {}),
   };
 }
