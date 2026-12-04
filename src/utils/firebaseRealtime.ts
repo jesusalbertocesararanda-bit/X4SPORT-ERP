@@ -5,6 +5,7 @@ import {
 } from '../data/initialState';
 import type {
   AppState,
+  CustomerProfile,
   ExchangeRates,
   GeneralConfig,
   InventoryItem,
@@ -16,6 +17,10 @@ import type {
   ShippingType,
   TeamCategory,
 } from '../types/erp';
+import {
+  normalizeCustomerText,
+  normalizePhoneDigits,
+} from './customers';
 import {
   type ActionResult,
   DEFAULT_GENERAL_CONFIG,
@@ -41,6 +46,7 @@ export const firebaseConfig = {
 } as const;
 
 export const RTDB_ERP_PATH = 'x4sport/erpState';
+export const RTDB_CUSTOMERS_PATH = `${RTDB_ERP_PATH}/customers`;
 export const RTDB_PUBLIC_CATALOG_PATH = 'x4sport/publicCatalog';
 export const RTDB_CONFIG_PATH = 'configuracion/general';
 export const LOCAL_BACKUP_KEY = 'x4sport_erp_backup_v2';
@@ -106,6 +112,7 @@ interface FirebaseDatabaseRef {
     eventType: 'value',
     callback?: (snapshot: FirebaseDataSnapshot) => void,
   ) => void;
+  once?: (eventType: 'value') => Promise<FirebaseDataSnapshot>;
   set: (value: unknown) => Promise<void>;
   update: (values: Record<string, unknown>) => Promise<void>;
   child: (path: string) => FirebaseDatabaseRef;
@@ -609,6 +616,135 @@ export async function writeExchangeRatesOnly(
   rates: ExchangeRates,
 ): Promise<void> {
   await updateErpState({ exchangeRates: rates });
+}
+
+function findCustomerTargetKeyInRemoteMap(
+  rawCustomers: unknown,
+  targetIds: Set<string>,
+  targetNames: Set<string>,
+  targetPhones: Set<string>,
+): string | null {
+  if (!rawCustomers || typeof rawCustomers !== 'object') return null;
+  const entries = Array.isArray(rawCustomers)
+    ? rawCustomers.map((val, idx) => [String(idx), val] as const)
+    : Object.entries(rawCustomers as Record<string, unknown>);
+
+  // Pass 1: exact ID match
+  for (const [key, val] of entries) {
+    if (!val || typeof val !== 'object') continue;
+    const item = val as Partial<CustomerProfile>;
+    if (item.id && targetIds.has(item.id)) {
+      return key;
+    }
+  }
+
+  // Pass 2: normalized name / legacy alias / phone match
+  for (const [key, val] of entries) {
+    if (!val || typeof val !== 'object') continue;
+    const item = val as Partial<CustomerProfile>;
+    const cNames = [
+      item.name ?? '',
+      item.alias ?? '',
+      ...(Array.isArray(item.legacyAliases) ? item.legacyAliases : []),
+    ]
+      .map((v) => normalizeCustomerText(v))
+      .filter(Boolean);
+    if (cNames.some((n) => targetNames.has(n))) {
+      return key;
+    }
+
+    const cPhones = [
+      item.phone ?? '',
+      ...(Array.isArray(item.legacyPhones) ? item.legacyPhones : []),
+    ]
+      .map((p) => normalizePhoneDigits(p))
+      .filter((d) => d.length >= 7);
+    if (cPhones.some((d) => targetPhones.has(d))) {
+      return key;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Actualiza únicamente el nodo específico de un cliente bajo `x4sport/erpState/customers/<key>`
+ * sin sobrescribir la colección completa ni el estado global en Firebase RTDB.
+ */
+export async function saveSingleCustomerProfileToFirebase(
+  profile: CustomerProfile,
+  options?: {
+    matchProfileId?: string;
+    matchNames?: string[];
+    matchPhones?: string[];
+  },
+): Promise<{ targetKey: string; targetPath: string }> {
+  await ensureSilentFirebaseAuth();
+  const db = getFirebaseDatabase();
+  const customersRef = db.ref(RTDB_CUSTOMERS_PATH);
+
+  const targetIds = new Set<string>(
+    [profile.id, options?.matchProfileId ?? ''].filter(Boolean),
+  );
+  const targetNames = new Set<string>(
+    [
+      profile.name,
+      ...(profile.legacyAliases ?? []),
+      ...(options?.matchNames ?? []),
+    ]
+      .map((n) => normalizeCustomerText(n))
+      .filter(Boolean),
+  );
+  const targetPhones = new Set<string>(
+    [
+      profile.phone ?? '',
+      ...(profile.legacyPhones ?? []),
+      ...(options?.matchPhones ?? []),
+    ]
+      .map((p) => normalizePhoneDigits(p))
+      .filter((d) => d.length >= 7),
+  );
+
+  let rawCustomers: unknown = null;
+  if (typeof customersRef.once === 'function') {
+    const snap = await customersRef.once('value');
+    rawCustomers = snap.exists() ? snap.val() : null;
+  }
+
+  const matchedKey = findCustomerTargetKeyInRemoteMap(
+    rawCustomers,
+    targetIds,
+    targetNames,
+    targetPhones,
+  );
+  const safeFallbackKey = profile.id.replace(/[.#$/[\]]/g, '_');
+  const targetKey = matchedKey ?? safeFallbackKey;
+  const targetPath = `${RTDB_CUSTOMERS_PATH}/${targetKey}`;
+
+  const patchPayload = sanitizeForFirebase({
+    id: profile.id,
+    name: profile.name,
+    alias: profile.alias ?? null,
+    phone: profile.phone ?? null,
+    city: profile.city ?? null,
+    social: profile.social ?? null,
+    idDoc: profile.idDoc ?? null,
+    notes: profile.notes ?? null,
+    legacyAliases:
+      profile.legacyAliases && profile.legacyAliases.length > 0
+        ? profile.legacyAliases
+        : null,
+    legacyPhones:
+      profile.legacyPhones && profile.legacyPhones.length > 0
+        ? profile.legacyPhones
+        : null,
+    profileEditedAt: profile.profileEditedAt ?? profile.updatedAt,
+    createdAt: profile.createdAt,
+    updatedAt: profile.updatedAt,
+  }) as Record<string, unknown>;
+
+  await db.ref(targetPath).update(patchPayload);
+  return { targetKey, targetPath };
 }
 
 export async function resetBaselineStateInFirebase(): Promise<AppState> {

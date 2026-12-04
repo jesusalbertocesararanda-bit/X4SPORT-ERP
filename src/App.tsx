@@ -7,6 +7,11 @@ import { BulkImportView } from './components/BulkImportView';
 import { CatalogAdminView } from './components/CatalogAdminView';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { ConfigView } from './components/ConfigView';
+import {
+  CustomersView,
+  type SaveCustomerDirectoryPayload,
+  type SaveCustomerDirectoryResult,
+} from './components/CustomersView';
 import { DashboardView } from './components/DashboardView';
 import { ErpGuideChat } from './components/ErpGuideChat';
 import {
@@ -106,6 +111,7 @@ import {
   normalizeGeneralConfig,
   normalizeVersionDisplay,
   performInventoryUncross,
+  prepareCustomerProfileUpdate,
   processReturnOrExchange,
   receiveImportBatch,
   reconcileCashOnHand,
@@ -165,6 +171,7 @@ import {
   resetErpStateInFirebase,
   saveLocalGeneralConfigBackup,
   saveLocalStateBackup,
+  saveSingleCustomerProfileToFirebase,
   subscribeErpState,
   subscribeGeneralConfig,
   subscribePublicCatalog,
@@ -1273,6 +1280,60 @@ export default function App() {
       upsertCustomerProfile(current, input),
     );
   };
+
+  const handleSaveCustomerFromDirectory = useCallback(
+    async (
+      payload: SaveCustomerDirectoryPayload,
+    ): Promise<SaveCustomerDirectoryResult> => {
+      const current = latestStateRef.current;
+      const prepared = prepareCustomerProfileUpdate(
+        current.customers,
+        payload.input,
+        {
+          previousNames: payload.previousNames,
+          previousPhones: payload.previousPhones,
+          fallbackCreatedAt: payload.fallbackCreatedAt,
+        },
+      );
+      if (!prepared.ok) {
+        return { ok: false, error: prepared.error };
+      }
+
+      const opKey = `save-dir-customer-${prepared.profile.id}`;
+      if (inFlightErpOpsRef.current.has(opKey)) {
+        return {
+          ok: false,
+          error: 'Guardado en curso; espera un momento.',
+        };
+      }
+
+      inFlightErpOpsRef.current.add(opKey);
+      try {
+        await saveSingleCustomerProfileToFirebase(prepared.profile, {
+          matchProfileId: prepared.matchedExistingId || payload.input.profileId,
+          matchNames: payload.previousNames,
+          matchPhones: payload.previousPhones,
+        });
+
+        const nextState: AppState = {
+          ...latestStateRef.current,
+          customers: prepared.nextCustomers,
+        };
+        latestStateRef.current = nextState;
+        setState(nextState);
+        saveLocalStateBackup(nextState, { allowOverwriteEmpty: true });
+        setDbError(null);
+        return { ok: true, profile: prepared.profile };
+      } catch (err: unknown) {
+        const message = formatFirebaseError(err);
+        setDbError(message);
+        return { ok: false, error: message };
+      } finally {
+        inFlightErpOpsRef.current.delete(opKey);
+      }
+    },
+    [],
+  );
 
   const handleRegisterImportBatch = (
     input: RegisterImportBatchWithPhotosInput,
@@ -3053,7 +3114,15 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'ventas' && (
+              {activeTab === 'ventas' && activeSubModule === 'ventas-clientes' && (
+                <CustomersView
+                  state={state}
+                  onSaveCustomer={handleSaveCustomerFromDirectory}
+                  onNavigateSubModule={handleSelectSubModule}
+                />
+              )}
+
+              {activeTab === 'ventas' && activeSubModule !== 'ventas-clientes' && (
                 <SalesView
                   state={state}
                   currentUser={currentUser}

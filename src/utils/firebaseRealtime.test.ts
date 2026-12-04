@@ -6,8 +6,10 @@ import {
   buildPublicCatalogSnapshot,
   ensureSilentFirebaseAuth,
   RTDB_CONFIG_PATH,
+  RTDB_CUSTOMERS_PATH,
   RTDB_ERP_PATH,
   RTDB_PUBLIC_CATALOG_PATH,
+  saveSingleCustomerProfileToFirebase,
   subscribeErpState,
   subscribePublicCatalog,
   transactErpState,
@@ -729,6 +731,86 @@ test('subscribeErpState reporta inmediatamente el error de dominio no autorizado
     assert.ok(errors[0].includes('auth/unauthorized-domain'));
   } finally {
     globalThis.fetch = originalFetch;
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
+test('saveSingleCustomerProfileToFirebase actualiza únicamente el nodo del cliente sin sobrescribir colecciones ni erpState global', async () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let rootSetCalls = 0;
+  let rootUpdateCalls = 0;
+  const updatedCalls: Array<{ path: string; payload: Record<string, unknown> }> = [];
+
+  (globalThis as { window?: unknown }).window = {
+    firebase: {
+      apps: [{}],
+      initializeApp: () => ({}),
+      app: () => ({}),
+      auth: () => ({
+        currentUser: { uid: 'uid-admin', isAnonymous: false },
+      }),
+      database: () => ({
+        ref: (path: string) => ({
+          once: async () => ({
+            exists: () => true,
+            val: () => [
+              {
+                id: 'cust-001',
+                name: 'Pedro Pérez',
+                phone: '0414-1112233',
+                createdAt: '2026-11-01T10:00:00.000Z',
+                updatedAt: '2026-11-01T10:00:00.000Z',
+              },
+              {
+                id: 'cust-002',
+                name: 'María Gómez',
+                phone: '0412-4445566',
+                createdAt: '2026-11-02T10:00:00.000Z',
+                updatedAt: '2026-11-02T10:00:00.000Z',
+              },
+            ],
+          }),
+          set: async () => {
+            rootSetCalls += 1;
+          },
+          update: async (payload: Record<string, unknown>) => {
+            if (path === RTDB_ERP_PATH || path === RTDB_CUSTOMERS_PATH) {
+              rootUpdateCalls += 1;
+            }
+            updatedCalls.push({ path, payload });
+          },
+        }),
+      }),
+    },
+  };
+
+  try {
+    const outcome = await saveSingleCustomerProfileToFirebase({
+      id: 'cust-002',
+      name: 'María Gómez (VIP)',
+      phone: '0412-4445566',
+      city: 'Guacara, Carabobo',
+      notes: 'Cliente frecuente talla M',
+      createdAt: '2026-11-02T10:00:00.000Z',
+      updatedAt: '2026-12-03T12:00:00.000Z',
+      profileEditedAt: '2026-12-03T12:00:00.000Z',
+    });
+
+    assert.equal(rootSetCalls, 0);
+    assert.equal(rootUpdateCalls, 0);
+    assert.equal(outcome.targetKey, '1');
+    assert.equal(outcome.targetPath, `${RTDB_CUSTOMERS_PATH}/1`);
+    assert.equal(updatedCalls.length, 1);
+    assert.equal(updatedCalls[0].path, `${RTDB_CUSTOMERS_PATH}/1`);
+    assert.equal(updatedCalls[0].payload.name, 'María Gómez (VIP)');
+    assert.equal(updatedCalls[0].payload.city, 'Guacara, Carabobo');
+    assert.equal(updatedCalls[0].payload.notes, 'Cliente frecuente talla M');
+    assert.equal(updatedCalls[0].payload.social, null);
+  } finally {
     if (originalWindow === undefined) {
       delete (globalThis as { window?: unknown }).window;
     } else {

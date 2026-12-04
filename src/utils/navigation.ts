@@ -25,6 +25,12 @@ export const SUBMODULE_ROUTES: Record<SubModuleId, SubModuleRouteMeta> = {
     moduleLabel: 'Ventas',
     subModuleLabel: 'Historial de Ventas',
   },
+  'ventas-clientes': {
+    id: 'ventas-clientes',
+    tab: 'ventas',
+    moduleLabel: 'Ventas',
+    subModuleLabel: 'Clientes',
+  },
   'ventas-devoluciones': {
     id: 'ventas-devoluciones',
     tab: 'devoluciones',

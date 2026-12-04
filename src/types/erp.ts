@@ -17,6 +17,7 @@ export type SubModuleId =
   | 'dashboard'
   | 'ventas-registrar'
   | 'ventas-historial'
+  | 'ventas-clientes'
   | 'ventas-devoluciones'
   | 'ventas-cxc'
   | 'compras-registrar'
@@ -515,10 +516,15 @@ export interface AuditMovement {
 export interface CustomerProfile {
   id: string;
   name: string;
+  alias?: string;
   phone?: string;
   city?: string;
   social?: string;
   idDoc?: string;
+  notes?: string;
+  legacyAliases?: string[];
+  legacyPhones?: string[];
+  profileEditedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

@@ -67,6 +67,7 @@ const TREE_MODULES: TreeBranchNode[] = [
     children: [
       { id: 'ventas-registrar', label: 'Registrar Venta' },
       { id: 'ventas-historial', label: 'Historial de Ventas' },
+      { id: 'ventas-clientes', label: 'Clientes' },
       { id: 'ventas-devoluciones', label: 'Devoluciones y Cambios' },
       { id: 'ventas-cxc', label: 'Cuentas por Cobrar (CxC)' },
     ],

@@ -3,10 +3,17 @@ import assert from 'node:assert/strict';
 import { createDemoSeedState } from '../data/initialState';
 import {
   buildCustomerDirectory,
+  buildCustomerManagementDirectory,
   evaluateCustomerStatus,
   searchCustomerDirectory,
+  searchCustomerManagementDirectory,
 } from './customers';
-import { registerMultiItemSale, upsertCustomerProfile } from './finance';
+import {
+  prepareCustomerProfileUpdate,
+  registerMultiItemSale,
+  upsertCustomerProfile,
+} from './finance';
+import { SUBMODULE_ROUTES } from './navigation';
 import {
   getUnseenAlertCount,
   markAllAlertsSeenIds,
@@ -162,4 +169,132 @@ test('notification alert seen/strikethrough helpers track unseen count accuratel
   const pruned = pruneSeenAlertIds([...allSeen, 'alert-resolved-old'], alerts);
   assert.equal(pruned.includes('alert-resolved-old'), false);
   assert.equal(pruned.length, 3);
+});
+
+test('Ventas > Clientes submodule routes directly under Ventas and updates profile without touching sales, CxC or FIFO', () => {
+  // 1. Submodule location check: directly inside Ventas, not CxC
+  assert.equal(SUBMODULE_ROUTES['ventas-clientes'].tab, 'ventas');
+  assert.equal(SUBMODULE_ROUTES['ventas-clientes'].moduleLabel, 'Ventas');
+  assert.equal(SUBMODULE_ROUTES['ventas-clientes'].subModuleLabel, 'Clientes');
+
+  let state = createDemoSeedState();
+  const baseDirCount = buildCustomerManagementDirectory(state).length;
+
+  // Create a cash sale and a credit (CxC) sale for the same customer
+  const saleCash = registerMultiItemSale(state, {
+    items: [{ skuId: 'sku-fcb-1', quantity: 1, unitPrice: 30 }],
+    customerName: 'Ana Morales',
+    customerPhone: '0414-2223344',
+    customerCity: 'Guacara',
+    customerSocial: '@anamorales',
+    seller: 'Jesús',
+    paymentStatus: 'Cobrado',
+  });
+  assert.equal(saleCash.ok, true);
+  state = saleCash.state;
+
+  const saleCredit = registerMultiItemSale(state, {
+    items: [{ skuId: 'sku-rma-1', quantity: 1, unitPrice: 35 }],
+    customerName: 'Ana Morales',
+    customerPhone: '0414-2223344',
+    seller: 'Josué',
+    paymentStatus: 'Pendiente',
+    paidAmount: 10,
+  });
+  assert.equal(saleCredit.ok, true);
+  state = saleCredit.state;
+
+  // Create a customer with 0 purchases
+  const zeroSaleCust = upsertCustomerProfile(state, {
+    name: 'Luis Herrera',
+    phone: '0412-7778899',
+    city: 'Valencia',
+  });
+  assert.equal(zeroSaleCust.ok, true);
+  state = zeroSaleCust.state;
+
+  const snapshotSalesBefore = JSON.stringify(state.sales);
+  const snapshotReceivablesBefore = JSON.stringify(state.receivables);
+  const snapshotInventoryBefore = JSON.stringify(state.inventory);
+  const snapshotCashBefore = state.cashOnHand;
+  const snapshotFundsBefore = JSON.stringify(state.funds);
+
+  const initialDir = buildCustomerManagementDirectory(state);
+  assert.equal(initialDir.length, baseDirCount + 2);
+
+  const anaEntry = initialDir.find((c) => c.name === 'Ana Morales');
+  assert.ok(anaEntry);
+  assert.equal(anaEntry.purchaseCount, 2);
+  assert.equal(anaEntry.totalUnits, 2);
+  assert.equal(anaEntry.totalSpentUsd, 65);
+  assert.equal(anaEntry.pendingCxcUsd, 25);
+  assert.equal(anaEntry.sales.length, 2);
+  assert.equal(anaEntry.activeReceivables.length, 1);
+
+  // Edit Ana Morales' personal/contact fields ONLY (including renaming & adding internal notes)
+  const updateRes = prepareCustomerProfileUpdate(
+    state.customers,
+    {
+      profileId: anaEntry.profileId,
+      name: 'Ana Morales VIP',
+      alias: 'Capitana Guacara',
+      phone: '0424-9990000',
+      social: '@ana_vip',
+      city: 'Guacara, Carabobo',
+      notes: 'Prefiere talla M versión Player',
+    },
+    {
+      previousNames: anaEntry.knownNames,
+      previousPhones: anaEntry.knownPhones,
+      now: '2099-01-01T12:00:00.000Z',
+    },
+  );
+  assert.equal(updateRes.ok, true);
+  if (!updateRes.ok) return;
+
+  state = {
+    ...state,
+    customers: updateRes.nextCustomers,
+  };
+
+  // Historical sales, CxC, FIFO inventory, cash, and funds must remain 100% untouched
+  assert.equal(JSON.stringify(state.sales), snapshotSalesBefore);
+  assert.equal(JSON.stringify(state.receivables), snapshotReceivablesBefore);
+  assert.equal(JSON.stringify(state.inventory), snapshotInventoryBefore);
+  assert.equal(state.cashOnHand, snapshotCashBefore);
+  assert.equal(JSON.stringify(state.funds), snapshotFundsBefore);
+
+  // Directory must stay deduplicated (same count as initialDir) and keep all historical sales linked!
+  const afterDir = buildCustomerManagementDirectory(state);
+  assert.equal(afterDir.length, initialDir.length);
+
+  const updatedAna = afterDir.find((c) => c.name === 'Ana Morales VIP');
+  assert.ok(updatedAna);
+  assert.equal(updatedAna.alias, 'Capitana Guacara');
+  assert.equal(updatedAna.phone, '0424-9990000');
+  assert.equal(updatedAna.social, '@ana_vip');
+  assert.equal(updatedAna.city, 'Guacara, Carabobo');
+  assert.equal(updatedAna.notes, 'Prefiere talla M versión Player');
+  assert.equal(updatedAna.purchaseCount, 2);
+  assert.equal(updatedAna.totalSpentUsd, 65);
+  assert.equal(updatedAna.pendingCxcUsd, 25);
+
+  // Search works across notes, alias, sector, invoice number, and zero-purchase customers
+  assert.equal(searchCustomerManagementDirectory(afterDir, 'Player').length, 1);
+  assert.equal(
+    searchCustomerManagementDirectory(afterDir, 'Capitana').length,
+    1,
+  );
+  assert.equal(
+    searchCustomerManagementDirectory(afterDir, 'Luis Herrera').length,
+    1,
+  );
+
+  // Duplicate prevention: cannot rename Luis Herrera to collide with Ana Morales VIP
+  const luisEntry = afterDir.find((c) => c.name === 'Luis Herrera')!;
+  const dupAttempt = prepareCustomerProfileUpdate(state.customers, {
+    profileId: luisEntry.profileId,
+    name: 'Ana Morales VIP',
+  });
+  assert.equal(dupAttempt.ok, false);
 });
