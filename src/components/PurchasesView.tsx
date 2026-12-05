@@ -41,11 +41,13 @@ import {
   ALL_JERSEY_SIZES,
   EXTRA_JERSEY_SIZE_PRESETS,
   calculateElapsedTransitDays,
+  calculateReceptionAllocation,
   extractTeamFromModel,
   formatUSD,
   getTodayLocalDateIso,
   getTransitAlertStatus,
   getTransitCapitalSummary,
+  normalizeVersionDisplay,
   round2,
   round4,
 } from '../utils/finance';
@@ -128,8 +130,39 @@ type PurchasesSubView = 'all' | 'create' | 'transit' | 'history';
 type PurchaseFlowType = 'transit' | 'direct';
 type ModelEntryMode = 'existing' | 'new';
 
+interface ReceiveRowEditDraft {
+  isEditing: boolean;
+  team: string;
+  model: string;
+  version: 'Player' | 'Retro' | 'Fans';
+  size: string;
+  teamManuallyEdited: boolean;
+}
+
+interface AddedReceiveLineDraft {
+  tempId: string;
+  team: string;
+  model: string;
+  version: 'Player' | 'Retro' | 'Fans';
+  size: string;
+  receivedQty: string;
+  salePrice: string;
+  teamManuallyEdited: boolean;
+  salePriceTouched: boolean;
+}
+
 const VERSIONS: Array<'Player' | 'Retro' | 'Fans'> = ['Player', 'Retro', 'Fans'];
 const SHIPPING_TYPES: ShippingType[] = ['Aéreo', 'Marítimo'];
+const RECEIVE_SIZE_OPTIONS: JerseySize[] = [
+  ...ALL_JERSEY_SIZES,
+  ...EXTRA_JERSEY_SIZE_PRESETS,
+];
+
+function isPresetReceiveSize(size: string): boolean {
+  return RECEIVE_SIZE_OPTIONS.some(
+    (opt) => opt.toLowerCase() === size.trim().toLowerCase(),
+  );
+}
 
 function buildInitialSizeQuantities(sizes: JerseySize[]): Record<string, string> {
   const out: Record<string, string> = {};
@@ -405,6 +438,12 @@ export function PurchasesView({
   const [stage2ItemSalePrices, setStage2ItemSalePrices] = useState<
     Record<number, string>
   >({});
+  const [receiveRowEdits, setReceiveRowEdits] = useState<
+    Record<number, ReceiveRowEditDraft>
+  >({});
+  const [addedReceiveLines, setAddedReceiveLines] = useState<
+    AddedReceiveLineDraft[]
+  >([]);
   const [receiveError, setReceiveError] = useState<string | null>(null);
 
   // Duplicate prevention locks (Stage 2)
@@ -1020,6 +1059,7 @@ export function PurchasesView({
   const openReceiveModal = (batch: PurchaseBatchRecord) => {
     const qtyMap: Record<number, string> = {};
     const priceMap: Record<number, string> = {};
+    const editsMap: Record<number, ReceiveRowEditDraft> = {};
     const distinctPrices = new Set<number>();
 
     batch.items.forEach((item, idx) => {
@@ -1041,6 +1081,14 @@ export function PurchasesView({
             : getDefaultSalePrice(item.version, item.model);
       priceMap[idx] = basePrice.toFixed(2);
       distinctPrices.add(round2(basePrice));
+      editsMap[idx] = {
+        isEditing: false,
+        team: item.team?.trim() || extractTeamFromModel(item.model),
+        model: item.model,
+        version: normalizeVersionDisplay(item.version),
+        size: String(item.size),
+        teamManuallyEdited: false,
+      };
     });
 
     const initialMode: PurchasePricingMode =
@@ -1053,11 +1101,31 @@ export function PurchasesView({
       (batch.estimatedFreightCost ?? batch.totalFreightCost).toFixed(2),
     );
     setReceivedQtys(qtyMap);
+    setReceiveRowEdits(editsMap);
+    setAddedReceiveLines([]);
     setStage2PricingMode(initialMode);
     setStage2UniformSalePrice(priceMap[0] ?? '25.00');
     setStage2ItemSalePrices(priceMap);
     setReceiveError(null);
     setFeedback(null);
+  };
+
+  const handleAddReceiveLine = () => {
+    setAddedReceiveLines((prev) => [
+      ...prev,
+      {
+        tempId: generateOperationId('add-line'),
+        team: '',
+        model: '',
+        version: 'Fans',
+        size: 'M',
+        receivedQty: '1',
+        salePrice: getDefaultSalePrice('Fans', '').toFixed(2),
+        teamManuallyEdited: false,
+        salePriceTouched: false,
+      },
+    ]);
+    setReceiveError(null);
   };
 
   const modalAuditPreview = useMemo(() => {
@@ -1066,52 +1134,73 @@ export function PurchasesView({
       0,
       round2(Number(actualFreightInput) || 0),
     );
-    let totalReceivedUnits = 0;
-    let arrivedFactoryCostRaw = 0;
-    receivingBatch.items.forEach((item, idx) => {
-      const q = Math.max(0, Math.floor(Number(receivedQtys[idx]) || 0));
-      totalReceivedUnits += q;
-      arrivedFactoryCostRaw += q * item.factoryUnitCost;
-    });
-    const arrivedFactoryCost = round2(arrivedFactoryCostRaw);
-    const factoryShortageUsd = round2(
-      Math.max(0, receivingBatch.totalFactoryCost - arrivedFactoryCost),
+    const existingQuantities = receivingBatch.items.map((_, idx) =>
+      Math.max(0, Math.floor(Number(receivedQtys[idx]) || 0)),
     );
-    const shortagePerUnitExact =
-      totalReceivedUnits > 0 ? factoryShortageUsd / totalReceivedUnits : 0;
-    const freightPerUnitExact =
-      totalReceivedUnits > 0 ? parsedActualFreight / totalReceivedUnits : 0;
-    const estimatedFreight =
-      receivingBatch.estimatedFreightCost ?? receivingBatch.totalFreightCost;
-    const freightDiff = round2(parsedActualFreight - estimatedFreight);
+    const addedQuantities = addedReceiveLines.map((line) =>
+      Math.max(0, Math.floor(Number(line.receivedQty) || 0)),
+    );
+
+    const allocation = calculateReceptionAllocation({
+      batch: receivingBatch,
+      actualFreightCost: parsedActualFreight,
+      existingQuantities,
+      addedQuantities,
+    });
+
     const elapsedDays = calculateElapsedTransitDays(
       receivingBatch.entryDate,
       receiveDate,
     );
+
+    let substitutedRowsCount = 0;
+    receivingBatch.items.forEach((item, idx) => {
+      const qty = existingQuantities[idx] ?? 0;
+      const draft = receiveRowEdits[idx];
+      if (!draft || qty <= 0) return;
+      const changed = !(
+        item.team.trim().toLowerCase() === draft.team.trim().toLowerCase() &&
+        item.model.trim().toLowerCase() === draft.model.trim().toLowerCase() &&
+        normalizeVersionDisplay(item.version) ===
+          normalizeVersionDisplay(draft.version) &&
+        String(item.size).trim().toLowerCase() === draft.size.trim().toLowerCase()
+      );
+      if (changed) substitutedRowsCount += 1;
+    });
+
+    const activeAddedCount = addedReceiveLines.filter(
+      (line) => Math.max(0, Math.floor(Number(line.receivedQty) || 0)) > 0,
+    ).length;
+
     return {
       parsedActualFreight,
-      totalReceivedUnits,
-      arrivedFactoryCost,
-      factoryShortageUsd,
-      shortagePerUnitExact,
-      shortagePerUnitDisplay: round2(shortagePerUnitExact),
-      freightPerUnitExact,
-      freightPerUnitDisplay: round2(freightPerUnitExact),
-      estimatedFreight,
-      freightDiff,
+      ...allocation,
       elapsedDays,
+      substitutedRowsCount,
+      activeAddedCount,
     };
-  }, [actualFreightInput, receiveDate, receivedQtys, receivingBatch]);
+  }, [
+    actualFreightInput,
+    addedReceiveLines,
+    receiveDate,
+    receiveRowEdits,
+    receivedQtys,
+    receivingBatch,
+  ]);
 
-  const handleRequestReceive = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!receivingBatch || receiveLockRef.current) return;
-    setReceiveError(null);
+  const buildValidatedReceivePayload = ():
+    | { ok: true; payload: ReceiveImportBatchInput; arrivedCount: number; parsedActualFreight: number }
+    | { ok: false; error: string } => {
+    if (!receivingBatch) {
+      return { ok: false, error: 'No hay un lote seleccionado.' };
+    }
 
     const parsedActualFreight = round2(Number(actualFreightInput));
     if (!Number.isFinite(parsedActualFreight) || parsedActualFreight < 0) {
-      setReceiveError('El costo real del flete debe ser mayor o igual a $0.00.');
-      return;
+      return {
+        ok: false,
+        error: 'El costo real del flete debe ser mayor o igual a $0.00.',
+      };
     }
 
     const uniformPrice = round2(Number(stage2UniformSalePrice) || 0);
@@ -1119,14 +1208,21 @@ export function PurchasesView({
       stage2PricingMode === 'uniform' &&
       (!Number.isFinite(uniformPrice) || uniformPrice <= 0)
     ) {
-      setReceiveError(
-        'El precio de venta uniforme ($) para el lote debe ser mayor a $0.00.',
-      );
-      return;
+      return {
+        ok: false,
+        error:
+          'El precio de venta uniforme ($) para el lote debe ser mayor a $0.00.',
+      };
     }
 
     const receivedItems = receivingBatch.items.map((item, idx) => {
       const qty = Math.max(0, Math.floor(Number(receivedQtys[idx]) || 0));
+      const draft = receiveRowEdits[idx];
+      const finalTeam = (draft?.team ?? item.team).trim();
+      const finalModel = (draft?.model ?? item.model).trim();
+      const finalVersion = draft?.version ?? normalizeVersionDisplay(item.version);
+      const finalSize = String(draft?.size ?? item.size).trim();
+
       const rowSalePrice =
         stage2PricingMode === 'uniform'
           ? uniformPrice
@@ -1134,35 +1230,127 @@ export function PurchasesView({
               Number(
                 stage2ItemSalePrices[idx] ??
                   item.salePrice ??
-                  getDefaultSalePrice(item.version, item.model),
+                  getDefaultSalePrice(finalVersion, finalModel),
               ) || 0,
             );
       return {
         itemIndex: idx,
         receivedQuantity: qty,
         salePrice: rowSalePrice,
-        modelLabel: `${item.model} (${item.size})`,
+        team: finalTeam,
+        model: finalModel,
+        version: finalVersion,
+        size: finalSize,
       };
     });
 
-    if (stage2PricingMode === 'per-item') {
-      const badItem = receivedItems.find(
-        (it) =>
-          it.receivedQuantity > 0 &&
-          (!Number.isFinite(it.salePrice) || it.salePrice <= 0),
-      );
-      if (badItem) {
-        setReceiveError(
-          `Define un PVP ($) mayor a $0.00 para ${badItem.modelLabel}.`,
-        );
-        return;
+    for (let i = 0; i < receivedItems.length; i++) {
+      const it = receivedItems[i];
+      if (it.receivedQuantity <= 0) continue;
+      if (!it.team || !it.model || !it.version || !it.size) {
+        return {
+          ok: false,
+          error: `Completa equipo, modelo/jugador, versión y talla en la fila #${i + 1} (cantidad recibida > 0).`,
+        };
+      }
+      if (
+        stage2PricingMode === 'per-item' &&
+        (!Number.isFinite(it.salePrice) || it.salePrice <= 0)
+      ) {
+        return {
+          ok: false,
+          error: `Define un PVP ($) mayor a $0.00 para ${it.model} (${it.size}).`,
+        };
       }
     }
 
-    const arrivedCount = receivedItems.reduce(
-      (sum, item) => sum + item.receivedQuantity,
-      0,
-    );
+    const addedItemsPayload: NonNullable<ReceiveImportBatchInput['addedItems']> = [];
+    for (let j = 0; j < addedReceiveLines.length; j++) {
+      const draft = addedReceiveLines[j];
+      const qty = Math.max(0, Math.floor(Number(draft.receivedQty) || 0));
+      if (qty <= 0) {
+        return {
+          ok: false,
+          error: `La franela agregada #${j + 1} debe tener al menos 1 unidad recibida (o elimínala con el ícono de papelera).`,
+        };
+      }
+      const cleanTeam = draft.team.trim();
+      const cleanModel = draft.model.trim();
+      const cleanSize = draft.size.trim();
+      if (!cleanTeam || !cleanModel || !draft.version || !cleanSize) {
+        return {
+          ok: false,
+          error: `Completa equipo, versión, modelo/jugador y talla en la franela agregada #${j + 1}.`,
+        };
+      }
+      const rowSalePrice =
+        stage2PricingMode === 'uniform'
+          ? uniformPrice
+          : round2(
+              Number(
+                draft.salePrice ||
+                  getDefaultSalePrice(draft.version, cleanModel),
+              ) || 0,
+            );
+      if (
+        stage2PricingMode === 'per-item' &&
+        (!Number.isFinite(rowSalePrice) || rowSalePrice <= 0)
+      ) {
+        return {
+          ok: false,
+          error: `Define un PVP ($) mayor a $0.00 para la franela agregada ${cleanModel} (${cleanSize}).`,
+        };
+      }
+      addedItemsPayload.push({
+        team: cleanTeam,
+        model: cleanModel,
+        version: draft.version,
+        size: cleanSize,
+        receivedQuantity: qty,
+        salePrice: rowSalePrice,
+      });
+    }
+
+    const arrivedCount =
+      receivedItems.reduce((sum, item) => sum + item.receivedQuantity, 0) +
+      addedItemsPayload.reduce((sum, item) => sum + item.receivedQuantity, 0);
+
+    if (arrivedCount <= 0) {
+      return {
+        ok: false,
+        error:
+          'Debes confirmar al menos 1 prenda recibida para ingresar el lote a bodega.',
+      };
+    }
+
+    const clientOperationId = generateOperationId(`op-recv-${receivingBatch.id}`);
+    return {
+      ok: true,
+      arrivedCount,
+      parsedActualFreight,
+      payload: {
+        batchId: receivingBatch.id,
+        receivedDate: receiveDate,
+        actualFreightCost: parsedActualFreight,
+        retailPricingMode: stage2PricingMode,
+        clientOperationId,
+        receivedItems,
+        ...(addedItemsPayload.length > 0 ? { addedItems: addedItemsPayload } : {}),
+      },
+    };
+  };
+
+  const handleRequestReceive = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!receivingBatch || receiveLockRef.current) return;
+    setReceiveError(null);
+
+    const validated = buildValidatedReceivePayload();
+    if (!validated.ok) {
+      setReceiveError(validated.error);
+      return;
+    }
+
     const freightDiff = modalAuditPreview?.freightDiff ?? 0;
     const diffSummary =
       freightDiff === 0
@@ -1170,14 +1358,27 @@ export function PurchasesView({
         : freightDiff > 0
           ? `+${formatUSD(freightDiff)} cargo adicional`
           : `-${formatUSD(Math.abs(freightDiff))} reembolso`;
+    const adjustmentsNotes: string[] = [];
+    if ((modalAuditPreview?.substitutedRowsCount ?? 0) > 0) {
+      adjustmentsNotes.push(
+        `${modalAuditPreview!.substitutedRowsCount} sustitución${modalAuditPreview!.substitutedRowsCount === 1 ? '' : 'es'}`,
+      );
+    }
+    if ((modalAuditPreview?.activeAddedCount ?? 0) > 0) {
+      adjustmentsNotes.push(
+        `${modalAuditPreview!.activeAddedCount} franela${modalAuditPreview!.activeAddedCount === 1 ? '' : 's'} agregada${modalAuditPreview!.activeAddedCount === 1 ? '' : 's'}`,
+      );
+    }
+    const adjustmentSuffix =
+      adjustmentsNotes.length > 0 ? ` · ${adjustmentsNotes.join(', ')}` : '';
 
     setPendingPurchaseConfirm({
       kind: 'receive-batch',
       request: {
         title: '¿Confirmar Recepción FIFO?',
-        detail: `${receivingBatch.referenceName} · ${arrivedCount} uds ingresan a bodega`,
-        subDetail: `Flete real: ${formatUSD(parsedActualFreight)} (${diffSummary}) · Fecha: ${receiveDate}`,
-        amountLabel: formatConfirmUsdt(parsedActualFreight),
+        detail: `${receivingBatch.referenceName} · ${validated.arrivedCount} uds ingresan a bodega${adjustmentSuffix}`,
+        subDetail: `Flete real: ${formatUSD(validated.parsedActualFreight)} (${diffSummary}) · Fecha: ${receiveDate}`,
+        amountLabel: formatConfirmUsdt(validated.parsedActualFreight),
         tone: 'emerald',
         confirmLabel: 'Confirmar Ingreso',
       },
@@ -1188,74 +1389,17 @@ export function PurchasesView({
     if (!receivingBatch || receiveLockRef.current) return;
     setReceiveError(null);
 
-    const parsedActualFreight = round2(Number(actualFreightInput));
-    if (!Number.isFinite(parsedActualFreight) || parsedActualFreight < 0) {
-      setReceiveError('El costo real del flete debe ser mayor o igual a $0.00.');
+    const validated = buildValidatedReceivePayload();
+    if (!validated.ok) {
+      setReceiveError(validated.error);
       return;
-    }
-
-    const uniformPrice = round2(Number(stage2UniformSalePrice) || 0);
-    if (
-      stage2PricingMode === 'uniform' &&
-      (!Number.isFinite(uniformPrice) || uniformPrice <= 0)
-    ) {
-      setReceiveError(
-        'El precio de venta uniforme ($) para el lote debe ser mayor a $0.00.',
-      );
-      return;
-    }
-
-    const receivedItems = receivingBatch.items.map((item, idx) => {
-      const qty = Math.max(0, Math.floor(Number(receivedQtys[idx]) || 0));
-      const rowSalePrice =
-        stage2PricingMode === 'uniform'
-          ? uniformPrice
-          : round2(
-              Number(
-                stage2ItemSalePrices[idx] ??
-                  item.salePrice ??
-                  getDefaultSalePrice(item.version, item.model),
-              ) || 0,
-            );
-      return {
-        itemIndex: idx,
-        receivedQuantity: qty,
-        salePrice: rowSalePrice,
-        modelLabel: `${item.model} (${item.size})`,
-      };
-    });
-
-    if (stage2PricingMode === 'per-item') {
-      const badItem = receivedItems.find(
-        (it) => it.receivedQuantity > 0 && (!Number.isFinite(it.salePrice) || it.salePrice <= 0),
-      );
-      if (badItem) {
-        setReceiveError(
-          `Define un PVP ($) mayor a $0.00 para ${badItem.modelLabel}.`,
-        );
-        return;
-      }
     }
 
     receiveLockRef.current = true;
     setIsSubmittingReceive(true);
 
     try {
-      const clientOperationId = generateOperationId(`op-recv-${receivingBatch.id}`);
-      const res = await Promise.resolve(
-        onReceiveImportBatch({
-          batchId: receivingBatch.id,
-          receivedDate: receiveDate,
-          actualFreightCost: parsedActualFreight,
-          retailPricingMode: stage2PricingMode,
-          clientOperationId,
-          receivedItems: receivedItems.map(({ itemIndex, receivedQuantity, salePrice }) => ({
-            itemIndex,
-            receivedQuantity,
-            salePrice,
-          })),
-        }),
-      );
+      const res = await Promise.resolve(onReceiveImportBatch(validated.payload));
 
       if (!res.ok) {
         setReceiveError(
@@ -1264,10 +1408,6 @@ export function PurchasesView({
         return;
       }
 
-      const arrivedCount = receivedItems.reduce(
-        (sum, item) => sum + item.receivedQuantity,
-        0,
-      );
       const diff = modalAuditPreview?.freightDiff ?? 0;
       const days = modalAuditPreview?.elapsedDays ?? 0;
       const diffMsg =
@@ -1283,7 +1423,7 @@ export function PurchasesView({
 
       setFeedback({
         type: 'success',
-        text: `Lote "${receivingBatch.referenceName}" recibido en bodega (${arrivedCount} uds ingresadas a cola FIFO · ${days} días transcurridos · ${diffMsg}).`,
+        text: `Lote "${receivingBatch.referenceName}" recibido en bodega (${validated.arrivedCount} uds ingresadas a cola FIFO · ${days} días transcurridos · ${diffMsg}).`,
       });
       setReceivingBatch(null);
     } finally {
@@ -3134,7 +3274,17 @@ export function PurchasesView({
                                     {item.quantity}x
                                   </strong>{' '}
                                   {item.model} ({item.version} · {item.size})
-                                  {item.orderedQuantity !== item.quantity ? (
+                                  {item.substitutedFrom ? (
+                                    <span className="text-amber-300">
+                                      {' '}
+                                      [sustituyó a: {item.substitutedFrom.model} ({item.substitutedFrom.version} · {item.substitutedFrom.size})]
+                                    </span>
+                                  ) : item.isAddedInReception ? (
+                                    <span className="text-blue-300">
+                                      {' '}
+                                      [agregada en recepción]
+                                    </span>
+                                  ) : item.orderedQuantity !== item.quantity ? (
                                     <span className="text-amber-300">
                                       {' '}
                                       [pedidas: {item.orderedQuantity}]
@@ -3269,7 +3419,24 @@ export function PurchasesView({
                         {b.items.map((item, idx) => (
                           <li key={`${b.id}-m-${idx}`}>
                             {item.quantity}x {item.model} ({item.version} ·{' '}
-                            {item.size}) →{' '}
+                            {item.size})
+                            {item.substitutedFrom ? (
+                              <span className="text-amber-300">
+                                {' '}
+                                [sustituyó a: {item.substitutedFrom.model} ({item.substitutedFrom.version} · {item.substitutedFrom.size})]
+                              </span>
+                            ) : item.isAddedInReception ? (
+                              <span className="text-blue-300">
+                                {' '}
+                                [agregada en recepción]
+                              </span>
+                            ) : item.orderedQuantity !== item.quantity ? (
+                              <span className="text-amber-300">
+                                {' '}
+                                [pedidas: {item.orderedQuantity}]
+                              </span>
+                            ) : null}{' '}
+                            →{' '}
                             <strong className="font-mono-num text-white">
                               {formatUSD(item.landedUnitCost)}/ud
                             </strong>
@@ -3301,7 +3468,7 @@ export function PurchasesView({
           aria-labelledby="receive-modal-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
         >
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-slate-700 bg-[#0D1526] p-5 sm:p-6 shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-slate-700 bg-[#0D1526] p-5 sm:p-6 shadow-2xl">
             <div className="flex items-start justify-between gap-4 border-b border-slate-800 pb-4">
               <div>
                 <p className="text-xs font-medium text-emerald-400">
@@ -3336,6 +3503,12 @@ export function PurchasesView({
             </div>
 
             <form onSubmit={handleRequestReceive} className="mt-5 space-y-5">
+              <datalist id="receive-existing-models-list">
+                {uniqueModelNames.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label
@@ -3453,18 +3626,34 @@ export function PurchasesView({
               </div>
 
               <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-slate-200">
-                    Cantidades Reales Recibidas por Modelo y Talla
-                  </h3>
-                  <span className="font-mono-num text-xs text-slate-400">
-                    Flete real prorrateado:{' '}
-                    <strong className="text-blue-300">
-                      {modalAuditPreview.totalReceivedUnits > 0
-                        ? `${formatUSD(modalAuditPreview.freightPerUnitDisplay)}/ud`
-                        : '—'}
-                    </strong>
-                  </span>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold text-slate-200">
+                      Cantidades Reales Recibidas por Modelo y Talla
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Puedes sustituir un jugador/modelo equivocado en su fila o poner 0 y usar &quot;+ Agregar franela&quot;.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="font-mono-num text-xs text-slate-400">
+                      Flete prorrateado:{' '}
+                      <strong className="text-blue-300">
+                        {modalAuditPreview.totalReceivedUnits > 0
+                          ? `${formatUSD(modalAuditPreview.freightPerUnitDisplay)}/ud`
+                          : '—'}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="btn-add-unregistered-jersey"
+                      onClick={handleAddReceiveLine}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-600/15 px-3 py-1 text-xs font-semibold text-blue-200 transition-colors hover:bg-blue-600/25 hover:text-white"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      + Agregar franela
+                    </button>
+                  </div>
                 </div>
 
                 <div className="divide-y divide-slate-800 rounded-lg border border-slate-800 bg-[#080E1C] px-3.5">
@@ -3472,6 +3661,22 @@ export function PurchasesView({
                     const qtyVal = Math.max(
                       0,
                       Math.floor(Number(receivedQtys[idx]) || 0),
+                    );
+                    const draft = receiveRowEdits[idx] ?? {
+                      isEditing: false,
+                      team: item.team,
+                      model: item.model,
+                      version: normalizeVersionDisplay(item.version),
+                      size: String(item.size),
+                      teamManuallyEdited: false,
+                    };
+                    const isSubstituted = !(
+                      item.team.trim().toLowerCase() === draft.team.trim().toLowerCase() &&
+                      item.model.trim().toLowerCase() === draft.model.trim().toLowerCase() &&
+                      normalizeVersionDisplay(item.version) ===
+                        normalizeVersionDisplay(draft.version) &&
+                      String(item.size).trim().toLowerCase() ===
+                        draft.size.trim().toLowerCase()
                     );
                     const realLanded =
                       modalAuditPreview.totalReceivedUnits > 0
@@ -3483,87 +3688,665 @@ export function PurchasesView({
                             ),
                           )
                         : item.factoryUnitCost;
+
                     return (
                       <div
                         key={`receive-line-${idx}`}
-                        className="flex flex-col gap-2.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+                        className="py-3 space-y-2.5"
                       >
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-white">
-                            {item.model}
-                          </p>
-                          <p className="text-xs text-slate-400">
-                            {item.version} · Talla {item.size} · Pedido:{' '}
-                            <span className="font-mono-num text-slate-200">
-                              {item.orderedQuantity} uds
-                            </span>{' '}
-                            · Fábrica{' '}
-                            <span className="font-mono-num">
-                              {formatUSD(item.factoryUnitCost)}
-                            </span>
-                          </p>
-                        </div>
+                        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="text-sm font-medium text-white">
+                                {draft.model.trim() || item.model}
+                              </p>
+                              {isSubstituted && (
+                                <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                                  Sustituida
+                                </span>
+                              )}
+                              {qtyVal === 0 && (
+                                <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
+                                  Sin ingreso (0 uds)
+                                </span>
+                              )}
+                            </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-3 sm:justify-end shrink-0">
-                          <div className="text-right">
-                            <span className="block text-[11px] text-slate-400">
-                              Landed Real
-                            </span>
-                            <span className="font-mono-num text-xs font-semibold text-emerald-300">
-                              {qtyVal > 0 ? `${formatUSD(realLanded)}/ud` : 'Sin ingreso'}
-                            </span>
+                            <p className="text-xs text-slate-400">
+                              {draft.team || item.team} · {draft.version} · Talla{' '}
+                              {draft.size || item.size} · Pedido:{' '}
+                              <span className="font-mono-num text-slate-200">
+                                {item.orderedQuantity} uds
+                              </span>{' '}
+                              · Fábrica{' '}
+                              <span className="font-mono-num">
+                                {formatUSD(item.factoryUnitCost)}
+                              </span>
+                            </p>
+
+                            {isSubstituted && (
+                              <p className="text-[11px] text-amber-300">
+                                Original anotado: {item.model} ({item.team} ·{' '}
+                                {item.version} · Talla {item.size})
+                              </p>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              <button
+                                type="button"
+                                data-testid={`btn-substitute-row-${idx}`}
+                                onClick={() => {
+                                  setReceiveRowEdits((prev) => ({
+                                    ...prev,
+                                    [idx]: {
+                                      ...draft,
+                                      isEditing: !draft.isEditing,
+                                    },
+                                  }));
+                                  setReceiveError(null);
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-slate-700 bg-[#070D19] px-2 py-1 text-[11px] font-semibold text-slate-200 transition-colors hover:border-blue-500/50 hover:text-white"
+                              >
+                                <Edit3 className="h-3 w-3 text-blue-400" aria-hidden="true" />
+                                {draft.isEditing
+                                  ? 'Listo'
+                                  : 'Sustituir / Corregir modelo'}
+                              </button>
+
+                              {isSubstituted && (
+                                <button
+                                  type="button"
+                                  data-testid={`btn-restore-row-${idx}`}
+                                  onClick={() => {
+                                    setReceiveRowEdits((prev) => ({
+                                      ...prev,
+                                      [idx]: {
+                                        isEditing: false,
+                                        team: item.team?.trim() || extractTeamFromModel(item.model),
+                                        model: item.model,
+                                        version: normalizeVersionDisplay(item.version),
+                                        size: String(item.size),
+                                        teamManuallyEdited: false,
+                                      },
+                                    }));
+                                    setReceiveError(null);
+                                  }}
+                                  className="text-[11px] font-medium text-slate-400 underline-offset-2 hover:text-white hover:underline"
+                                >
+                                  Restaurar original
+                                </button>
+                              )}
+                            </div>
                           </div>
 
-                          {stage2PricingMode === 'per-item' && (
+                          <div className="flex flex-wrap items-center justify-between gap-3 sm:justify-end shrink-0">
+                            <div className="text-right">
+                              <span className="block text-[11px] text-slate-400">
+                                Landed Real
+                              </span>
+                              <span className="font-mono-num text-xs font-semibold text-emerald-300">
+                                {qtyVal > 0 ? `${formatUSD(realLanded)}/ud` : 'Sin ingreso'}
+                              </span>
+                            </div>
+
+                            {stage2PricingMode === 'per-item' && (
+                              <div>
+                                <label
+                                  htmlFor={`receive-item-price-${idx}`}
+                                  className="block text-[10px] text-slate-400 text-right"
+                                >
+                                  PVP ($)
+                                </label>
+                                <input
+                                  id={`receive-item-price-${idx}`}
+                                  data-testid={`receive-item-price-${idx}`}
+                                  type="number"
+                                  min="0.01"
+                                  step="0.01"
+                                  disabled={qtyVal === 0}
+                                  value={stage2ItemSalePrices[idx] ?? '25.00'}
+                                  onChange={(e) => {
+                                    setStage2ItemSalePrices((prev) => ({
+                                      ...prev,
+                                      [idx]: e.target.value,
+                                    }));
+                                    setReceiveError(null);
+                                  }}
+                                  className="font-mono-num min-h-[38px] w-24 rounded-lg border border-emerald-500/40 bg-[#070D19] px-2.5 py-1 text-right text-xs font-semibold text-emerald-300 focus:border-emerald-400 focus:outline-none disabled:opacity-40"
+                                />
+                              </div>
+                            )}
+
                             <div>
                               <label
-                                htmlFor={`receive-item-price-${idx}`}
+                                htmlFor={`receive-qty-${idx}`}
                                 className="block text-[10px] text-slate-400 text-right"
                               >
-                                PVP ($)
+                                Recibidas
                               </label>
                               <input
-                                id={`receive-item-price-${idx}`}
-                                data-testid={`receive-item-price-${idx}`}
+                                id={`receive-qty-${idx}`}
+                                data-testid={`receive-qty-${idx}`}
                                 type="number"
-                                min="0.01"
-                                step="0.01"
-                                value={stage2ItemSalePrices[idx] ?? '25.00'}
+                                min="0"
+                                step="1"
+                                required
+                                value={receivedQtys[idx] ?? '0'}
                                 onChange={(e) => {
-                                  setStage2ItemSalePrices((prev) => ({
+                                  setReceivedQtys((prev) => ({
                                     ...prev,
                                     [idx]: e.target.value,
                                   }));
                                   setReceiveError(null);
                                 }}
-                                className="font-mono-num min-h-[38px] w-24 rounded-lg border border-emerald-500/40 bg-[#070D19] px-2.5 py-1 text-right text-xs font-semibold text-emerald-300 focus:border-emerald-400 focus:outline-none"
+                                className="font-mono-num min-h-[38px] w-20 rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1 text-right text-sm font-semibold text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
                               />
                             </div>
-                          )}
+                          </div>
+                        </div>
+
+                        {draft.isEditing && (
+                          <div
+                            data-testid={`receive-edit-panel-${idx}`}
+                            className="rounded-lg border border-blue-500/30 bg-[#070D19] p-3 space-y-2.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-blue-300">
+                                Corregir o sustituir prenda recibida en esta fila
+                              </span>
+                              <span className="font-mono-num text-[11px] text-slate-400">
+                                Conserva costo fábrica {formatUSD(item.factoryUnitCost)}/ud + flete prorrateado
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                              <div className="sm:col-span-2 lg:col-span-2">
+                                <label
+                                  htmlFor={`receive-edit-model-${idx}`}
+                                  className="block text-[10px] font-medium text-slate-300"
+                                >
+                                  Modelo / Jugador recibido
+                                </label>
+                                <input
+                                  id={`receive-edit-model-${idx}`}
+                                  data-testid={`receive-edit-model-${idx}`}
+                                  type="text"
+                                  list="receive-existing-models-list"
+                                  value={draft.model}
+                                  onChange={(e) => {
+                                    const nextModel = e.target.value;
+                                    setReceiveRowEdits((prev) => ({
+                                      ...prev,
+                                      [idx]: {
+                                        ...draft,
+                                        model: nextModel,
+                                        team: draft.teamManuallyEdited
+                                          ? draft.team
+                                          : nextModel.trim()
+                                            ? extractTeamFromModel(nextModel)
+                                            : draft.team,
+                                      },
+                                    }));
+                                    setReceiveError(null);
+                                  }}
+                                  placeholder="Ej. Real Madrid Local 25/26 - Mbappé #9"
+                                  className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#080E1C] px-2.5 py-1 text-xs text-white focus:border-blue-500 focus:outline-none"
+                                />
+                              </div>
+
+                              <div>
+                                <label
+                                  htmlFor={`receive-edit-team-${idx}`}
+                                  className="block text-[10px] font-medium text-slate-300"
+                                >
+                                  Equipo
+                                </label>
+                                <input
+                                  id={`receive-edit-team-${idx}`}
+                                  data-testid={`receive-edit-team-${idx}`}
+                                  type="text"
+                                  value={draft.team}
+                                  onChange={(e) => {
+                                    const nextTeam = e.target.value;
+                                    setReceiveRowEdits((prev) => ({
+                                      ...prev,
+                                      [idx]: {
+                                        ...draft,
+                                        team: nextTeam,
+                                        teamManuallyEdited: true,
+                                      },
+                                    }));
+                                    setReceiveError(null);
+                                  }}
+                                  placeholder="Ej. Real Madrid"
+                                  className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#080E1C] px-2.5 py-1 text-xs text-white focus:border-blue-500 focus:outline-none"
+                                />
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label
+                                    htmlFor={`receive-edit-version-${idx}`}
+                                    className="block text-[10px] font-medium text-slate-300"
+                                  >
+                                    Versión
+                                  </label>
+                                  <select
+                                    id={`receive-edit-version-${idx}`}
+                                    data-testid={`receive-edit-version-${idx}`}
+                                    value={draft.version}
+                                    onChange={(e) => {
+                                      setReceiveRowEdits((prev) => ({
+                                        ...prev,
+                                        [idx]: {
+                                          ...draft,
+                                          version: e.target.value as 'Player' | 'Retro' | 'Fans',
+                                        },
+                                      }));
+                                      setReceiveError(null);
+                                    }}
+                                    className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#080E1C] px-2 py-1 text-xs text-white focus:border-blue-500 focus:outline-none"
+                                  >
+                                    {VERSIONS.map((v) => (
+                                      <option key={v} value={v}>
+                                        {v}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <div>
+                                  <label
+                                    htmlFor={`receive-edit-size-${idx}`}
+                                    className="block text-[10px] font-medium text-slate-300"
+                                  >
+                                    Talla
+                                  </label>
+                                  {isPresetReceiveSize(draft.size) ? (
+                                    <select
+                                      id={`receive-edit-size-${idx}`}
+                                      data-testid={`receive-edit-size-${idx}`}
+                                      value={draft.size}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setReceiveRowEdits((prev) => ({
+                                          ...prev,
+                                          [idx]: {
+                                            ...draft,
+                                            size: val === '__custom__' ? '' : val,
+                                          },
+                                        }));
+                                        setReceiveError(null);
+                                      }}
+                                      className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#080E1C] px-2 py-1 text-xs text-white focus:border-blue-500 focus:outline-none"
+                                    >
+                                      {RECEIVE_SIZE_OPTIONS.map((sz) => (
+                                        <option key={sz} value={sz}>
+                                          {sz}
+                                        </option>
+                                      ))}
+                                      <option value="__custom__">Otra...</option>
+                                    </select>
+                                  ) : (
+                                    <div className="mt-1 flex items-center gap-1">
+                                      <input
+                                        id={`receive-edit-size-${idx}`}
+                                        data-testid={`receive-edit-size-${idx}`}
+                                        type="text"
+                                        value={draft.size}
+                                        onChange={(e) => {
+                                          setReceiveRowEdits((prev) => ({
+                                            ...prev,
+                                            [idx]: {
+                                              ...draft,
+                                              size: e.target.value,
+                                            },
+                                          }));
+                                          setReceiveError(null);
+                                        }}
+                                        placeholder="Ej. 4XL"
+                                        className="w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#080E1C] px-2 py-1 text-xs text-white focus:border-blue-500 focus:outline-none"
+                                      />
+                                      <button
+                                        type="button"
+                                        title="Volver a tallas estándar"
+                                        onClick={() => {
+                                          setReceiveRowEdits((prev) => ({
+                                            ...prev,
+                                            [idx]: {
+                                              ...draft,
+                                              size: 'M',
+                                            },
+                                          }));
+                                        }}
+                                        className="min-h-[36px] rounded border border-slate-700 bg-[#080E1C] px-1.5 text-[10px] text-slate-300 hover:text-white"
+                                      >
+                                        Std
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Líneas agregadas manualmente en recepción (+ Agregar franela) */}
+                  {addedReceiveLines.map((added, aIdx) => {
+                    const addedQty = Math.max(
+                      0,
+                      Math.floor(Number(added.receivedQty) || 0),
+                    );
+                    const realAddedLanded =
+                      modalAuditPreview.totalReceivedUnits > 0
+                        ? round2(
+                            round4(
+                              modalAuditPreview.addedFactoryUnitCostExact +
+                                modalAuditPreview.shortagePerUnitExact +
+                                modalAuditPreview.freightPerUnitExact,
+                            ),
+                          )
+                        : modalAuditPreview.addedFactoryUnitCostDisplay;
+
+                    return (
+                      <div
+                        key={added.tempId}
+                        data-testid={`receive-added-row-${aIdx}`}
+                        className="py-3 space-y-2.5 bg-blue-500/5 -mx-3.5 px-3.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="rounded border border-blue-500/40 bg-blue-500/15 px-2 py-0.5 text-[10px] font-semibold text-blue-200">
+                              Franela agregada en recepción #{aIdx + 1}
+                            </span>
+                            <span className="font-mono-num text-[11px] text-slate-400">
+                              Costo base lote: {formatUSD(modalAuditPreview.addedFactoryUnitCostDisplay)}/ud → Landed{' '}
+                              <strong className="text-emerald-300">
+                                {addedQty > 0 ? `${formatUSD(realAddedLanded)}/ud` : '—'}
+                              </strong>
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            data-testid={`btn-remove-added-row-${aIdx}`}
+                            aria-label={`Eliminar franela agregada ${aIdx + 1}`}
+                            onClick={() => {
+                              setAddedReceiveLines((prev) =>
+                                prev.filter((item) => item.tempId !== added.tempId),
+                              );
+                              setReceiveError(null);
+                            }}
+                            className="inline-flex min-h-[30px] items-center gap-1 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/20"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            Quitar
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
+                          <div className="sm:col-span-2 lg:col-span-2">
+                            <label
+                              htmlFor={`receive-added-model-${aIdx}`}
+                              className="block text-[10px] font-medium text-slate-300"
+                            >
+                              Modelo / Jugador *
+                            </label>
+                            <input
+                              id={`receive-added-model-${aIdx}`}
+                              data-testid={`receive-added-model-${aIdx}`}
+                              type="text"
+                              list="receive-existing-models-list"
+                              value={added.model}
+                              onChange={(e) => {
+                                const nextModel = e.target.value;
+                                setAddedReceiveLines((prev) =>
+                                  prev.map((row) =>
+                                    row.tempId === added.tempId
+                                      ? {
+                                          ...row,
+                                          model: nextModel,
+                                          team: row.teamManuallyEdited
+                                            ? row.team
+                                            : nextModel.trim()
+                                              ? extractTeamFromModel(nextModel)
+                                              : '',
+                                          salePrice: row.salePriceTouched
+                                            ? row.salePrice
+                                            : getDefaultSalePrice(
+                                                row.version,
+                                                nextModel,
+                                              ).toFixed(2),
+                                        }
+                                      : row,
+                                  ),
+                                );
+                                setReceiveError(null);
+                              }}
+                              placeholder="Ej. Barcelona Local 25/26 - Raphinha"
+                              className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1 text-xs text-white focus:border-blue-500 focus:outline-none"
+                            />
+                          </div>
 
                           <div>
                             <label
-                              htmlFor={`receive-qty-${idx}`}
-                              className="block text-[10px] text-slate-400 text-right"
+                              htmlFor={`receive-added-team-${aIdx}`}
+                              className="block text-[10px] font-medium text-slate-300"
                             >
-                              Recibidas
+                              Equipo *
                             </label>
                             <input
-                              id={`receive-qty-${idx}`}
-                              type="number"
-                              min="0"
-                              step="1"
-                              required
-                              value={receivedQtys[idx] ?? '0'}
+                              id={`receive-added-team-${aIdx}`}
+                              data-testid={`receive-added-team-${aIdx}`}
+                              type="text"
+                              value={added.team}
                               onChange={(e) => {
-                                setReceivedQtys((prev) => ({
-                                  ...prev,
-                                  [idx]: e.target.value,
-                                }));
+                                const nextTeam = e.target.value;
+                                setAddedReceiveLines((prev) =>
+                                  prev.map((row) =>
+                                    row.tempId === added.tempId
+                                      ? {
+                                          ...row,
+                                          team: nextTeam,
+                                          teamManuallyEdited: true,
+                                        }
+                                      : row,
+                                  ),
+                                );
                                 setReceiveError(null);
                               }}
-                              className="font-mono-num min-h-[38px] w-20 rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1 text-right text-sm font-semibold text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                              placeholder="Ej. Barcelona"
+                              className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1 text-xs text-white focus:border-blue-500 focus:outline-none"
                             />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor={`receive-added-version-${aIdx}`}
+                              className="block text-[10px] font-medium text-slate-300"
+                            >
+                              Versión *
+                            </label>
+                            <select
+                              id={`receive-added-version-${aIdx}`}
+                              data-testid={`receive-added-version-${aIdx}`}
+                              value={added.version}
+                              onChange={(e) => {
+                                const nextVer = e.target.value as
+                                  | 'Player'
+                                  | 'Retro'
+                                  | 'Fans';
+                                setAddedReceiveLines((prev) =>
+                                  prev.map((row) =>
+                                    row.tempId === added.tempId
+                                      ? {
+                                          ...row,
+                                          version: nextVer,
+                                          salePrice: row.salePriceTouched
+                                            ? row.salePrice
+                                            : getDefaultSalePrice(
+                                                nextVer,
+                                                row.model,
+                                              ).toFixed(2),
+                                        }
+                                      : row,
+                                  ),
+                                );
+                                setReceiveError(null);
+                              }}
+                              className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#070D19] px-2 py-1 text-xs text-white focus:border-blue-500 focus:outline-none"
+                            >
+                              {VERSIONS.map((v) => (
+                                <option key={v} value={v}>
+                                  {v}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor={`receive-added-size-${aIdx}`}
+                              className="block text-[10px] font-medium text-slate-300"
+                            >
+                              Talla *
+                            </label>
+                            {isPresetReceiveSize(added.size) ? (
+                              <select
+                                id={`receive-added-size-${aIdx}`}
+                                data-testid={`receive-added-size-${aIdx}`}
+                                value={added.size}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setAddedReceiveLines((prev) =>
+                                    prev.map((row) =>
+                                      row.tempId === added.tempId
+                                        ? {
+                                            ...row,
+                                            size: val === '__custom__' ? '' : val,
+                                          }
+                                        : row,
+                                    ),
+                                  );
+                                  setReceiveError(null);
+                                }}
+                                className="mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#070D19] px-2 py-1 text-xs text-white focus:border-blue-500 focus:outline-none"
+                              >
+                                {RECEIVE_SIZE_OPTIONS.map((sz) => (
+                                  <option key={sz} value={sz}>
+                                    {sz}
+                                  </option>
+                                ))}
+                                <option value="__custom__">Otra...</option>
+                              </select>
+                            ) : (
+                              <div className="mt-1 flex items-center gap-1">
+                                <input
+                                  id={`receive-added-size-${aIdx}`}
+                                  data-testid={`receive-added-size-${aIdx}`}
+                                  type="text"
+                                  value={added.size}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setAddedReceiveLines((prev) =>
+                                      prev.map((row) =>
+                                        row.tempId === added.tempId
+                                          ? { ...row, size: val }
+                                          : row,
+                                      ),
+                                    );
+                                    setReceiveError(null);
+                                  }}
+                                  placeholder="Ej. 4XL"
+                                  className="w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#070D19] px-2 py-1 text-xs text-white focus:border-blue-500 focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  title="Volver a tallas estándar"
+                                  onClick={() => {
+                                    setAddedReceiveLines((prev) =>
+                                      prev.map((row) =>
+                                        row.tempId === added.tempId
+                                          ? { ...row, size: 'M' }
+                                          : row,
+                                      ),
+                                    );
+                                  }}
+                                  className="min-h-[36px] rounded border border-slate-700 bg-[#070D19] px-1.5 text-[10px] text-slate-300 hover:text-white"
+                                >
+                                  Std
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex items-end gap-2">
+                            {stage2PricingMode === 'per-item' && (
+                              <div className="flex-1">
+                                <label
+                                  htmlFor={`receive-added-price-${aIdx}`}
+                                  className="block text-[10px] text-slate-400"
+                                >
+                                  PVP ($)
+                                </label>
+                                <input
+                                  id={`receive-added-price-${aIdx}`}
+                                  data-testid={`receive-added-price-${aIdx}`}
+                                  type="number"
+                                  min="0.01"
+                                  step="0.01"
+                                  value={added.salePrice}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setAddedReceiveLines((prev) =>
+                                      prev.map((row) =>
+                                        row.tempId === added.tempId
+                                          ? {
+                                              ...row,
+                                              salePrice: val,
+                                              salePriceTouched: true,
+                                            }
+                                          : row,
+                                      ),
+                                    );
+                                    setReceiveError(null);
+                                  }}
+                                  className="font-mono-num mt-1 w-full min-h-[36px] rounded-lg border border-emerald-500/40 bg-[#070D19] px-2 py-1 text-right text-xs font-semibold text-emerald-300 focus:border-emerald-400 focus:outline-none"
+                                />
+                              </div>
+                            )}
+                            <div className="flex-1">
+                              <label
+                                htmlFor={`receive-added-qty-${aIdx}`}
+                                className="block text-[10px] text-slate-400"
+                              >
+                                Recibidas *
+                              </label>
+                              <input
+                                id={`receive-added-qty-${aIdx}`}
+                                data-testid={`receive-added-qty-${aIdx}`}
+                                type="number"
+                                min="1"
+                                step="1"
+                                required
+                                value={added.receivedQty}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setAddedReceiveLines((prev) =>
+                                    prev.map((row) =>
+                                      row.tempId === added.tempId
+                                        ? { ...row, receivedQty: val }
+                                        : row,
+                                    ),
+                                  );
+                                  setReceiveError(null);
+                                }}
+                                className="font-mono-num mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#070D19] px-2 py-1 text-right text-sm font-semibold text-white focus:border-blue-500 focus:outline-none"
+                              />
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -3581,6 +4364,25 @@ export function PurchasesView({
                     {receivingBatch.orderedTotalUnits} uds
                   </span>
                 </div>
+
+                {(modalAuditPreview.substitutedRowsCount > 0 ||
+                  modalAuditPreview.activeAddedCount > 0) && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Ajustes de modelo en recepción</span>
+                    <span className="font-semibold text-amber-300 text-right">
+                      {modalAuditPreview.substitutedRowsCount > 0
+                        ? `${modalAuditPreview.substitutedRowsCount} sustituida(s)`
+                        : ''}
+                      {modalAuditPreview.substitutedRowsCount > 0 &&
+                      modalAuditPreview.activeAddedCount > 0
+                        ? ' · '
+                        : ''}
+                      {modalAuditPreview.activeAddedCount > 0
+                        ? `${modalAuditPreview.activeAddedCount} agregada(s)`
+                        : ''}
+                    </span>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400">Tiempo en tránsito al recibir</span>

@@ -15,6 +15,7 @@ import {
   calculateElapsedTransitDays,
   calculateFourLayerMatrix,
   calculateFourLayerMatrixConsolidated,
+  calculateReceptionAllocation,
   closeAuditSession,
   collectReceivable,
   convertCashSaleToReceivable,
@@ -3399,5 +3400,259 @@ test('revertReceivablePayment enforces admin role, reopens settled CxC, and pres
   assert.equal(state.sales.find((s) => s.id === sale.id)?.paidAmount, 0);
   assert.equal(state.sales.find((s) => s.id === sale.id)?.paymentStatus, 'Pendiente');
 });
+
+test('receiveImportBatch supports model/player substitution, unregistered added jerseys, zero-qty ghost-stock guard, validation, and audit logs', () => {
+  let state = createDemoSeedState();
+  const closedBatchesCountBefore = state.purchaseBatches.length;
+  const salesCountBefore = state.sales.length;
+  const receivablesBefore = getTotalReceivables(state);
+
+  // Create EN TRÁNSITO batch: 2 rows ($8 factory each, estimated freight $8 -> $2/ud)
+  // Row 0: Real Madrid Local 26/27 (Mbappe) Player M x2 ($16 factory)
+  // Row 1: Barcelona Local 25/26 (Yamal) Fans L x2 ($16 factory)
+  // Total factory = $32, estimated freight = $8, total landed = $40
+  const orderRes = createImportOrder(state, {
+    entryDate: '2026-11-25',
+    supplier: 'Guangzhou Directo',
+    referenceName: 'Aéreo Sustitución Test',
+    shippingType: 'Aéreo',
+    totalFreightCost: 8,
+    retailPricingMode: 'per-item',
+    items: [
+      {
+        team: 'Real Madrid',
+        model: 'Real Madrid Local 26/27 - Mbappé',
+        version: 'Player',
+        size: 'M',
+        quantity: 2,
+        factoryUnitCost: 8,
+        salePrice: 35,
+      },
+      {
+        team: 'Barcelona',
+        model: 'Barcelona Local 25/26 - Yamal',
+        version: 'Fans',
+        size: 'L',
+        quantity: 2,
+        factoryUnitCost: 8,
+        salePrice: 28,
+      },
+    ],
+  });
+  assert.equal(orderRes.ok, true);
+  state = orderRes.state;
+  const batch = orderRes.createdBatch!;
+  const cashBeforeReceive = state.cashOnHand;
+  const fundsBeforeReceive = JSON.stringify(state.funds);
+  const existingInvCount = state.inventory.length;
+
+  // Validation: missing model/team/size when receivedQuantity > 0 must reject cleanly
+  const invalidSubst = receiveImportBatch(state, {
+    batchId: batch.id,
+    receivedDate: '2026-12-01',
+    actualFreightCost: 8,
+    receivedItems: [
+      {
+        itemIndex: 0,
+        receivedQuantity: 2,
+        team: 'Real Madrid',
+        model: '   ',
+        version: 'Player',
+        size: 'M',
+      },
+      { itemIndex: 1, receivedQuantity: 2 },
+    ],
+  });
+  assert.equal(invalidSubst.ok, false);
+
+  const invalidAdded = receiveImportBatch(state, {
+    batchId: batch.id,
+    receivedDate: '2026-12-01',
+    actualFreightCost: 8,
+    receivedItems: [
+      { itemIndex: 0, receivedQuantity: 2 },
+      { itemIndex: 1, receivedQuantity: 1 },
+    ],
+    addedItems: [
+      {
+        team: '',
+        model: 'Liverpool Retro 2005 - Gerrard',
+        version: 'Retro',
+        size: 'XL',
+        receivedQuantity: 1,
+        salePrice: 32,
+      },
+    ],
+  });
+  assert.equal(invalidAdded.ok, false);
+
+  // Allocation preview check:
+  // Row 0 substituted -> Bellingham Player L (2 pcs @ $8 = $16)
+  // Row 1 zeroed (0 pcs arrived instead of Yamal Fans L)
+  // Added line: Liverpool Retro 2005 - Gerrard XL (2 pcs) -> exact 1-for-1 replacement (4/4 units), pulls $16 remaining factory pool ($8/ud)
+  const previewAlloc = calculateReceptionAllocation({
+    batch,
+    actualFreightCost: 8,
+    existingQuantities: [2, 0],
+    addedQuantities: [2],
+  });
+  assert.equal(previewAlloc.totalReceivedUnits, 4);
+  assert.equal(previewAlloc.remainingFactoryPool, 16);
+  assert.equal(previewAlloc.addedFactoryUnitCostExact, 8);
+  assert.equal(previewAlloc.factoryShortageUsd, 0);
+  assert.equal(previewAlloc.freightDiff, 0);
+
+  // Execute reception with exact $8 actual freight (freightDiff = 0 -> zero cash/funds delta)
+  const recvRes = receiveImportBatch(state, {
+    batchId: batch.id,
+    receivedDate: '2026-12-01',
+    actualFreightCost: 8,
+    retailPricingMode: 'per-item',
+    receivedItems: [
+      {
+        itemIndex: 0,
+        receivedQuantity: 2,
+        team: 'Real Madrid',
+        model: 'Real Madrid Local 26/27 - Bellingham',
+        version: 'Player',
+        size: 'L',
+        salePrice: 36,
+      },
+      {
+        itemIndex: 1,
+        receivedQuantity: 0,
+      },
+    ],
+    addedItems: [
+      {
+        team: 'Liverpool',
+        model: 'Liverpool Retro 2005 - Gerrard',
+        version: 'Retro',
+        size: 'XL',
+        receivedQuantity: 2,
+        salePrice: 34,
+      },
+      {
+        // Added row with 0 units must be completely ignored (no ghost SKU)
+        team: 'Arsenal',
+        model: 'Arsenal Fantasma',
+        version: 'Fan',
+        size: 'S',
+        receivedQuantity: 0,
+      },
+    ],
+  });
+
+  assert.equal(recvRes.ok, true);
+  state = recvRes.state;
+  const receivedBatch = recvRes.createdBatch!;
+  assert.equal(receivedBatch.status, 'RECIBIDO EN BODEGA');
+  assert.equal(receivedBatch.totalUnits, 4);
+  assert.equal(receivedBatch.totalLandedCost, 40);
+
+  // Cash balances, funds, closed purchases, sales & CxC remain untouched when freightDiff === 0
+  assert.equal(state.cashOnHand, cashBeforeReceive);
+  assert.equal(JSON.stringify(state.funds), fundsBeforeReceive);
+  assert.equal(state.sales.length, salesCountBefore);
+  assert.equal(getTotalReceivables(state), receivablesBefore);
+  assert.equal(state.purchaseBatches.length, closedBatchesCountBefore + 1);
+
+  // Zero-qty rows MUST NOT create SKUs or FIFO batches (only 2 new SKUs added: Bellingham + Gerrard)
+  assert.equal(state.inventory.length, existingInvCount + 2);
+  assert.equal(
+    state.inventory.find((i) => i.model === 'Barcelona Local 25/26 - Yamal'),
+    undefined,
+  );
+  assert.equal(
+    state.inventory.find((i) => i.model === 'Real Madrid Local 26/27 - Mbappé'),
+    undefined,
+  );
+  assert.equal(
+    state.inventory.find((i) => i.model === 'Arsenal Fantasma'),
+    undefined,
+  );
+
+  // Substituted SKU uses final model & preserves factory cost ($8) + freight ($2) = $10/ud landed
+  const bellinghamSku = state.inventory.find(
+    (i) =>
+      i.model === 'Real Madrid Local 26/27 - Bellingham' &&
+      i.version === 'Player' &&
+      i.size === 'L',
+  )!;
+  assert.ok(bellinghamSku);
+  assert.equal(bellinghamSku.stock, 2);
+  assert.equal(bellinghamSku.cogs, 10);
+  assert.equal(bellinghamSku.salePrice, 36);
+  assert.equal(bellinghamSku.fifoBatches.length, 1);
+  assert.equal(bellinghamSku.fifoBatches[0].unitCost, 10);
+
+  // Added SKU gets exact pooled factory ($8) + freight ($2) = $10/ud landed
+  const gerrardSku = state.inventory.find(
+    (i) =>
+      i.model === 'Liverpool Retro 2005 - Gerrard' &&
+      i.version === 'Retro' &&
+      i.size === 'XL',
+  )!;
+  assert.ok(gerrardSku);
+  assert.equal(gerrardSku.stock, 2);
+  assert.equal(gerrardSku.cogs, 10);
+  assert.equal(gerrardSku.salePrice, 34);
+  assert.equal(gerrardSku.fifoBatches.length, 1);
+  assert.equal(gerrardSku.fifoBatches[0].unitCost, 10);
+
+  // Batch items carry audit metadata
+  assert.deepEqual(receivedBatch.items[0].substitutedFrom, {
+    team: 'Real Madrid',
+    model: 'Real Madrid Local 26/27 - Mbappé',
+    version: 'Player',
+    size: 'M',
+  });
+  assert.equal(receivedBatch.items[1].receivedQuantity, 0);
+  assert.equal(receivedBatch.items[1].quantity, 0);
+  assert.equal(receivedBatch.items[2].isAddedInReception, true);
+
+  // Movement description explicitly logs substitution, added jersey, and zeroed row
+  const movDesc = state.movements[0].description;
+  assert.ok(movDesc.includes('sustitución:'));
+  assert.ok(movDesc.includes('Bellingham'));
+  assert.ok(movDesc.includes('agregada en recepción:'));
+  assert.ok(movDesc.includes('Gerrard'));
+  assert.ok(movDesc.includes('en 0:'));
+  assert.ok(movDesc.includes('Yamal'));
+
+  // Bonus unit edge case: when added units push totalReceived > orderedTotalUnits and factory pool is exhausted, bonus unit has $0 factory cost + prorated freight only
+  const bonusAlloc = calculateReceptionAllocation({
+    batch,
+    actualFreightCost: 10,
+    existingQuantities: [2, 2],
+    addedQuantities: [1],
+  });
+  assert.equal(bonusAlloc.totalReceivedUnits, 5);
+  assert.equal(bonusAlloc.remainingFactoryPool, 0);
+  assert.equal(bonusAlloc.addedFactoryUnitCostExact, 0);
+  assert.equal(bonusAlloc.freightPerUnitExact, 2); // $10 / 5
+
+  // Verify normalizeAppState preserves sensitiveAuditLogs across Firebase hydration
+  const stateWithAudit = {
+    ...state,
+    sensitiveAuditLogs: [
+      {
+        id: 'audit-test-1',
+        timestamp: '2026-12-01T12:00:00.000Z',
+        actionType: 'AJUSTE_INVENTARIO' as const,
+        actorName: 'Jesús César',
+        actorRole: 'admin' as const,
+        summary: 'Ajuste en recepción de lote en tránsito',
+        details: 'Sustitución en recepción: Mbappé -> Bellingham',
+        amountUsd: 40,
+      },
+    ],
+  };
+  const hydrated = normalizeAppState(sanitizeForFirebase(stateWithAudit));
+  assert.equal(hydrated.sensitiveAuditLogs?.length, 1);
+  assert.equal(hydrated.sensitiveAuditLogs?.[0].id, 'audit-test-1');
+  assert.equal(hydrated.sensitiveAuditLogs?.[0].summary, 'Ajuste en recepción de lote en tránsito');
+});
+
 
 

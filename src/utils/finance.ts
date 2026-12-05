@@ -52,6 +52,7 @@ import type {
   SaleLineItem,
   SaleRecord,
   SellerName,
+  SensitiveAuditEntry,
   ShippingType,
   SinglePaymentMethod,
   StandardJerseySize,
@@ -2458,6 +2459,19 @@ export interface ReceiveBatchLineInput {
   itemIndex: number;
   receivedQuantity: number;
   salePrice?: number;
+  team?: TeamCategory;
+  model?: string;
+  version?: JerseyVersion;
+  size?: JerseySize;
+}
+
+export interface AddReceiveBatchLineInput {
+  team: TeamCategory;
+  model: string;
+  version: JerseyVersion;
+  size: JerseySize;
+  receivedQuantity: number;
+  salePrice?: number;
 }
 
 export interface ReceiveImportBatchInput {
@@ -2467,6 +2481,101 @@ export interface ReceiveImportBatchInput {
   retailPricingMode?: PurchasePricingMode;
   clientOperationId?: string;
   receivedItems: ReceiveBatchLineInput[];
+  addedItems?: AddReceiveBatchLineInput[];
+}
+
+export interface ReceptionAllocationSummary {
+  totalReceivedUnits: number;
+  existingArrivedFactoryCost: number;
+  totalAddedUnits: number;
+  remainingFactoryPool: number;
+  addedFactoryUnitCostExact: number;
+  addedFactoryUnitCostDisplay: number;
+  arrivedFactoryCost: number;
+  factoryShortageUsd: number;
+  shortagePerUnitExact: number;
+  shortagePerUnitDisplay: number;
+  freightPerUnitExact: number;
+  freightPerUnitDisplay: number;
+  estimatedFreight: number;
+  freightDiff: number;
+}
+
+export function calculateReceptionAllocation(params: {
+  batch: Pick<
+    PurchaseBatchRecord,
+    'items' | 'totalFactoryCost' | 'orderedTotalUnits' | 'estimatedFreightCost' | 'totalFreightCost'
+  >;
+  actualFreightCost: number;
+  existingQuantities: number[];
+  addedQuantities?: number[];
+}): ReceptionAllocationSummary {
+  const { batch, actualFreightCost, existingQuantities, addedQuantities = [] } = params;
+  let totalExistingUnits = 0;
+  let existingArrivedFactoryCostRaw = 0;
+
+  batch.items.forEach((item, idx) => {
+    const q = Math.max(0, Math.floor(Number(existingQuantities[idx]) || 0));
+    totalExistingUnits += q;
+    existingArrivedFactoryCostRaw += q * item.factoryUnitCost;
+  });
+
+  let totalAddedUnits = 0;
+  for (const rawQ of addedQuantities) {
+    totalAddedUnits += Math.max(0, Math.floor(Number(rawQ) || 0));
+  }
+
+  const totalReceivedUnits = totalExistingUnits + totalAddedUnits;
+  const existingArrivedFactoryCost = round2(existingArrivedFactoryCostRaw);
+  const remainingFactoryPool = round2(
+    Math.max(0, batch.totalFactoryCost - existingArrivedFactoryCostRaw),
+  );
+  const batchAvgFactoryCost =
+    batch.orderedTotalUnits > 0
+      ? batch.totalFactoryCost / batch.orderedTotalUnits
+      : 0;
+
+  let addedFactoryUnitCostExact = 0;
+  if (totalAddedUnits > 0 && remainingFactoryPool > 0) {
+    if (totalReceivedUnits === batch.orderedTotalUnits) {
+      addedFactoryUnitCostExact = round4(remainingFactoryPool / totalAddedUnits);
+    } else {
+      addedFactoryUnitCostExact = round4(
+        Math.min(batchAvgFactoryCost, remainingFactoryPool / totalAddedUnits),
+      );
+    }
+  }
+  const addedFactoryUnitCostDisplay = round2(addedFactoryUnitCostExact);
+
+  const arrivedFactoryCost = round2(
+    existingArrivedFactoryCostRaw + totalAddedUnits * addedFactoryUnitCostExact,
+  );
+  const factoryShortageUsd = round2(
+    Math.max(0, batch.totalFactoryCost - arrivedFactoryCost),
+  );
+  const shortagePerUnitExact =
+    totalReceivedUnits > 0 ? factoryShortageUsd / totalReceivedUnits : 0;
+  const freightPerUnitExact =
+    totalReceivedUnits > 0 ? actualFreightCost / totalReceivedUnits : 0;
+  const estimatedFreight = batch.estimatedFreightCost ?? batch.totalFreightCost;
+  const freightDiff = round2(actualFreightCost - estimatedFreight);
+
+  return {
+    totalReceivedUnits,
+    existingArrivedFactoryCost,
+    totalAddedUnits,
+    remainingFactoryPool,
+    addedFactoryUnitCostExact,
+    addedFactoryUnitCostDisplay,
+    arrivedFactoryCost,
+    factoryShortageUsd,
+    shortagePerUnitExact,
+    shortagePerUnitDisplay: round2(shortagePerUnitExact),
+    freightPerUnitExact,
+    freightPerUnitDisplay: round2(freightPerUnitExact),
+    estimatedFreight,
+    freightDiff,
+  };
 }
 
 export function calculateElapsedTransitDays(
@@ -2755,6 +2864,17 @@ export function attachPurchaseBatchCalendarMetadata(
  * ajusta la diferencia de flete en caja/fondo, ingresa al inventario FIFO con fecha de recepción
  * y cambia el estatus del lote a "RECIBIDO EN BODEGA".
  */
+const VALID_RECEPTION_VERSIONS = new Set<string>([
+  'Player',
+  'Fan',
+  'Fans',
+  'Retro',
+]);
+
+function isValidReceptionVersion(version: unknown): version is JerseyVersion {
+  return typeof version === 'string' && VALID_RECEPTION_VERSIONS.has(version.trim());
+}
+
 export function receiveImportBatch(
   state: AppState,
   input: ReceiveImportBatchInput,
@@ -2790,41 +2910,160 @@ export function receiveImportBatch(
   const receivedDate =
     input.receivedDate?.trim() || new Date().toISOString().slice(0, 10);
 
-  const qtyByIndex = new Map<number, number>();
-  const priceByIndex = new Map<number, number>();
+  const lineInputByIndex = new Map<number, ReceiveBatchLineInput>();
   for (const item of input.receivedItems ?? []) {
-    qtyByIndex.set(item.itemIndex, Math.floor(Number(item.receivedQuantity) || 0));
-    if (
-      typeof item.salePrice === 'number' &&
-      Number.isFinite(item.salePrice) &&
-      item.salePrice > 0
-    ) {
-      priceByIndex.set(item.itemIndex, round2(item.salePrice));
-    }
+    lineInputByIndex.set(item.itemIndex, item);
   }
 
-  const receivedCounts: number[] = [];
-  let totalReceivedUnits = 0;
-  let actualTotalFactoryCostRaw = 0;
+  interface ResolvedExistingReceptionLine {
+    orderedItem: PurchaseBatchItemRecord;
+    receivedQty: number;
+    salePrice?: number;
+    finalTeam: TeamCategory;
+    finalModel: string;
+    finalVersion: JerseyVersion;
+    finalSize: JerseySize;
+    wasSubstituted: boolean;
+  }
+
+  const resolvedExistingLines: ResolvedExistingReceptionLine[] = [];
 
   for (let i = 0; i < targetBatch.items.length; i++) {
     const orderedItem = targetBatch.items[i];
-    const qty = qtyByIndex.has(i)
-      ? qtyByIndex.get(i)!
+    const lineInput = lineInputByIndex.get(i);
+    const rawQty = lineInput
+      ? Number(lineInput.receivedQuantity)
       : orderedItem.orderedQuantity;
-    if (!Number.isFinite(qty) || qty < 0) {
+    if (!Number.isFinite(rawQty) || rawQty < 0) {
       return {
         ok: false,
         error: `La cantidad recibida para ${orderedItem.model} no puede ser negativa.`,
         state,
       };
     }
-    receivedCounts.push(qty);
-    totalReceivedUnits += qty;
-    actualTotalFactoryCostRaw += qty * orderedItem.factoryUnitCost;
+    const qty = Math.floor(rawQty);
+
+    const finalTeam = (
+      lineInput?.team !== undefined ? lineInput.team : orderedItem.team
+    ).trim();
+    const finalModel = (
+      lineInput?.model !== undefined ? lineInput.model : orderedItem.model
+    ).trim();
+    const rawVersion =
+      lineInput?.version !== undefined ? lineInput.version : orderedItem.version;
+    const finalSize = String(
+      lineInput?.size !== undefined ? lineInput.size : orderedItem.size,
+    ).trim();
+
+    if (qty > 0) {
+      if (!finalTeam || !finalModel || !isValidReceptionVersion(rawVersion) || !finalSize) {
+        return {
+          ok: false,
+          error: `Completa equipo, modelo/jugador, versión y talla en todas las líneas con cantidad recibida > 0 (fila #${i + 1}).`,
+          state,
+        };
+      }
+    }
+
+    const finalVersion: JerseyVersion = isValidReceptionVersion(rawVersion)
+      ? (rawVersion.trim() as JerseyVersion)
+      : orderedItem.version;
+
+    const effectiveTeam = finalTeam || orderedItem.team;
+    const effectiveModel = finalModel || orderedItem.model;
+    const effectiveSize = finalSize || orderedItem.size;
+
+    const wasSubstituted = !(
+      orderedItem.team.trim().toLowerCase() === effectiveTeam.toLowerCase() &&
+      orderedItem.model.trim().toLowerCase() === effectiveModel.toLowerCase() &&
+      normalizeVersionDisplay(orderedItem.version) ===
+        normalizeVersionDisplay(finalVersion) &&
+      String(orderedItem.size).trim().toLowerCase() === effectiveSize.toLowerCase()
+    );
+
+    const effectiveSalePrice =
+      lineInput &&
+      typeof lineInput.salePrice === 'number' &&
+      Number.isFinite(lineInput.salePrice) &&
+      lineInput.salePrice > 0
+        ? round2(lineInput.salePrice)
+        : orderedItem.salePrice && orderedItem.salePrice > 0
+          ? round2(orderedItem.salePrice)
+          : undefined;
+
+    resolvedExistingLines.push({
+      orderedItem,
+      receivedQty: qty,
+      salePrice: effectiveSalePrice,
+      finalTeam: effectiveTeam,
+      finalModel: effectiveModel,
+      finalVersion,
+      finalSize: effectiveSize,
+      wasSubstituted,
+    });
   }
 
-  if (totalReceivedUnits <= 0) {
+  interface ResolvedAddedReceptionLine {
+    team: TeamCategory;
+    model: string;
+    version: JerseyVersion;
+    size: JerseySize;
+    receivedQty: number;
+    salePrice?: number;
+  }
+
+  const resolvedAddedLines: ResolvedAddedReceptionLine[] = [];
+  for (let j = 0; j < (input.addedItems ?? []).length; j++) {
+    const added = input.addedItems![j];
+    const rawQty = Number(added.receivedQuantity);
+    if (!Number.isFinite(rawQty) || rawQty < 0) {
+      return {
+        ok: false,
+        error: `La cantidad recibida de la franela agregada #${j + 1} no puede ser negativa.`,
+        state,
+      };
+    }
+    const qty = Math.floor(rawQty);
+    if (qty === 0) {
+      continue;
+    }
+
+    const cleanTeam = String(added.team ?? '').trim();
+    const cleanModel = String(added.model ?? '').trim();
+    const cleanSize = String(added.size ?? '').trim();
+    if (!cleanTeam || !cleanModel || !isValidReceptionVersion(added.version) || !cleanSize) {
+      return {
+        ok: false,
+        error: `Completa equipo, modelo/jugador, versión y talla en cada franela agregada con cantidad > 0 (franela agregada #${j + 1}).`,
+        state,
+      };
+    }
+
+    const effectiveSalePrice =
+      typeof added.salePrice === 'number' &&
+      Number.isFinite(added.salePrice) &&
+      added.salePrice > 0
+        ? round2(added.salePrice)
+        : undefined;
+
+    resolvedAddedLines.push({
+      team: cleanTeam,
+      model: cleanModel,
+      version: added.version.trim() as JerseyVersion,
+      size: cleanSize,
+      receivedQty: qty,
+      salePrice: effectiveSalePrice,
+    });
+  }
+
+  const allocation = calculateReceptionAllocation({
+    batch: targetBatch,
+    actualFreightCost,
+    existingQuantities: resolvedExistingLines.map((l) => l.receivedQty),
+    addedQuantities: resolvedAddedLines.map((l) => l.receivedQty),
+  });
+
+  if (allocation.totalReceivedUnits <= 0) {
     return {
       ok: false,
       error: 'Debes confirmar al menos 1 prenda recibida para ingresar el lote a bodega.',
@@ -2832,13 +3071,17 @@ export function receiveImportBatch(
     };
   }
 
-  const estimatedFreight =
-    targetBatch.estimatedFreightCost ?? targetBatch.totalFreightCost;
-  const freightDiff = round2(actualFreightCost - estimatedFreight);
-  const arrivedFactoryCost = round2(actualTotalFactoryCostRaw);
-  const factoryShortageUsd = round2(
-    Math.max(0, targetBatch.totalFactoryCost - arrivedFactoryCost),
-  );
+  const {
+    totalReceivedUnits,
+    addedFactoryUnitCostExact,
+    addedFactoryUnitCostDisplay,
+    factoryShortageUsd,
+    shortagePerUnitExact,
+    freightPerUnitExact,
+    freightPerUnitDisplay,
+    freightDiff,
+  } = allocation;
+
   const fundingSource = targetBatch.fundingSource ?? 'cashOnHand';
 
   if (freightDiff > 0 && freightDiff > state.cashOnHand) {
@@ -2849,10 +3092,6 @@ export function receiveImportBatch(
     };
   }
 
-  const shortagePerUnitExact = factoryShortageUsd / totalReceivedUnits;
-  const freightPerUnitExact = actualFreightCost / totalReceivedUnits;
-  const freightPerUnitDisplay = round2(freightPerUnitExact);
-
   const now = new Date().toISOString();
   const nextInventory: InventoryItem[] = state.inventory.map((item) => ({
     ...item,
@@ -2862,9 +3101,112 @@ export function receiveImportBatch(
   const updatedItems: PurchaseBatchItemRecord[] = [];
   const nextLegacyPurchases = [...state.purchases];
 
-  for (let i = 0; i < targetBatch.items.length; i++) {
-    const line = targetBatch.items[i];
-    const receivedQty = receivedCounts[i];
+  const ingestLineIntoInventory = (params: {
+    lineIdx: number;
+    team: TeamCategory;
+    model: string;
+    version: JerseyVersion;
+    size: JerseySize;
+    receivedQty: number;
+    exactLandedUnitCost: number;
+    landedUnitCostDisplay: number;
+    lineLandedTotal: number;
+    effectiveSalePrice?: number;
+  }): string => {
+    const {
+      lineIdx,
+      team,
+      model,
+      version,
+      size,
+      receivedQty,
+      exactLandedUnitCost,
+      landedUnitCostDisplay,
+      lineLandedTotal,
+      effectiveSalePrice,
+    } = params;
+
+    const normalizedModel = model.trim().toLowerCase();
+    const targetCanonicalVer = normalizeVersionDisplay(version);
+    const existingIdx = nextInventory.findIndex(
+      (item) =>
+        item.model.trim().toLowerCase() === normalizedModel &&
+        normalizeVersionDisplay(item.version) === targetCanonicalVer &&
+        item.size === size,
+    );
+
+    const fifoBatchEntry: FifoBatch = {
+      batchId: `${targetBatch.id}-line-${lineIdx}`,
+      batchName: targetBatch.referenceName,
+      entryDate: receivedDate,
+      initialQuantity: receivedQty,
+      remainingQuantity: receivedQty,
+      unitCost: exactLandedUnitCost,
+      usdtRate: targetBatch.usdtRate ?? state.exchangeRates.usdt,
+    };
+
+    let skuId: string;
+    let previousCogs: number | null = null;
+
+    if (existingIdx >= 0) {
+      const existing = nextInventory[existingIdx];
+      skuId = existing.id;
+      previousCogs = existing.cogs;
+      const updatedBatches = [
+        ...(existing.fifoBatches ?? []),
+        fifoBatchEntry,
+      ].sort((a, b) => a.entryDate.localeCompare(b.entryDate));
+      const nextStock = existing.stock + receivedQty;
+      const firstActive = updatedBatches.find((b) => b.remainingQuantity > 0);
+      nextInventory[existingIdx] = {
+        ...existing,
+        stock: nextStock,
+        fifoBatches: updatedBatches,
+        cogs: firstActive ? round2(firstActive.unitCost) : landedUnitCostDisplay,
+        salePrice: effectiveSalePrice ?? existing.salePrice,
+      };
+    } else {
+      skuId = `sku-imp-${Date.now()}-${lineIdx}-${Math.random().toString(36).slice(2, 5)}`;
+      nextInventory.unshift({
+        id: skuId,
+        team,
+        model: model.trim(),
+        version,
+        size,
+        stock: receivedQty,
+        cogs: landedUnitCostDisplay,
+        salePrice:
+          effectiveSalePrice ?? getDefaultSalePrice(version, model),
+        fifoBatches: [fifoBatchEntry],
+      });
+    }
+
+    nextLegacyPurchases.unshift({
+      id: `pur-${Date.now()}-${lineIdx}`,
+      skuId,
+      team,
+      model: model.trim(),
+      version,
+      size,
+      quantity: receivedQty,
+      unitCostWithFreight: landedUnitCostDisplay,
+      totalCost: lineLandedTotal,
+      previousCogs,
+      resultingCogs: landedUnitCostDisplay,
+      createdAt: now,
+    });
+
+    return skuId;
+  };
+
+  const substitutionAuditDetails: string[] = [];
+  const zeroedAuditDetails: string[] = [];
+  const addedAuditDetails: string[] = [];
+
+  for (let i = 0; i < resolvedExistingLines.length; i++) {
+    const resolved = resolvedExistingLines[i];
+    const line = resolved.orderedItem;
+    const receivedQty = resolved.receivedQty;
     const exactLandedUnitCost = round4(
       line.factoryUnitCost + shortagePerUnitExact + freightPerUnitExact,
     );
@@ -2872,95 +3214,103 @@ export function receiveImportBatch(
     const lineFactoryTotal = round2(receivedQty * line.factoryUnitCost);
     const lineLandedTotal = round2(receivedQty * exactLandedUnitCost);
 
-    const effectiveSalePrice = priceByIndex.has(i)
-      ? priceByIndex.get(i)!
-      : line.salePrice && line.salePrice > 0
-        ? round2(line.salePrice)
-        : undefined;
-
-    let skuId = line.skuId;
+    let skuId = resolved.wasSubstituted ? undefined : line.skuId;
 
     if (receivedQty > 0) {
-      const normalizedModel = line.model.trim().toLowerCase();
-      const targetCanonicalVer = normalizeVersionDisplay(line.version);
-      const existingIdx = nextInventory.findIndex(
-        (item) =>
-          item.model.trim().toLowerCase() === normalizedModel &&
-          normalizeVersionDisplay(item.version) === targetCanonicalVer &&
-          item.size === line.size,
+      skuId = ingestLineIntoInventory({
+        lineIdx: i,
+        team: resolved.finalTeam,
+        model: resolved.finalModel,
+        version: resolved.finalVersion,
+        size: resolved.finalSize,
+        receivedQty,
+        exactLandedUnitCost,
+        landedUnitCostDisplay,
+        lineLandedTotal,
+        effectiveSalePrice: resolved.salePrice,
+      });
+
+      if (resolved.wasSubstituted) {
+        substitutionAuditDetails.push(
+          `${line.model} (${line.team} · ${line.version} · ${line.size}) -> ${resolved.finalModel} (${resolved.finalTeam} · ${resolved.finalVersion} · ${resolved.finalSize}) x${receivedQty}`,
+        );
+      }
+    } else if (line.orderedQuantity > 0) {
+      zeroedAuditDetails.push(
+        `${line.model} (${line.version} · ${line.size}) [pedidas ${line.orderedQuantity} -> 0]`,
       );
+    }
 
-      const fifoBatchEntry: FifoBatch = {
-        batchId: `${targetBatch.id}-line-${i}`,
-        batchName: targetBatch.referenceName,
-        entryDate: receivedDate,
-        initialQuantity: receivedQty,
-        remainingQuantity: receivedQty,
-        unitCost: exactLandedUnitCost,
-        usdtRate: targetBatch.usdtRate ?? state.exchangeRates.usdt,
-      };
-
-      let previousCogs: number | null = null;
-
-      if (existingIdx >= 0) {
-        const existing = nextInventory[existingIdx];
-        skuId = existing.id;
-        previousCogs = existing.cogs;
-        const updatedBatches = [
-          ...(existing.fifoBatches ?? []),
-          fifoBatchEntry,
-        ].sort((a, b) => a.entryDate.localeCompare(b.entryDate));
-        const nextStock = existing.stock + receivedQty;
-        const firstActive = updatedBatches.find((b) => b.remainingQuantity > 0);
-        nextInventory[existingIdx] = {
-          ...existing,
-          stock: nextStock,
-          fifoBatches: updatedBatches,
-          cogs: firstActive ? round2(firstActive.unitCost) : landedUnitCostDisplay,
-          salePrice: effectiveSalePrice ?? existing.salePrice,
-        };
-      } else {
-        skuId = `sku-imp-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`;
-        nextInventory.unshift({
-          id: skuId,
+    const substitutedFrom = resolved.wasSubstituted
+      ? (line.substitutedFrom ?? {
           team: line.team,
-          model: line.model.trim(),
+          model: line.model,
           version: line.version,
           size: line.size,
-          stock: receivedQty,
-          cogs: landedUnitCostDisplay,
-          salePrice:
-            effectiveSalePrice ?? getDefaultSalePrice(line.version, line.model),
-          fifoBatches: [fifoBatchEntry],
-        });
-      }
-
-      nextLegacyPurchases.unshift({
-        id: `pur-${Date.now()}-${i}`,
-        skuId,
-        team: line.team,
-        model: line.model.trim(),
-        version: line.version,
-        size: line.size,
-        quantity: receivedQty,
-        unitCostWithFreight: landedUnitCostDisplay,
-        totalCost: lineLandedTotal,
-        previousCogs,
-        resultingCogs: landedUnitCostDisplay,
-        createdAt: now,
-      });
-    }
+        })
+      : line.substitutedFrom;
 
     updatedItems.push({
       ...line,
-      skuId,
-      ...(effectiveSalePrice ? { salePrice: effectiveSalePrice } : {}),
+      team: resolved.finalTeam,
+      model: resolved.finalModel,
+      version: resolved.finalVersion,
+      size: resolved.finalSize,
+      ...(skuId ? { skuId } : {}),
+      ...(resolved.salePrice ? { salePrice: resolved.salePrice } : {}),
       quantity: receivedQty,
       receivedQuantity: receivedQty,
       proratedFreightPerUnit: freightPerUnitDisplay,
       landedUnitCost: landedUnitCostDisplay,
       lineFactoryTotal,
       lineLandedTotal,
+      ...(substitutedFrom ? { substitutedFrom } : {}),
+    });
+  }
+
+  for (let j = 0; j < resolvedAddedLines.length; j++) {
+    const added = resolvedAddedLines[j];
+    const lineIdx = resolvedExistingLines.length + j;
+    const exactLandedUnitCost = round4(
+      addedFactoryUnitCostExact + shortagePerUnitExact + freightPerUnitExact,
+    );
+    const landedUnitCostDisplay = round2(exactLandedUnitCost);
+    const lineFactoryTotal = round2(added.receivedQty * addedFactoryUnitCostExact);
+    const lineLandedTotal = round2(added.receivedQty * exactLandedUnitCost);
+
+    const skuId = ingestLineIntoInventory({
+      lineIdx,
+      team: added.team,
+      model: added.model,
+      version: added.version,
+      size: added.size,
+      receivedQty: added.receivedQty,
+      exactLandedUnitCost,
+      landedUnitCostDisplay,
+      lineLandedTotal,
+      effectiveSalePrice: added.salePrice,
+    });
+
+    addedAuditDetails.push(
+      `${added.receivedQty}x ${added.model} (${added.team} · ${added.version} · ${added.size})`,
+    );
+
+    updatedItems.push({
+      skuId,
+      team: added.team,
+      model: added.model,
+      version: added.version,
+      size: added.size,
+      orderedQuantity: 0,
+      quantity: added.receivedQty,
+      receivedQuantity: added.receivedQty,
+      ...(added.salePrice ? { salePrice: added.salePrice } : {}),
+      factoryUnitCost: addedFactoryUnitCostDisplay,
+      proratedFreightPerUnit: freightPerUnitDisplay,
+      landedUnitCost: landedUnitCostDisplay,
+      lineFactoryTotal,
+      lineLandedTotal,
+      isAddedInReception: true,
     });
   }
 
@@ -3030,6 +3380,19 @@ export function receiveImportBatch(
     factoryShortageUsd > 0
       ? ` · faltante fábrica ${formatUSD(factoryShortageUsd)} prorrateado (+${formatUSD(round2(shortagePerUnitExact))}/ud)`
       : '';
+  const substitutionNote =
+    substitutionAuditDetails.length > 0
+      ? ` · sustitución: ${substitutionAuditDetails.join('; ')}`
+      : '';
+  const addedNote =
+    addedAuditDetails.length > 0
+      ? ` · agregada en recepción: ${addedAuditDetails.join('; ')}`
+      : '';
+  const zeroedNote =
+    (substitutionAuditDetails.length > 0 || addedAuditDetails.length > 0) &&
+    zeroedAuditDetails.length > 0
+      ? ` · en 0: ${zeroedAuditDetails.join('; ')}`
+      : '';
 
   return {
     ok: true,
@@ -3049,7 +3412,7 @@ export function receiveImportBatch(
             targetBatch.isDirectReception
               ? 'Recepción Directa EN BODEGA'
               : 'Recepción EN BODEGA'
-          }: ${targetBatch.referenceName} · ${totalReceivedUnits}/${targetBatch.orderedTotalUnits} uds · Flete real ${formatUSD(actualFreightCost)} (${adjustmentNote}${shortageNote})`,
+          }: ${targetBatch.referenceName} · ${totalReceivedUnits}/${targetBatch.orderedTotalUnits} uds · Flete real ${formatUSD(actualFreightCost)} (${adjustmentNote}${shortageNote}${substitutionNote}${addedNote}${zeroedNote})`,
           amount: freightDiff !== 0 ? -freightDiff : 0,
           createdAt: now,
         },
@@ -6563,6 +6926,9 @@ export function normalizeAppState(raw: unknown): AppState {
       movements: normalizeUniqueMovements(parsed.movements),
       ...(parsed.bulkImports
         ? { bulkImports: toArray<BulkImportRecord>(parsed.bulkImports) }
+        : {}),
+      ...(parsed.sensitiveAuditLogs
+        ? { sensitiveAuditLogs: toArray<SensitiveAuditEntry>(parsed.sensitiveAuditLogs) }
         : {}),
     };
   } catch {

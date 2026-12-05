@@ -161,6 +161,7 @@ import {
 } from './utils/notifications';
 import {
   buildPublicCatalogSnapshot,
+  commitImportBatchReceptionToFirebase,
   formatFirebaseError,
   normalizePublicCatalogToAppState,
   purgeAllDataInFirebase,
@@ -1384,43 +1385,135 @@ export default function App() {
     });
   };
 
-  const handleReceiveImportBatch = (input: ReceiveImportBatchInput) => {
+  const handleReceiveImportBatch = async (
+    input: ReceiveImportBatchInput,
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    createdBatch?: PurchaseBatchRecord;
+  }> => {
     const actorName = getActorName();
     const opKey = `recv-${input.batchId}`;
-    return runAtomicErpOperation(opKey, (current) => {
-      const res = receiveImportBatch(current, input);
-      if (!res.ok) return res;
-      const syncedState = propagateModelPhotosAfterBatchMutation(res.state, {
-        targetBatch: res.createdBatch,
-        priorState: current,
-      });
-      const stampedBatch = res.createdBatch
-        ? {
-            ...res.createdBatch,
-            userName: res.createdBatch.userName?.trim() || actorName,
-            receivedBy: actorName,
-            operatorName: actorName,
-          }
-        : undefined;
-      const stampedBatches = stampedBatch
-        ? syncedState.purchaseBatches.map((b) =>
-            b.id === stampedBatch.id ? stampedBatch : b,
-          )
-        : syncedState.purchaseBatches;
+    if (inFlightErpOpsRef.current.has(opKey)) {
       return {
-        ...res,
-        createdBatch: stampedBatch,
-        state: {
-          ...syncedState,
-          purchaseBatches: stampedBatches,
-          movements: stampLatestMovementActor(
-            syncedState.movements,
-            current.movements,
-            actorName,
-          ),
-        },
+        ok: false,
+        error: 'Recepción en curso; espera un momento para evitar duplicados.',
       };
-    });
+    }
+
+    inFlightErpOpsRef.current.add(opKey);
+    try {
+      const outcome = await commitImportBatchReceptionToFirebase({
+        batchId: input.batchId,
+        fallbackState: latestStateRef.current,
+        mutator: (current) => {
+          const res = receiveImportBatch(current, input);
+          if (!res.ok) return res;
+          const syncedState = propagateModelPhotosAfterBatchMutation(res.state, {
+            targetBatch: res.createdBatch,
+            priorState: current,
+          });
+          const stampedBatch = res.createdBatch
+            ? {
+                ...res.createdBatch,
+                userName: res.createdBatch.userName?.trim() || actorName,
+                receivedBy: actorName,
+                operatorName: actorName,
+              }
+            : undefined;
+          const stampedBatches = stampedBatch
+            ? syncedState.purchaseBatches.map((b) =>
+                b.id === stampedBatch.id ? stampedBatch : b,
+              )
+            : syncedState.purchaseBatches;
+
+          let nextAuditLogs = syncedState.sensitiveAuditLogs;
+          if (stampedBatch) {
+            const substitutedItems = stampedBatch.items.filter((it) =>
+              Boolean(it.substitutedFrom),
+            );
+            const addedItems = stampedBatch.items.filter((it) =>
+              Boolean(it.isAddedInReception),
+            );
+            if (substitutedItems.length > 0 || addedItems.length > 0) {
+              const detailSegments: string[] = [];
+              if (substitutedItems.length > 0) {
+                detailSegments.push(
+                  `Sustituciones: ${substitutedItems
+                    .map(
+                      (it) =>
+                        `${it.substitutedFrom!.model} (${it.substitutedFrom!.team} · ${it.substitutedFrom!.version} · ${it.substitutedFrom!.size}) -> ${it.model} (${it.team} · ${it.version} · ${it.size}) x${it.quantity}`,
+                    )
+                    .join('; ')}`,
+                );
+              }
+              if (addedItems.length > 0) {
+                detailSegments.push(
+                  `Agregadas en recepción: ${addedItems
+                    .map(
+                      (it) =>
+                        `${it.quantity}x ${it.model} (${it.team} · ${it.version} · ${it.size})`,
+                    )
+                    .join('; ')}`,
+                );
+              }
+              nextAuditLogs = appendAuditToLogs(syncedState.sensitiveAuditLogs, {
+                actionType: 'AJUSTE_INVENTARIO',
+                actorName,
+                actorRole: currentUser?.role ?? 'partner',
+                summary: `Ajuste en recepción de lote en tránsito (${stampedBatch.referenceName})`,
+                details: detailSegments.join(' · '),
+                amountUsd: stampedBatch.totalLandedCost,
+              });
+            }
+          }
+
+          return {
+            ...res,
+            createdBatch: stampedBatch,
+            state: {
+              ...syncedState,
+              purchaseBatches: stampedBatches,
+              ...(nextAuditLogs ? { sensitiveAuditLogs: nextAuditLogs } : {}),
+              movements: stampLatestMovementActor(
+                syncedState.movements,
+                current.movements,
+                actorName,
+              ),
+            },
+          };
+        },
+      });
+
+      if (outcome.ok && outcome.state) {
+        latestStateRef.current = outcome.state;
+        setState(outcome.state);
+        saveLocalStateBackup(outcome.state, { allowOverwriteEmpty: true });
+        setDbError(null);
+        return {
+          ok: true,
+          createdBatch: outcome.createdBatch,
+        };
+      }
+
+      if (outcome.source === 'rejected') {
+        return {
+          ok: false,
+          error: outcome.error ?? 'Recepción rechazada por validación.',
+        };
+      }
+
+      const unavailableError =
+        outcome.error ??
+        'No se pudo sincronizar la recepción puntual con Firebase RTDB. Verifica tu conexión e inténtalo de nuevo.';
+      setDbError(unavailableError);
+      return {
+        ok: false,
+        error: unavailableError,
+      };
+    } finally {
+      inFlightErpOpsRef.current.delete(opKey);
+    }
   };
 
   const handleCollectReceivable = (

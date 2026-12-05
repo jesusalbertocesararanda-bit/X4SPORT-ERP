@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInitialState } from '../data/initialState';
-import { DEFAULT_GENERAL_CONFIG, registerCapitalInjection } from './finance';
+import {
+  createImportOrder,
+  DEFAULT_GENERAL_CONFIG,
+  receiveImportBatch,
+  registerCapitalInjection,
+} from './finance';
 import {
   buildPublicCatalogSnapshot,
+  commitImportBatchReceptionToFirebase,
   ensureSilentFirebaseAuth,
   RTDB_CONFIG_PATH,
   RTDB_CUSTOMERS_PATH,
@@ -818,4 +824,199 @@ test('saveSingleCustomerProfileToFirebase actualiza únicamente el nodo del clie
     }
   }
 });
+
+test('commitImportBatchReceptionToFirebase ejecuta .update() multi-ruta puntual sin llamar .set() ni tocar ventas/clientes/lotes cerrados', async () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let setCalls = 0;
+  const updateCalls: Array<{ path: string; patch: Record<string, unknown> }> = [];
+
+  const base = createInitialState();
+  const seedWithStock = {
+    ...base,
+    inventory: [
+      {
+        id: 'sku-existing-untouched',
+        team: 'Real Madrid',
+        model: 'Real Madrid Local 25/26',
+        version: 'Fans' as const,
+        size: 'M',
+        stock: 5,
+        cogs: 10,
+        salePrice: 30,
+        fifoBatches: [
+          {
+            batchId: 'old-closed-batch',
+            batchName: 'Lote Cerrado #0',
+            entryDate: '2026-10-01',
+            initialQuantity: 5,
+            remainingQuantity: 5,
+            unitCost: 10,
+          },
+        ],
+      },
+    ],
+    purchaseBatches: [
+      {
+        id: 'closed-batch-0',
+        status: 'RECIBIDO EN BODEGA' as const,
+        fundingSource: 'cashOnHand' as const,
+        entryDate: '2026-10-01',
+        receivedDate: '2026-10-05',
+        referenceName: 'Lote Cerrado #0',
+        shippingType: 'Aéreo' as const,
+        orderedTotalUnits: 5,
+        totalUnits: 5,
+        totalFactoryCost: 40,
+        estimatedFreightCost: 10,
+        totalFreightCost: 10,
+        freightPerUnit: 2,
+        totalLandedCost: 50,
+        createdAt: '2026-10-01T00:00:00.000Z',
+        items: [],
+      },
+    ],
+  };
+
+  const orderRes = createImportOrder(seedWithStock, {
+    entryDate: '2026-11-28',
+    referenceName: 'Lote En Tránsito #1',
+    shippingType: 'Aéreo',
+    totalFreightCost: 4,
+    items: [
+      {
+        team: 'Barcelona',
+        model: 'Barcelona Local 25/26 - Yamal',
+        version: 'Player',
+        size: 'M',
+        quantity: 2,
+        factoryUnitCost: 8,
+        salePrice: 35,
+      },
+    ],
+  });
+  assert.equal(orderRes.ok, true);
+  const remoteSnapshot = orderRes.state;
+  const transitBatchId = orderRes.createdBatch!.id; // index 0 in purchaseBatches
+
+  (globalThis as { window?: unknown }).window = {
+    firebase: {
+      apps: [{}],
+      initializeApp: () => ({}),
+      app: () => ({}),
+      auth: () => ({
+        currentUser: { uid: 'uid-admin', isAnonymous: false },
+      }),
+      database: () => ({
+        ref: (path: string) => ({
+          once: async () => ({
+            exists: () => true,
+            val: () => remoteSnapshot,
+          }),
+          set: async () => {
+            setCalls += 1;
+          },
+          update: async (patch: Record<string, unknown>) => {
+            updateCalls.push({ path, patch });
+          },
+        }),
+      }),
+    },
+  };
+
+  try {
+    const outcome = await commitImportBatchReceptionToFirebase({
+      batchId: transitBatchId,
+      fallbackState: remoteSnapshot,
+      mutator: (current) => {
+        const res = receiveImportBatch(current, {
+          batchId: transitBatchId,
+          receivedDate: '2026-12-02',
+          actualFreightCost: 4, // same as estimated -> cashOnHand & funds MUST NOT be touched
+          receivedItems: [
+            {
+              itemIndex: 0,
+              receivedQuantity: 2,
+              team: 'Barcelona',
+              model: 'Barcelona Local 25/26 - Pedri',
+              version: 'Player',
+              size: 'L',
+              salePrice: 36,
+            },
+          ],
+          addedItems: [
+            {
+              team: 'Selecciones',
+              model: 'Venezuela Vinotinto 2026',
+              version: 'Fans',
+              size: 'M',
+              receivedQuantity: 1,
+              salePrice: 28,
+            },
+          ],
+        });
+        if (!res.ok) return res;
+        return {
+          ...res,
+          state: {
+            ...res.state,
+            sensitiveAuditLogs: [
+              {
+                id: 'audit-rec-1',
+                timestamp: '2026-12-02T12:00:00.000Z',
+                actionType: 'AJUSTE_INVENTARIO',
+                actorName: 'Jesús César',
+                actorRole: 'admin',
+                summary: 'Ajuste en recepción de lote en tránsito',
+                details: 'Sustitución y adición en recepción',
+                amountUsd: 30,
+              },
+              ...(res.state.sensitiveAuditLogs ?? []),
+            ],
+          },
+        };
+      },
+    });
+
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.source, 'firebase');
+    assert.equal(setCalls, 0);
+    assert.equal(updateCalls.length, 1);
+    assert.equal(updateCalls[0].path, RTDB_ERP_PATH);
+
+    const patch = updateCalls[0].patch;
+    const patchKeys = Object.keys(patch);
+
+    // Must target ONLY the transit batch at index 0, never closed-batch-0 (index 1) or whole purchaseBatches
+    assert.ok(patchKeys.includes('purchaseBatches/0'));
+    assert.equal(patchKeys.includes('purchaseBatches'), false);
+    assert.equal(patchKeys.includes('purchaseBatches/1'), false);
+
+    // Must add ONLY new SKUs under inventory/1 and inventory/2 without touching inventory/0 ('sku-existing-untouched')
+    assert.equal(patchKeys.includes('inventory'), false);
+    assert.equal(patchKeys.includes('inventory/0'), false);
+    assert.ok(patchKeys.includes('inventory/1'));
+    assert.ok(patchKeys.includes('inventory/2'));
+
+    // Must append purchases entries punctually
+    assert.ok(patchKeys.includes('purchases/0'));
+    assert.ok(patchKeys.includes('purchases/1'));
+    assert.equal(patchKeys.includes('purchases'), false);
+
+    // Must update movements & sensitiveAuditLogs, and OMIT cashOnHand, funds, sales, customers, receivables
+    assert.ok(patchKeys.includes('movements'));
+    assert.ok(patchKeys.includes('sensitiveAuditLogs'));
+    assert.equal('cashOnHand' in patch, false);
+    assert.equal('funds' in patch, false);
+    assert.equal('sales' in patch, false);
+    assert.equal('customers' in patch, false);
+    assert.equal('receivables' in patch, false);
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
 

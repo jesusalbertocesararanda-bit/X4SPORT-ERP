@@ -585,18 +585,20 @@ export function buildPurchaseVoucher(
     };
   }
 
-  const items: PurchaseVoucherItemLine[] = (batch.items ?? []).map((item) => {
-    const qty = Math.max(0, Math.floor(item.receivedQuantity ?? item.quantity ?? 0));
-    const landed = safeNonNegAmount(item.landedUnitCost);
-    return {
-      modelLabel: `${item.model} (${normalizeVersionDisplay(item.version)})`,
-      size: String(item.size),
-      quantity: qty,
-      unitCost: safeNonNegAmount(item.factoryUnitCost),
-      landedUnitCost: landed,
-      subtotal: safeNonNegAmount(qty * landed),
-    };
-  });
+  const items: PurchaseVoucherItemLine[] = (batch.items ?? [])
+    .filter((item) => Math.max(0, Math.floor(item.receivedQuantity ?? item.quantity ?? 0)) > 0)
+    .map((item) => {
+      const qty = Math.max(0, Math.floor(item.receivedQuantity ?? item.quantity ?? 0));
+      const landed = safeNonNegAmount(item.landedUnitCost);
+      return {
+        modelLabel: `${item.model} (${normalizeVersionDisplay(item.version)})`,
+        size: String(item.size),
+        quantity: qty,
+        unitCost: safeNonNegAmount(item.factoryUnitCost),
+        landedUnitCost: landed,
+        subtotal: safeNonNegAmount(qty * landed),
+      };
+    });
 
   return {
     type: 'purchase_received',

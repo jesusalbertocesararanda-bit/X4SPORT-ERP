@@ -311,6 +311,13 @@ export interface PurchaseBatchItemRecord {
   lineFactoryTotal: number;
   lineLandedTotal: number;
   imageUrl?: string;
+  substitutedFrom?: {
+    team: TeamCategory;
+    model: string;
+    version: JerseyVersion;
+    size: JerseySize;
+  };
+  isAddedInReception?: boolean;
 }
 
 export interface PurchaseBatchRecord {
