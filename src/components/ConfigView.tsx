@@ -123,7 +123,10 @@ interface ConfigViewProps {
   onUpdateAuthorizedUsers?: (
     users: AuthorizedUserRecord[],
     auditMeta?: { summary: string; details: string },
-  ) => void;
+  ) =>
+    | Promise<{ ok: boolean; error?: string }>
+    | { ok: boolean; error?: string }
+    | void;
   onDeleteAuthorizedUser?: (
     targetEmailOrId: string,
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
@@ -292,6 +295,11 @@ export function ConfigView({
   const restoreFileInputRef = useRef<HTMLInputElement | null>(null);
   const [copiedCatalogUrl, setCopiedCatalogUrl] = useState(false);
   const [savingGeneral, setSavingGeneral] = useState(false);
+  const [savingEmailJs, setSavingEmailJs] = useState(false);
+  const [emailJsFeedback, setEmailJsFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [isSavingRates, setIsSavingRates] = useState(false);
   const [ratesError, setRatesError] = useState<string | null>(null);
 
@@ -302,10 +310,12 @@ export function ConfigView({
   );
   const [newUserPhone, setNewUserPhone] = useState('');
   const [showAddUserForm, setShowAddUserForm] = useState(false);
+  const [savingNewUser, setSavingNewUser] = useState(false);
   const [resetTargetUser, setResetTargetUser] =
     useState<AuthorizedUserRecord | null>(null);
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [isResettingPassword, setIsResettingPassword] = useState(false);
   const [resetModalError, setResetModalError] = useState<string | null>(null);
   const [deleteTargetUser, setDeleteTargetUser] =
     useState<AuthorizedUserRecord | null>(null);
@@ -722,6 +732,49 @@ export function ConfigView({
     }
   };
 
+  const handleSaveEmailJsConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingEmailJs) return;
+    setEmailJsFeedback(null);
+
+    const cleanServiceId = emailJsServiceId.trim();
+    const cleanTemplateId = emailJsTemplateId.trim();
+    const cleanPublicKey = emailJsPublicKey.trim();
+    const otpEmailConfig =
+      cleanServiceId || cleanTemplateId || cleanPublicKey
+        ? {
+            serviceId: cleanServiceId,
+            templateId: cleanTemplateId,
+            publicKey: cleanPublicKey,
+          }
+        : undefined;
+
+    const nextConfig: GeneralConfig = {
+      matrixParams: generalConfig.matrixParams,
+      alertThresholds: generalConfig.alertThresholds,
+      brandIdentity: generalConfig.brandIdentity,
+      ...(otpEmailConfig ? { otpEmailConfig } : {}),
+      updatedAt: new Date().toISOString(),
+      updatedBy: currentUser?.email ?? MAIN_ADMIN_EMAIL,
+    };
+
+    setSavingEmailJs(true);
+    try {
+      await onSaveGeneralConfig(nextConfig);
+      setEmailJsFeedback({
+        type: 'success',
+        text: 'Ajustes de EmailJS (OTP) sincronizados en configuracion/general.',
+      });
+    } catch {
+      setEmailJsFeedback({
+        type: 'error',
+        text: 'Se guardó respaldo local, pero hubo un error al sincronizar configuracion/general en Firebase.',
+      });
+    } finally {
+      setSavingEmailJs(false);
+    }
+  };
+
   const handleRestoreDefaultConfig = () => {
     const def = DEFAULT_GENERAL_CONFIG;
     setCommissionPct(String(def.matrixParams.commissionPct));
@@ -935,8 +988,9 @@ export function ConfigView({
     }
   };
 
-  const handleAddAuthorizedUser = (e: React.FormEvent) => {
+  const handleAddAuthorizedUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingNewUser) return;
     setFeedback(null);
 
     const cleanEmail = newUserEmail.trim().toLowerCase();
@@ -979,22 +1033,38 @@ export function ConfigView({
     };
 
     const updated = [...currentUsers, newUser];
-    if (onUpdateAuthorizedUsers) {
-      onUpdateAuthorizedUsers(updated, {
-        summary: `Usuario agregado en Configuración (${cleanName})`,
-        details: `Nuevo acceso: ${cleanEmail} (${newUserRole === 'admin' ? 'Admin' : 'Socio'}) · Activación OTP pendiente`,
-      });
-    }
+    setSavingNewUser(true);
+    try {
+      if (onUpdateAuthorizedUsers) {
+        const res = await Promise.resolve(
+          onUpdateAuthorizedUsers(updated, {
+            summary: `Usuario agregado en Configuración (${cleanName})`,
+            details: `Nuevo acceso: ${cleanEmail} (${newUserRole === 'admin' ? 'Admin' : 'Socio'}) · Activación OTP pendiente`,
+          }),
+        );
+        if (res && res.ok === false) {
+          setFeedback({
+            type: 'error',
+            text:
+              res.error ??
+              'No se pudo guardar el nuevo usuario en Firebase Realtime Database.',
+          });
+          return;
+        }
+      }
 
-    setNewUserName('');
-    setNewUserEmail('');
-    setNewUserPhone('');
-    setNewUserRole('partner');
-    setShowAddUserForm(false);
-    setFeedback({
-      type: 'success',
-      text: `Usuario "${cleanName}" pre-registrado exitosamente. Al iniciar sesión por primera vez, el sistema le pedirá verificar su correo con código OTP y definir su contraseña personal.`,
-    });
+      setNewUserName('');
+      setNewUserEmail('');
+      setNewUserPhone('');
+      setNewUserRole('partner');
+      setShowAddUserForm(false);
+      setFeedback({
+        type: 'success',
+        text: `Usuario "${cleanName}" pre-registrado y sincronizado en Firebase. Al iniciar sesión por primera vez, el sistema le pedirá verificar su correo con código OTP y definir su contraseña personal.`,
+      });
+    } finally {
+      setSavingNewUser(false);
+    }
   };
 
   const handleOpenDeleteUserModal = (userRecord: AuthorizedUserRecord) => {
@@ -1040,7 +1110,13 @@ export function ConfigView({
         ok = res.ok;
         errMsg = res.error;
         if (res.ok && res.updatedUsers && onUpdateAuthorizedUsers) {
-          onUpdateAuthorizedUsers(res.updatedUsers);
+          const syncRes = await Promise.resolve(
+            onUpdateAuthorizedUsers(res.updatedUsers),
+          );
+          if (syncRes && syncRes.ok === false) {
+            ok = false;
+            errMsg = syncRes.error;
+          }
         }
       }
 
@@ -1120,7 +1196,13 @@ export function ConfigView({
         ok = res.ok;
         errMsg = res.error;
         if (res.ok && res.updatedUsers && onUpdateAuthorizedUsers) {
-          onUpdateAuthorizedUsers(res.updatedUsers);
+          const syncRes = await Promise.resolve(
+            onUpdateAuthorizedUsers(res.updatedUsers),
+          );
+          if (syncRes && syncRes.ok === false) {
+            ok = false;
+            errMsg = syncRes.error;
+          }
         }
       }
 
@@ -1153,15 +1235,16 @@ export function ConfigView({
   };
 
   const handleCloseResetPasswordModal = () => {
+    if (isResettingPassword) return;
     setResetTargetUser(null);
     setResetNewPassword('');
     setResetConfirmPassword('');
     setResetModalError(null);
   };
 
-  const handleSubmitAdminResetPassword = (e: React.FormEvent) => {
+  const handleSubmitAdminResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetTargetUser) return;
+    if (!resetTargetUser || isResettingPassword) return;
     setResetModalError(null);
 
     if (!resetNewPassword.trim() || resetNewPassword.trim().length < 4) {
@@ -1190,20 +1273,37 @@ export function ConfigView({
       return;
     }
 
-    if (onUpdateAuthorizedUsers) {
-      onUpdateAuthorizedUsers(result.updatedUsers, {
-        summary: `Contraseña reiniciada por administrador (${resetTargetUser.name})`,
-        details: `Cuenta: ${resetTargetUser.email} -> Nueva contraseña asignada`,
-      });
-    }
-
     const updatedName = resetTargetUser.name;
     const updatedEmail = resetTargetUser.email;
-    handleCloseResetPasswordModal();
-    setFeedback({
-      type: 'success',
-      text: `Contraseña asignada y sincronizada en Firebase para ${updatedName} (${updatedEmail}).`,
-    });
+    setIsResettingPassword(true);
+    try {
+      if (onUpdateAuthorizedUsers) {
+        const syncRes = await Promise.resolve(
+          onUpdateAuthorizedUsers(result.updatedUsers, {
+            summary: `Contraseña reiniciada por administrador (${updatedName})`,
+            details: `Cuenta: ${updatedEmail} -> Nueva contraseña asignada`,
+          }),
+        );
+        if (syncRes && syncRes.ok === false) {
+          setResetModalError(
+            syncRes.error ??
+              'No se pudo guardar la contraseña en Firebase Realtime Database.',
+          );
+          return;
+        }
+      }
+
+      setResetTargetUser(null);
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+      setResetModalError(null);
+      setFeedback({
+        type: 'success',
+        text: `Contraseña asignada y sincronizada en Firebase para ${updatedName} (${updatedEmail}).`,
+      });
+    } finally {
+      setIsResettingPassword(false);
+    }
   };
 
   return (
@@ -1218,8 +1318,23 @@ export function ConfigView({
               Configuración General del ERP
             </h1>
             <p className="mt-1 text-xs sm:text-sm text-slate-400">
-              Sincronizado en tiempo real con Firebase (<span className="font-mono text-slate-300">configuracion/general</span>) · Administrador:{' '}
-              <span className="font-medium text-white">{MAIN_ADMIN_EMAIL}</span>
+              {activeSection === 'usuarios-seguridad' ? (
+                <>
+                  Usuarios sincronizados en tiempo real con Firebase (
+                  <span className="font-mono text-slate-300">
+                    x4sport/erpState/authorizedUsers
+                  </span>
+                  ) · Administrador:{' '}
+                  <span className="font-medium text-white">{MAIN_ADMIN_EMAIL}</span>
+                </>
+              ) : (
+                <>
+                  Sincronizado en tiempo real con Firebase (
+                  <span className="font-mono text-slate-300">configuracion/general</span>
+                  ) · Administrador:{' '}
+                  <span className="font-medium text-white">{MAIN_ADMIN_EMAIL}</span>
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -1290,8 +1405,8 @@ export function ConfigView({
         </div>
       )}
 
-      {/* Formulario Maestro: Matriz de 4 Capas + Umbrales de Alertas + Identidad de Factura JPG + EmailJS */}
-      {(showMatrizAlertas || showMarcaCatalogo || showUsuariosSeguridad) && (
+      {/* Formulario Maestro: Matriz de 4 Capas + Umbrales de Alertas + Identidad de Factura JPG */}
+      {(showMatrizAlertas || showMarcaCatalogo) && (
       <form onSubmit={handleSaveGeneralParameters} className="space-y-6">
         {showMatrizAlertas && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -1844,93 +1959,6 @@ export function ConfigView({
         </section>
         )}
 
-        {/* 4. Envío de Códigos OTP por Correo (EmailJS) — Solo Administrador Principal */}
-        {showUsuariosSeguridad && canAccessConfiguration(currentUser) && (
-          <section
-            data-testid="config-emailjs-section"
-            className="space-y-4 rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6"
-          >
-            <div>
-              <h2 className="flex items-center gap-2 font-display text-base font-semibold text-white">
-                <Mail className="h-4 w-4 text-blue-400" aria-hidden="true" />
-                Envío de Códigos OTP por Correo (EmailJS)
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-400">
-                Configura tu cuenta gratuita de EmailJS para enviar códigos OTP de 6 dígitos en producción sin exponerlos en pantalla. Variables enviadas en la plantilla:{' '}
-                <code className="font-mono text-[11px] text-blue-300">
-                  {'{{to_email}}'}
-                </code>
-                ,{' '}
-                <code className="font-mono text-[11px] text-blue-300">
-                  {'{{to_name}}'}
-                </code>
-                ,{' '}
-                <code className="font-mono text-[11px] text-blue-300">
-                  {'{{otp_code}}'}
-                </code>{' '}
-                y{' '}
-                <code className="font-mono text-[11px] text-blue-300">
-                  {'{{app_name}}'}
-                </code>
-                .
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label
-                  htmlFor="cfg-emailjs-service-id"
-                  className="block text-xs font-medium text-slate-300"
-                >
-                  Service ID
-                </label>
-                <input
-                  id="cfg-emailjs-service-id"
-                  type="text"
-                  value={emailJsServiceId}
-                  onChange={(e) => setEmailJsServiceId(e.target.value)}
-                  placeholder="service_xxxxxxx"
-                  className="font-mono mt-1 w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="cfg-emailjs-template-id"
-                  className="block text-xs font-medium text-slate-300"
-                >
-                  Template ID
-                </label>
-                <input
-                  id="cfg-emailjs-template-id"
-                  type="text"
-                  value={emailJsTemplateId}
-                  onChange={(e) => setEmailJsTemplateId(e.target.value)}
-                  placeholder="template_xxxxxxx"
-                  className="font-mono mt-1 w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="cfg-emailjs-public-key"
-                  className="block text-xs font-medium text-slate-300"
-                >
-                  Public Key
-                </label>
-                <input
-                  id="cfg-emailjs-public-key"
-                  type="text"
-                  value={emailJsPublicKey}
-                  onChange={(e) => setEmailJsPublicKey(e.target.value)}
-                  placeholder="Tu Public Key de EmailJS"
-                  className="font-mono mt-1 w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
-                />
-              </div>
-            </div>
-
-          </section>
-        )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0D1526] px-5 py-4">
           <span className="text-[11px] text-slate-400">
@@ -1993,7 +2021,7 @@ export function ConfigView({
 
         {showAddUserForm && (
           <form
-            onSubmit={handleAddAuthorizedUser}
+            onSubmit={(e) => void handleAddAuthorizedUser(e)}
             className="rounded-xl border border-blue-500/30 bg-[#070D19] p-4 space-y-3"
           >
             <h3 className="text-xs font-bold text-white flex items-center gap-2">
@@ -2059,10 +2087,11 @@ export function ConfigView({
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="submit"
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 transition-colors shadow-sm"
+                disabled={savingNewUser}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 transition-colors shadow-sm disabled:opacity-60"
               >
                 <UserCheck className="h-3.5 w-3.5" />
-                <span>Guardar Pre-registro</span>
+                <span>{savingNewUser ? 'Guardando...' : 'Guardar Pre-registro'}</span>
               </button>
             </div>
           </form>
@@ -2272,6 +2301,129 @@ export function ConfigView({
           </div>
         )}
       </section>
+
+      {/* Envío de Códigos OTP por Correo (EmailJS) — Formulario aislado en configuracion/general */}
+      {canAccessConfiguration(currentUser) && (
+        <form onSubmit={(e) => void handleSaveEmailJsConfig(e)}>
+          <section
+            data-testid="config-emailjs-section"
+            className="space-y-4 rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6"
+          >
+            <div>
+              <h2 className="flex items-center gap-2 font-display text-base font-semibold text-white">
+                <Mail className="h-4 w-4 text-blue-400" aria-hidden="true" />
+                Envío de Códigos OTP por Correo (EmailJS)
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Configura tu cuenta gratuita de EmailJS para enviar códigos OTP de 6 dígitos en producción sin exponerlos en pantalla. Variables enviadas en la plantilla:{' '}
+                <code className="font-mono text-[11px] text-blue-300">
+                  {'{{to_email}}'}
+                </code>
+                ,{' '}
+                <code className="font-mono text-[11px] text-blue-300">
+                  {'{{to_name}}'}
+                </code>
+                ,{' '}
+                <code className="font-mono text-[11px] text-blue-300">
+                  {'{{otp_code}}'}
+                </code>{' '}
+                y{' '}
+                <code className="font-mono text-[11px] text-blue-300">
+                  {'{{app_name}}'}
+                </code>
+                .
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label
+                  htmlFor="cfg-emailjs-service-id"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Service ID
+                </label>
+                <input
+                  id="cfg-emailjs-service-id"
+                  type="text"
+                  value={emailJsServiceId}
+                  onChange={(e) => setEmailJsServiceId(e.target.value)}
+                  placeholder="service_xxxxxxx"
+                  className="font-mono mt-1 w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cfg-emailjs-template-id"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Template ID
+                </label>
+                <input
+                  id="cfg-emailjs-template-id"
+                  type="text"
+                  value={emailJsTemplateId}
+                  onChange={(e) => setEmailJsTemplateId(e.target.value)}
+                  placeholder="template_xxxxxxx"
+                  className="font-mono mt-1 w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cfg-emailjs-public-key"
+                  className="block text-xs font-medium text-slate-300"
+                >
+                  Public Key
+                </label>
+                <input
+                  id="cfg-emailjs-public-key"
+                  type="text"
+                  value={emailJsPublicKey}
+                  onChange={(e) => setEmailJsPublicKey(e.target.value)}
+                  placeholder="Tu Public Key de EmailJS"
+                  className="font-mono mt-1 w-full min-h-[40px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-1.5 text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {emailJsFeedback && (
+              <div
+                role="status"
+                data-testid="emailjs-feedback"
+                className={`flex items-start gap-2 rounded-lg px-3 py-2 text-xs font-medium ${
+                  emailJsFeedback.type === 'error'
+                    ? 'border border-red-500/35 bg-red-500/10 text-red-200'
+                    : 'border border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                }`}
+              >
+                {emailJsFeedback.type === 'success' ? (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>{emailJsFeedback.text}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3">
+              <span className="text-[11px] text-slate-400">
+                Guarda únicamente los ajustes de EmailJS en <span className="font-mono text-slate-300">configuracion/general</span> sin afectar usuarios.
+              </span>
+              <button
+                type="submit"
+                data-testid="btn-save-emailjs-config"
+                disabled={savingEmailJs}
+                className="inline-flex min-h-[38px] items-center gap-2 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-500 disabled:opacity-60"
+              >
+                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                {savingEmailJs ? 'Guardando...' : 'Guardar Ajustes EmailJS'}
+              </button>
+            </div>
+          </section>
+        </form>
+      )}
       </>
       )}
 
@@ -3053,15 +3205,16 @@ export function ConfigView({
               <button
                 type="button"
                 onClick={handleCloseResetPasswordModal}
+                disabled={isResettingPassword}
                 aria-label="Cerrar modal de reinicio"
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-50"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
             <form
-              onSubmit={handleSubmitAdminResetPassword}
+              onSubmit={(e) => void handleSubmitAdminResetPassword(e)}
               className="mt-4 space-y-4"
             >
               {resetModalError && (
@@ -3131,17 +3284,21 @@ export function ConfigView({
                 <button
                   type="button"
                   onClick={handleCloseResetPasswordModal}
-                  className="min-h-[40px] rounded-xl border border-slate-700 bg-[#0D1526] px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
+                  disabled={isResettingPassword}
+                  className="min-h-[40px] rounded-xl border border-slate-700 bg-[#0D1526] px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   data-testid="btn-submit-admin-reset-password"
-                  className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-500"
+                  disabled={isResettingPassword}
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-500 disabled:opacity-60"
                 >
                   <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Guardar contraseña</span>
+                  <span>
+                    {isResettingPassword ? 'Guardando...' : 'Guardar contraseña'}
+                  </span>
                 </button>
               </div>
             </form>

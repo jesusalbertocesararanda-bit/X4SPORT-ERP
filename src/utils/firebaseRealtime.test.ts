@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInitialState } from '../data/initialState';
+import { MAIN_ADMIN_EMAIL } from './auth';
 import {
   createImportOrder,
   DEFAULT_GENERAL_CONFIG,
@@ -10,11 +11,14 @@ import {
 import {
   buildPublicCatalogSnapshot,
   commitImportBatchReceptionToFirebase,
+  deleteSingleAuthorizedUserFromFirebase,
   ensureSilentFirebaseAuth,
+  RTDB_AUTHORIZED_USERS_PATH,
   RTDB_CONFIG_PATH,
   RTDB_CUSTOMERS_PATH,
   RTDB_ERP_PATH,
   RTDB_PUBLIC_CATALOG_PATH,
+  saveSingleAuthorizedUserToFirebase,
   saveSingleCustomerProfileToFirebase,
   subscribeErpState,
   subscribePublicCatalog,
@@ -1018,5 +1022,273 @@ test('commitImportBatchReceptionToFirebase ejecuta .update() multi-ruta puntual 
     }
   }
 });
+
+test('saveSingleAuthorizedUserToFirebase actualiza o crea únicamente el nodo del usuario sin tocar configuracion/general ni sobrescribir otros usuarios/admins', async () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let setCalls = 0;
+  let touchedConfigPath = false;
+  let touchedErpRoot = false;
+  const updatedCalls: Array<{ path: string; payload: Record<string, unknown> }> = [];
+
+  const remoteUsers = [
+    {
+      id: 'user-jesus-admin',
+      email: MAIN_ADMIN_EMAIL,
+      name: 'Jesús César',
+      role: 'admin',
+      firstLoginPending: false,
+      createdAt: '2026-11-01T00:00:00.000Z',
+    },
+    {
+      id: 'user-josue-partner',
+      email: 'josue.socio@x4sport.app',
+      name: 'Josué Gómez',
+      role: 'partner',
+      passwordHash: 'hash-anterior',
+      firstLoginPending: false,
+      createdAt: '2026-11-01T00:00:00.000Z',
+    },
+  ];
+
+  (globalThis as { window?: unknown }).window = {
+    firebase: {
+      apps: [{}],
+      initializeApp: () => ({}),
+      app: () => ({}),
+      auth: () => ({
+        currentUser: { uid: 'uid-admin', isAnonymous: false },
+      }),
+      database: () => ({
+        ref: (path: string) => ({
+          once: async () => ({
+            exists: () => true,
+            val: () => remoteUsers,
+          }),
+          set: async () => {
+            setCalls += 1;
+          },
+          update: async (payload: Record<string, unknown>) => {
+            if (path === RTDB_CONFIG_PATH) touchedConfigPath = true;
+            if (path === RTDB_ERP_PATH) touchedErpRoot = true;
+            updatedCalls.push({ path, payload });
+          },
+        }),
+      }),
+    },
+  };
+
+  try {
+    // 1. Edición puntual de correo + reactivación OTP de usuario existente (índice 1)
+    const editOutcome = await saveSingleAuthorizedUserToFirebase(
+      {
+        id: 'user-josue-partner',
+        email: 'josue.real@gmail.com',
+        name: 'Josué Gómez',
+        role: 'partner',
+        firstLoginPending: true,
+        createdAt: '2026-11-01T00:00:00.000Z',
+      },
+      { oldEmail: 'josue.socio@x4sport.app' },
+    );
+
+    assert.equal(editOutcome.targetKey, '1');
+    assert.equal(editOutcome.targetPath, `${RTDB_AUTHORIZED_USERS_PATH}/1`);
+    assert.equal(setCalls, 0);
+    assert.equal(touchedConfigPath, false);
+    assert.equal(touchedErpRoot, false);
+    assert.equal(updatedCalls.length, 1);
+    assert.equal(updatedCalls[0].path, `${RTDB_AUTHORIZED_USERS_PATH}/1`);
+    assert.equal(updatedCalls[0].payload.email, 'josue.real@gmail.com');
+    assert.equal(updatedCalls[0].payload.firstLoginPending, true);
+    assert.equal(updatedCalls[0].payload.passwordHash, null);
+
+    // 2. Creación de un nuevo usuario sin tocar la colección raíz ni los admins previos
+    const createOutcome = await saveSingleAuthorizedUserToFirebase({
+      id: 'user-carlos-123',
+      email: 'carlos@x4sport.app',
+      name: 'Carlos Mendoza',
+      role: 'partner',
+      firstLoginPending: true,
+      createdAt: '2026-12-05T10:00:00.000Z',
+    });
+
+    assert.equal(createOutcome.targetKey, 'user-carlos-123');
+    assert.equal(
+      createOutcome.targetPath,
+      `${RTDB_AUTHORIZED_USERS_PATH}/user-carlos-123`,
+    );
+    assert.equal(setCalls, 0);
+    assert.equal(touchedConfigPath, false);
+    assert.equal(touchedErpRoot, false);
+    assert.equal(updatedCalls.length, 2);
+    assert.equal(
+      updatedCalls[1].path,
+      `${RTDB_AUTHORIZED_USERS_PATH}/user-carlos-123`,
+    );
+    assert.equal(updatedCalls[1].payload.email, 'carlos@x4sport.app');
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
+test('saveSingleAuthorizedUserToFirebase inicializa authorizedUsers preservando al Administrador Principal cuando RTDB está vacío', async () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let setCalls = 0;
+  let touchedConfigPath = false;
+  const updatedCalls: Array<{ path: string; payload: Record<string, unknown> }> = [];
+
+  (globalThis as { window?: unknown }).window = {
+    firebase: {
+      apps: [{}],
+      initializeApp: () => ({}),
+      app: () => ({}),
+      auth: () => ({
+        currentUser: { uid: 'uid-admin', isAnonymous: false },
+      }),
+      database: () => ({
+        ref: (path: string) => ({
+          once: async () => ({
+            exists: () => false,
+            val: () => null,
+          }),
+          set: async () => {
+            setCalls += 1;
+          },
+          update: async (payload: Record<string, unknown>) => {
+            if (path === RTDB_CONFIG_PATH) touchedConfigPath = true;
+            updatedCalls.push({ path, payload });
+          },
+        }),
+      }),
+    },
+  };
+
+  try {
+    await saveSingleAuthorizedUserToFirebase({
+      id: 'user-nuevo-1',
+      email: 'nuevo.colaborador@gmail.com',
+      name: 'Nuevo Colaborador',
+      role: 'partner',
+      firstLoginPending: true,
+      createdAt: '2026-12-05T10:00:00.000Z',
+    });
+
+    assert.equal(setCalls, 0);
+    assert.equal(touchedConfigPath, false);
+    assert.equal(updatedCalls.length, 1);
+    assert.equal(updatedCalls[0].path, RTDB_AUTHORIZED_USERS_PATH);
+
+    const patchValues = Object.values(updatedCalls[0].payload) as Array<{
+      email?: string;
+    }>;
+    assert.ok(
+      patchValues.some((u) => u.email === MAIN_ADMIN_EMAIL),
+      'Debe preservar al Administrador Principal en la inicialización',
+    );
+    assert.ok(
+      patchValues.some((u) => u.email === 'nuevo.colaborador@gmail.com'),
+      'Debe incluir al usuario recién creado',
+    );
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
+test('deleteSingleAuthorizedUserFromFirebase elimina únicamente el nodo objetivo y protege al Administrador Principal', async () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let setCalls = 0;
+  let touchedConfigPath = false;
+  const updatedCalls: Array<{ path: string; payload: Record<string, unknown> }> = [];
+
+  (globalThis as { window?: unknown }).window = {
+    firebase: {
+      apps: [{}],
+      initializeApp: () => ({}),
+      app: () => ({}),
+      auth: () => ({
+        currentUser: { uid: 'uid-admin', isAnonymous: false },
+      }),
+      database: () => ({
+        ref: (path: string) => ({
+          once: async () => ({
+            exists: () => true,
+            val: () => ({
+              'user-jesus-admin': {
+                id: 'user-jesus-admin',
+                email: MAIN_ADMIN_EMAIL,
+                name: 'Jesús César',
+                role: 'admin',
+              },
+              'user-temp-1': {
+                id: 'user-temp-1',
+                email: 'temporal@x4sport.app',
+                name: 'Usuario Temporal',
+                role: 'partner',
+              },
+            }),
+          }),
+          set: async () => {
+            setCalls += 1;
+          },
+          update: async (payload: Record<string, unknown>) => {
+            if (path === RTDB_CONFIG_PATH) touchedConfigPath = true;
+            updatedCalls.push({ path, payload });
+          },
+        }),
+      }),
+    },
+  };
+
+  try {
+    await assert.rejects(
+      () =>
+        deleteSingleAuthorizedUserFromFirebase({
+          targetUser: {
+            id: 'user-jesus-admin',
+            email: MAIN_ADMIN_EMAIL,
+            name: 'Jesús César',
+            role: 'admin',
+            firstLoginPending: false,
+            createdAt: '2026-11-01T00:00:00.000Z',
+          },
+        }),
+      /Administrador Principal/,
+    );
+    assert.equal(updatedCalls.length, 0);
+
+    const outcome = await deleteSingleAuthorizedUserFromFirebase({
+      targetUser: {
+        id: 'user-temp-1',
+        email: 'temporal@x4sport.app',
+        name: 'Usuario Temporal',
+        role: 'partner',
+        firstLoginPending: true,
+        createdAt: '2026-12-05T00:00:00.000Z',
+      },
+    });
+
+    assert.equal(setCalls, 0);
+    assert.equal(touchedConfigPath, false);
+    assert.equal(outcome.deletedKey, 'user-temp-1');
+    assert.equal(updatedCalls.length, 1);
+    assert.equal(updatedCalls[0].path, RTDB_AUTHORIZED_USERS_PATH);
+    assert.deepEqual(updatedCalls[0].payload, { 'user-temp-1': null });
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
 
 

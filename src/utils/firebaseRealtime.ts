@@ -5,6 +5,7 @@ import {
 } from '../data/initialState';
 import type {
   AppState,
+  AuthorizedUserRecord,
   CustomerProfile,
   ExchangeRates,
   GeneralConfig,
@@ -17,6 +18,11 @@ import type {
   ShippingType,
   TeamCategory,
 } from '../types/erp';
+import {
+  getMergedAuthorizedUsers,
+  isMainAdminEmail,
+  MAIN_ADMIN_EMAIL,
+} from './auth';
 import {
   normalizeCustomerText,
   normalizePhoneDigits,
@@ -46,6 +52,7 @@ export const firebaseConfig = {
 } as const;
 
 export const RTDB_ERP_PATH = 'x4sport/erpState';
+export const RTDB_AUTHORIZED_USERS_PATH = `${RTDB_ERP_PATH}/authorizedUsers`;
 export const RTDB_CUSTOMERS_PATH = `${RTDB_ERP_PATH}/customers`;
 export const RTDB_PUBLIC_CATALOG_PATH = 'x4sport/publicCatalog';
 export const RTDB_CONFIG_PATH = 'configuracion/general';
@@ -965,6 +972,255 @@ export async function saveSingleCustomerProfileToFirebase(
 
   await db.ref(targetPath).update(patchPayload);
   return { targetKey, targetPath };
+}
+
+function findAuthorizedUserKeyInRemoteMap(
+  rawUsers: unknown,
+  target: { id?: string; email?: string; oldEmail?: string },
+): string | null {
+  if (!rawUsers || typeof rawUsers !== 'object') return null;
+  const entries = Array.isArray(rawUsers)
+    ? rawUsers.map((val, idx) => [String(idx), val] as const)
+    : Object.entries(rawUsers as Record<string, unknown>);
+
+  const targetId = target.id?.trim();
+  const targetEmails = new Set(
+    [target.oldEmail ?? '', target.email ?? '']
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean),
+  );
+
+  // Pass 1: exact ID match
+  if (targetId) {
+    for (const [key, val] of entries) {
+      if (!val || typeof val !== 'object') continue;
+      const item = val as Partial<AuthorizedUserRecord>;
+      if (item.id && item.id === targetId) {
+        return key;
+      }
+    }
+  }
+
+  // Pass 2: case-insensitive email / oldEmail match
+  if (targetEmails.size > 0) {
+    for (const [key, val] of entries) {
+      if (!val || typeof val !== 'object') continue;
+      const item = val as Partial<AuthorizedUserRecord>;
+      if (
+        typeof item.email === 'string' &&
+        targetEmails.has(item.email.trim().toLowerCase())
+      ) {
+        return key;
+      }
+    }
+  }
+
+  return null;
+}
+
+function buildAuthorizedUserRtdbPayload(
+  user: AuthorizedUserRecord,
+): Record<string, unknown> {
+  const cleanEmail = user.email.trim().toLowerCase();
+  return sanitizeForFirebase({
+    id: user.id,
+    email: cleanEmail,
+    name: user.name.trim(),
+    role: user.role,
+    title:
+      user.title?.trim() ||
+      (user.role === 'admin' ? 'Administrador Principal' : 'Socio Operativo'),
+    phone: user.phone?.trim() || null,
+    passwordHash: user.passwordHash?.trim() || null,
+    password: user.password?.trim() || null,
+    firstLoginPending: Boolean(user.firstLoginPending),
+    avatarBg:
+      user.avatarBg ||
+      (user.role === 'admin' ? 'bg-blue-600' : 'bg-emerald-600'),
+    createdAt: user.createdAt || new Date().toISOString(),
+  }) as Record<string, unknown>;
+}
+
+/**
+ * Crea o actualiza únicamente el nodo específico de un usuario bajo
+ * `x4sport/erpState/authorizedUsers/<key>` sin sobrescribir la colección completa,
+ * sin eliminar administradores existentes y sin tocar `configuracion/general`.
+ */
+export async function saveSingleAuthorizedUserToFirebase(
+  user: AuthorizedUserRecord,
+  options?: {
+    oldEmail?: string;
+    fallbackUsers?: AuthorizedUserRecord[];
+  },
+): Promise<{ targetKey: string; targetPath: string }> {
+  const cleanEmail = user.email.trim().toLowerCase();
+  if (!cleanEmail) {
+    throw new Error('El correo electrónico del usuario es obligatorio.');
+  }
+  if (!user.name.trim()) {
+    throw new Error('El nombre del usuario es obligatorio.');
+  }
+  if (
+    options?.oldEmail &&
+    isMainAdminEmail(options.oldEmail) &&
+    cleanEmail !== MAIN_ADMIN_EMAIL
+  ) {
+    throw new Error(
+      `La cuenta principal (${MAIN_ADMIN_EMAIL}) no puede cambiar su correo raíz de recuperación.`,
+    );
+  }
+
+  await ensureSilentFirebaseAuth();
+  const db = getFirebaseDatabase();
+  const usersRef = db.ref(RTDB_AUTHORIZED_USERS_PATH);
+
+  let rawUsers: unknown = null;
+  if (typeof usersRef.once === 'function') {
+    const snap = await usersRef.once('value');
+    rawUsers = snap.exists() ? snap.val() : null;
+  }
+
+  const remoteEntries =
+    rawUsers && typeof rawUsers === 'object'
+      ? (Array.isArray(rawUsers)
+          ? rawUsers
+          : Object.values(rawUsers as Record<string, unknown>)
+        ).filter(
+          (item): item is Partial<AuthorizedUserRecord> =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof (item as Partial<AuthorizedUserRecord>).email === 'string',
+            ),
+        )
+      : [];
+
+  const normalizedUser: AuthorizedUserRecord = {
+    ...user,
+    email: cleanEmail,
+    name: user.name.trim(),
+  };
+  const safeFallbackKey = normalizedUser.id.replace(/[.#$/[\]]/g, '_');
+  const userPayload = buildAuthorizedUserRtdbPayload(normalizedUser);
+
+  if (remoteEntries.length === 0) {
+    const mergedBaseline = getMergedAuthorizedUsers(options?.fallbackUsers);
+    const seedPatch: Record<string, unknown> = {};
+    let replacedTarget = false;
+    const oldLower = options?.oldEmail?.trim().toLowerCase();
+
+    for (const existing of mergedBaseline) {
+      const existingLower = existing.email.trim().toLowerCase();
+      const isMatch =
+        existing.id === normalizedUser.id ||
+        existingLower === cleanEmail ||
+        (Boolean(oldLower) && existingLower === oldLower);
+      const recordToWrite = isMatch ? normalizedUser : existing;
+      if (isMatch) replacedTarget = true;
+      const key = recordToWrite.id.replace(/[.#$/[\]]/g, '_');
+      seedPatch[key] = buildAuthorizedUserRtdbPayload(recordToWrite);
+    }
+
+    if (!replacedTarget) {
+      seedPatch[safeFallbackKey] = userPayload;
+    }
+
+    await usersRef.update(seedPatch);
+    return {
+      targetKey: safeFallbackKey,
+      targetPath: `${RTDB_AUTHORIZED_USERS_PATH}/${safeFallbackKey}`,
+    };
+  }
+
+  const matchedKey = findAuthorizedUserKeyInRemoteMap(rawUsers, {
+    id: normalizedUser.id,
+    email: cleanEmail,
+    oldEmail: options?.oldEmail,
+  });
+  const targetKey = matchedKey ?? safeFallbackKey;
+  const targetPath = `${RTDB_AUTHORIZED_USERS_PATH}/${targetKey}`;
+
+  await db.ref(targetPath).update(userPayload);
+  return { targetKey, targetPath };
+}
+
+/**
+ * Elimina únicamente el nodo del usuario específico bajo
+ * `x4sport/erpState/authorizedUsers/<key>` protegiendo al Administrador Principal
+ * y sin tocar `configuracion/general` ni el resto de la colección.
+ */
+export async function deleteSingleAuthorizedUserFromFirebase(params: {
+  targetUser: AuthorizedUserRecord;
+  remainingFallbackUsers?: AuthorizedUserRecord[];
+}): Promise<{ deletedKey: string | null; targetPath: string }> {
+  const cleanEmail = params.targetUser.email.trim().toLowerCase();
+  if (isMainAdminEmail(cleanEmail)) {
+    throw new Error(
+      `No es posible eliminar la cuenta raíz del Administrador Principal (${MAIN_ADMIN_EMAIL}).`,
+    );
+  }
+
+  await ensureSilentFirebaseAuth();
+  const db = getFirebaseDatabase();
+  const usersRef = db.ref(RTDB_AUTHORIZED_USERS_PATH);
+
+  let rawUsers: unknown = null;
+  if (typeof usersRef.once === 'function') {
+    const snap = await usersRef.once('value');
+    rawUsers = snap.exists() ? snap.val() : null;
+  }
+
+  const remoteEntries =
+    rawUsers && typeof rawUsers === 'object'
+      ? (Array.isArray(rawUsers)
+          ? rawUsers
+          : Object.values(rawUsers as Record<string, unknown>)
+        ).filter(
+          (item): item is Partial<AuthorizedUserRecord> =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof (item as Partial<AuthorizedUserRecord>).email === 'string',
+            ),
+        )
+      : [];
+
+  if (remoteEntries.length === 0) {
+    const remaining = getMergedAuthorizedUsers(
+      params.remainingFallbackUsers,
+    ).filter(
+      (u) =>
+        u.id !== params.targetUser.id &&
+        u.email.trim().toLowerCase() !== cleanEmail,
+    );
+    const seedPatch: Record<string, unknown> = {};
+    for (const u of remaining) {
+      const key = u.id.replace(/[.#$/[\]]/g, '_');
+      seedPatch[key] = buildAuthorizedUserRtdbPayload(u);
+    }
+    await usersRef.update(seedPatch);
+    const fallbackKey = params.targetUser.id.replace(/[.#$/[\]]/g, '_');
+    return {
+      deletedKey: fallbackKey,
+      targetPath: `${RTDB_AUTHORIZED_USERS_PATH}/${fallbackKey}`,
+    };
+  }
+
+  const matchedKey = findAuthorizedUserKeyInRemoteMap(rawUsers, {
+    id: params.targetUser.id,
+    email: cleanEmail,
+  });
+
+  if (matchedKey) {
+    await usersRef.update({ [matchedKey]: null });
+  }
+
+  return {
+    deletedKey: matchedKey,
+    targetPath: matchedKey
+      ? `${RTDB_AUTHORIZED_USERS_PATH}/${matchedKey}`
+      : RTDB_AUTHORIZED_USERS_PATH,
+  };
 }
 
 export async function resetBaselineStateInFirebase(): Promise<AppState> {

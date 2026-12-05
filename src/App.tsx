@@ -47,9 +47,11 @@ import {
   canAccessConfiguration,
   deleteAuthorizedUser,
   ERPUser,
+  getMergedAuthorizedUsers,
   getStoredActiveUser,
   getStoredLastActivityMs,
   isAdminUser,
+  isMainAdminEmail,
   isSessionExpired,
   MAIN_ADMIN_EMAIL,
   saveAuthorizedUsersToStorage,
@@ -162,6 +164,7 @@ import {
 import {
   buildPublicCatalogSnapshot,
   commitImportBatchReceptionToFirebase,
+  deleteSingleAuthorizedUserFromFirebase,
   formatFirebaseError,
   normalizePublicCatalogToAppState,
   purgeAllDataInFirebase,
@@ -172,6 +175,7 @@ import {
   resetErpStateInFirebase,
   saveLocalGeneralConfigBackup,
   saveLocalStateBackup,
+  saveSingleAuthorizedUserToFirebase,
   saveSingleCustomerProfileToFirebase,
   subscribeErpState,
   subscribeGeneralConfig,
@@ -500,7 +504,51 @@ export default function App() {
       users: AuthorizedUserRecord[],
       auditMeta?: { summary: string; details: string },
     ): Promise<{ ok: boolean; error?: string }> => {
-      saveAuthorizedUsersToStorage(users);
+      const prevState = latestStateRef.current;
+      const prevUsers = getMergedAuthorizedUsers(prevState.authorizedUsers);
+      const nextUsers = getMergedAuthorizedUsers(users);
+
+      const changedEntries: Array<{
+        user: AuthorizedUserRecord;
+        oldEmail?: string;
+      }> = [];
+      for (const nextUser of nextUsers) {
+        const nextEmail = nextUser.email.trim().toLowerCase();
+        const prevMatch =
+          prevUsers.find((u) => u.id === nextUser.id) ??
+          prevUsers.find((u) => u.email.trim().toLowerCase() === nextEmail);
+        const changed =
+          !prevMatch ||
+          prevMatch.email.trim().toLowerCase() !== nextEmail ||
+          prevMatch.name.trim() !== nextUser.name.trim() ||
+          prevMatch.role !== nextUser.role ||
+          (prevMatch.title ?? '') !== (nextUser.title ?? '') ||
+          (prevMatch.phone ?? '') !== (nextUser.phone ?? '') ||
+          (prevMatch.passwordHash ?? '') !== (nextUser.passwordHash ?? '') ||
+          (prevMatch.password ?? '') !== (nextUser.password ?? '') ||
+          Boolean(prevMatch.firstLoginPending) !==
+            Boolean(nextUser.firstLoginPending) ||
+          (prevMatch.avatarBg ?? '') !== (nextUser.avatarBg ?? '');
+        if (changed) {
+          changedEntries.push({
+            user: nextUser,
+            oldEmail: prevMatch?.email,
+          });
+        }
+      }
+
+      const nextIds = new Set(nextUsers.map((u) => u.id));
+      const nextEmails = new Set(
+        nextUsers.map((u) => u.email.trim().toLowerCase()),
+      );
+      const removedUsers = prevUsers.filter(
+        (u) =>
+          !isMainAdminEmail(u.email) &&
+          !nextIds.has(u.id) &&
+          !nextEmails.has(u.email.trim().toLowerCase()),
+      );
+
+      saveAuthorizedUsersToStorage(nextUsers);
       const pendingAuditEntry = auditMeta
         ? createSensitiveAuditEntry({
             actionType: 'GESTION_USUARIO_CONFIG',
@@ -511,12 +559,12 @@ export default function App() {
           })
         : null;
       const optimistic: AppState = {
-        ...latestStateRef.current,
-        authorizedUsers: users,
+        ...prevState,
+        authorizedUsers: nextUsers,
         ...(pendingAuditEntry
           ? {
               sensitiveAuditLogs: appendSensitiveAuditLog(
-                latestStateRef.current.sensitiveAuditLogs,
+                prevState.sensitiveAuditLogs,
                 pendingAuditEntry,
               ),
             }
@@ -526,40 +574,30 @@ export default function App() {
       setState(optimistic);
       saveLocalStateBackup(optimistic, { allowOverwriteEmpty: true });
 
-      const txOutcome = await transactErpState(
-        (current) => ({
-          ok: true,
-          state: {
-            ...current,
-            authorizedUsers: users,
-            ...(pendingAuditEntry
-              ? {
-                  sensitiveAuditLogs: appendSensitiveAuditLog(
-                    current.sensitiveAuditLogs,
-                    pendingAuditEntry,
-                  ),
-                }
-              : {}),
-          },
-        }),
-        optimistic,
-      );
-      if (txOutcome.ok && txOutcome.state) {
-        latestStateRef.current = txOutcome.state;
-        setState(txOutcome.state);
-        saveLocalStateBackup(txOutcome.state, { allowOverwriteEmpty: true });
-        if (txOutcome.state.authorizedUsers?.length) {
-          saveAuthorizedUsersToStorage(txOutcome.state.authorizedUsers);
+      try {
+        for (const entry of changedEntries) {
+          await saveSingleAuthorizedUserToFirebase(entry.user, {
+            oldEmail: entry.oldEmail,
+            fallbackUsers: nextUsers,
+          });
+        }
+        for (const removed of removedUsers) {
+          await deleteSingleAuthorizedUserFromFirebase({
+            targetUser: removed,
+            remainingFallbackUsers: nextUsers,
+          });
         }
         setDbError(null);
         return { ok: true };
+      } catch (err: unknown) {
+        latestStateRef.current = prevState;
+        setState(prevState);
+        saveLocalStateBackup(prevState, { allowOverwriteEmpty: true });
+        saveAuthorizedUsersToStorage(prevUsers);
+        const message = formatFirebaseError(err);
+        setDbError(message);
+        return { ok: false, error: message };
       }
-
-      const message =
-        txOutcome.error ??
-        'No se pudo sincronizar la lista de usuarios en Firebase RTDB.';
-      setDbError(message);
-      return { ok: false, error: message };
     },
     [currentUser],
   );
@@ -2247,41 +2285,59 @@ export default function App() {
     targetEmailOrId: string,
   ): Promise<{ ok: boolean; error?: string }> => {
     const opKey = `delete-user-${targetEmailOrId.trim().toLowerCase()}`;
-    let deletedRecord: AuthorizedUserRecord | undefined;
-    const outcome = await runAtomicErpOperation(opKey, (current) => {
-      const res = deleteAuthorizedUser({
-        adminUser: currentUser,
-        targetEmailOrId,
-        stateUsers: current.authorizedUsers,
-      });
-      if (!res.ok || !res.updatedUsers) {
-        return {
-          ok: false,
-          error: res.error ?? 'No se pudo eliminar el usuario.',
-          state: current,
-        };
-      }
-      deletedRecord = res.deletedUser;
+    if (inFlightErpOpsRef.current.has(opKey)) {
       return {
-        ok: true,
-        state: {
-          ...current,
-          authorizedUsers: res.updatedUsers,
-          sensitiveAuditLogs: appendAuditToLogs(current.sensitiveAuditLogs, {
-            actionType: 'GESTION_USUARIO_CONFIG',
-            summary: `Usuario eliminado en Configuración (${deletedRecord?.name ?? targetEmailOrId})`,
-            details: `Acceso revocado: ${deletedRecord?.email ?? targetEmailOrId} (${deletedRecord?.role === 'admin' ? 'Admin' : 'Socio'}) -> Eliminado`,
-          }),
-        },
+        ok: false,
+        error: 'Eliminación en curso; espera un momento.',
       };
+    }
+
+    const prevState = latestStateRef.current;
+    const res = deleteAuthorizedUser({
+      adminUser: currentUser,
+      targetEmailOrId,
+      stateUsers: prevState.authorizedUsers,
     });
-    if (outcome.ok && latestStateRef.current.authorizedUsers) {
-      saveAuthorizedUsersToStorage(latestStateRef.current.authorizedUsers);
+    if (!res.ok || !res.updatedUsers || !res.deletedUser) {
+      return {
+        ok: false,
+        error: res.error ?? 'No se pudo eliminar el usuario.',
+      };
     }
-    if (!outcome.ok) {
-      return { ok: false, error: outcome.error };
+
+    const deletedRecord = res.deletedUser;
+    inFlightErpOpsRef.current.add(opKey);
+    try {
+      await deleteSingleAuthorizedUserFromFirebase({
+        targetUser: deletedRecord,
+        remainingFallbackUsers: res.updatedUsers,
+      });
+
+      const nextState: AppState = {
+        ...latestStateRef.current,
+        authorizedUsers: res.updatedUsers,
+        sensitiveAuditLogs: appendAuditToLogs(
+          latestStateRef.current.sensitiveAuditLogs,
+          {
+            actionType: 'GESTION_USUARIO_CONFIG',
+            summary: `Usuario eliminado en Configuración (${deletedRecord.name})`,
+            details: `Acceso revocado: ${deletedRecord.email} (${deletedRecord.role === 'admin' ? 'Admin' : 'Socio'}) -> Eliminado`,
+          },
+        ),
+      };
+      latestStateRef.current = nextState;
+      setState(nextState);
+      saveLocalStateBackup(nextState, { allowOverwriteEmpty: true });
+      saveAuthorizedUsersToStorage(res.updatedUsers);
+      setDbError(null);
+      return { ok: true };
+    } catch (err: unknown) {
+      const message = formatFirebaseError(err);
+      setDbError(message);
+      return { ok: false, error: message };
+    } finally {
+      inFlightErpOpsRef.current.delete(opKey);
     }
-    return { ok: true, ...(deletedRecord ? {} : {}) };
   };
 
   const handleEditAuthorizedUserEmail = async (params: {
@@ -2295,44 +2351,59 @@ export default function App() {
     updatedUser?: AuthorizedUserRecord;
   }> => {
     const opKey = `edit-user-email-${params.userId ?? params.oldEmail.trim().toLowerCase()}`;
-    let updatedRecord: AuthorizedUserRecord | undefined;
-    const outcome = await runAtomicErpOperation(opKey, (current) => {
-      const res = updateAuthorizedUserEmail({
-        adminUser: currentUser,
-        userId: params.userId,
-        oldEmail: params.oldEmail,
-        newEmail: params.newEmail,
-        requirePasswordActivation: params.requirePasswordActivation,
-        stateUsers: current.authorizedUsers,
-      });
-      if (!res.ok || !res.updatedUsers) {
-        return {
-          ok: false,
-          error: res.error ?? 'No se pudo actualizar el correo del usuario.',
-          state: current,
-        };
-      }
-      updatedRecord = res.updatedUser;
+    if (inFlightErpOpsRef.current.has(opKey)) {
       return {
-        ok: true,
-        state: {
-          ...current,
-          authorizedUsers: res.updatedUsers,
-          sensitiveAuditLogs: appendAuditToLogs(current.sensitiveAuditLogs, {
-            actionType: 'GESTION_USUARIO_CONFIG',
-            summary: `Correo de usuario actualizado (${updatedRecord?.name ?? params.oldEmail})`,
-            details: `${params.oldEmail.trim().toLowerCase()} -> ${updatedRecord?.email ?? params.newEmail.trim().toLowerCase()}${params.requirePasswordActivation ? ' · Reactivación OTP solicitada' : ''}`,
-          }),
-        },
+        ok: false,
+        error: 'Actualización en curso; espera un momento.',
       };
+    }
+
+    const prevState = latestStateRef.current;
+    const res = updateAuthorizedUserEmail({
+      adminUser: currentUser,
+      userId: params.userId,
+      oldEmail: params.oldEmail,
+      newEmail: params.newEmail,
+      requirePasswordActivation: params.requirePasswordActivation,
+      stateUsers: prevState.authorizedUsers,
     });
-    if (outcome.ok && latestStateRef.current.authorizedUsers) {
-      saveAuthorizedUsersToStorage(latestStateRef.current.authorizedUsers);
+    if (!res.ok || !res.updatedUsers || !res.updatedUser) {
+      return {
+        ok: false,
+        error: res.error ?? 'No se pudo actualizar el correo del usuario.',
+      };
+    }
+
+    const updatedRecord = res.updatedUser;
+    inFlightErpOpsRef.current.add(opKey);
+    try {
+      await saveSingleAuthorizedUserToFirebase(updatedRecord, {
+        oldEmail: params.oldEmail,
+        fallbackUsers: res.updatedUsers,
+      });
+
+      const nextState: AppState = {
+        ...latestStateRef.current,
+        authorizedUsers: res.updatedUsers,
+        sensitiveAuditLogs: appendAuditToLogs(
+          latestStateRef.current.sensitiveAuditLogs,
+          {
+            actionType: 'GESTION_USUARIO_CONFIG',
+            summary: `Correo de usuario actualizado (${updatedRecord.name})`,
+            details: `${params.oldEmail.trim().toLowerCase()} -> ${updatedRecord.email}${params.requirePasswordActivation ? ' · Reactivación OTP solicitada' : ''}`,
+          },
+        ),
+      };
+      latestStateRef.current = nextState;
+      setState(nextState);
+      saveLocalStateBackup(nextState, { allowOverwriteEmpty: true });
+      saveAuthorizedUsersToStorage(res.updatedUsers);
+
       if (
-        updatedRecord &&
         currentUser &&
         (currentUser.id === updatedRecord.id ||
-          currentUser.email.toLowerCase() === params.oldEmail.trim().toLowerCase())
+          currentUser.email.toLowerCase() ===
+            params.oldEmail.trim().toLowerCase())
       ) {
         const refreshedSession: ERPUser = {
           ...currentUser,
@@ -2343,11 +2414,16 @@ export default function App() {
         storeActiveUser(refreshedSession);
         setCurrentUser(refreshedSession);
       }
+
+      setDbError(null);
+      return { ok: true, updatedUser: updatedRecord };
+    } catch (err: unknown) {
+      const message = formatFirebaseError(err);
+      setDbError(message);
+      return { ok: false, error: message };
+    } finally {
+      inFlightErpOpsRef.current.delete(opKey);
     }
-    if (!outcome.ok) {
-      return { ok: false, error: outcome.error };
-    }
-    return { ok: true, updatedUser: updatedRecord };
   };
 
   const handleAttachSaleCalendarMetadata = useCallback(
