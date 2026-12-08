@@ -496,6 +496,29 @@ export interface CapitalInjectionRecord {
   createdAt: string;
 }
 
+export type LoanRepaymentModality = 'Pago total' | 'Abono parcial';
+
+export type LoanRepaymentSource =
+  | 'replacement'
+  | 'growthReinvestment'
+  | 'combined';
+
+export interface LoanRepaymentRecord {
+  id: string;
+  concept: string;
+  modality: LoanRepaymentModality;
+  amount: number;
+  source: LoanRepaymentSource;
+  montoReposicion: number;
+  montoReinversion: number;
+  paymentMethod: SinglePaymentMethod;
+  note?: string;
+  registeredBy?: string;
+  operatorName?: string;
+  clientOperationId?: string;
+  createdAt: string;
+}
+
 export interface AuditMovement {
   id: string;
   type:
@@ -510,6 +533,7 @@ export interface AuditMovement {
     | 'expense'
     | 'adjustment'
     | 'capital_injection'
+    | 'loan_repayment'
     | 'reconciliation'
     | 'return_exchange';
   description: string;
@@ -577,6 +601,7 @@ export type SensitiveAuditActionType =
   | 'AJUSTE_INVENTARIO'
   | 'EDICION_BLOQUE_MODELO'
   | 'ARQUEO_CAJA'
+  | 'DEVOLUCION_PRESTAMO_CAPITAL'
   | 'GESTION_USUARIO_CONFIG'
   | 'VENTA_BAJO_MARGEN';
 
@@ -605,6 +630,7 @@ export interface AppState {
   purchaseBatches: PurchaseBatchRecord[];
   operatingExpenses: OperatingExpenseRecord[];
   capitalInjections: CapitalInjectionRecord[];
+  loanRepayments?: LoanRepaymentRecord[];
   inventoryAdjustments: InventoryAdjustmentRecord[];
   activeAuditSession?: InventoryAuditSession | null;
   auditHistory?: InventoryAuditSession[];

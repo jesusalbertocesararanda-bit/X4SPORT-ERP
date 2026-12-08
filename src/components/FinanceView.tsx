@@ -27,6 +27,9 @@ import type {
   CapitalInjectionRecord,
   ExpenseCategory,
   ExpenseSource,
+  LoanRepaymentModality,
+  LoanRepaymentRecord,
+  LoanRepaymentSource,
   MatrixConfigParams,
   OperatingExpenseRecord,
   PartnerName,
@@ -37,9 +40,11 @@ import { isAdminUser, type ERPUser } from '../utils/auth';
 import type {
   ReconcileCashInput,
   RegisterCapitalInjectionInput,
+  RegisterLoanRepaymentInput,
   RegisterOperatingExpenseInput,
 } from '../utils/finance';
 import {
+  calculateLoanRepaymentSplit,
   DEFAULT_GENERAL_CONFIG,
   detectExpenseCategoryFromDescription,
   EXPENSE_CATEGORIES,
@@ -47,6 +52,7 @@ import {
   formatUSDT,
   formatVES,
   getCashBackedFundsSummary,
+  getTotalLoanRepayments,
   getTotalReceivables,
   MAX_RECENT_MOVEMENTS,
   normalizeExpenseCategory,
@@ -109,6 +115,21 @@ interface FinanceViewProps {
         ok: boolean;
         error?: string;
         createdExpense?: OperatingExpenseRecord;
+        resultingCashBalance?: number;
+      };
+  onRegisterLoanRepayment?: (
+    input: RegisterLoanRepaymentInput,
+  ) =>
+    | Promise<{
+        ok: boolean;
+        error?: string;
+        createdRepayment?: LoanRepaymentRecord;
+        resultingCashBalance?: number;
+      }>
+    | {
+        ok: boolean;
+        error?: string;
+        createdRepayment?: LoanRepaymentRecord;
         resultingCashBalance?: number;
       };
   onRegisterCapitalInjection: (
@@ -191,6 +212,7 @@ export function FinanceView({
   onWithdrawDividends,
   onSyncFreeCashToFunds,
   onRegisterOperatingExpense,
+  onRegisterLoanRepayment,
   onRegisterCapitalInjection,
   onReconcileCash,
   onResetDemoData,
@@ -244,6 +266,10 @@ export function FinanceView({
   const [abonoTargetId, setAbonoTargetId] = useState<string | null>(null);
   const [abonoAmountInput, setAbonoAmountInput] = useState('');
 
+  const [gastosActiveTab, setGastosActiveTab] = useState<'gastos' | 'prestamo'>(
+    'gastos',
+  );
+
   const [expenseConcept, setExpenseConcept] = useState('');
   const [expenseCategory, setExpenseCategory] = useState<ExpenseCategory>(
     EXPENSE_CATEGORIES[0],
@@ -255,6 +281,19 @@ export function FinanceView({
   );
   const [expenseMethod, setExpenseMethod] =
     useState<SinglePaymentMethod>('Efectivo ($)');
+
+  const [loanConcept, setLoanConcept] = useState('');
+  const [loanModality, setLoanModality] =
+    useState<LoanRepaymentModality>('Pago total');
+  const [loanAmount, setLoanAmount] = useState('');
+  const [loanSource, setLoanSource] =
+    useState<LoanRepaymentSource>('replacement');
+  const [loanMethod, setLoanMethod] =
+    useState<SinglePaymentMethod>('Efectivo ($)');
+  const [loanNote, setLoanNote] = useState('');
+  const [loanError, setLoanError] = useState<string | null>(null);
+  const [loanSuccess, setLoanSuccess] = useState<string | null>(null);
+  const [isSavingLoanRepayment, setIsSavingLoanRepayment] = useState(false);
 
   const [injContributor, setInjContributor] = useState('Jesús');
   const [injConcept, setInjConcept] = useState('');
@@ -358,6 +397,25 @@ export function FinanceView({
     totalDividendsPool,
     state.cashOnHand,
   ]);
+
+  const totalLoanRepayments = useMemo(
+    () => getTotalLoanRepayments(state),
+    [state],
+  );
+  const combinedLoanPool = useMemo(
+    () =>
+      round2(
+        Math.max(0, state.funds.replacement) +
+          Math.max(0, state.funds.growthReinvestment),
+      ),
+    [state.funds.replacement, state.funds.growthReinvestment],
+  );
+  const parsedLoanAmount = round2(Number(loanAmount));
+  const loanSplitPreview = useMemo(
+    () =>
+      calculateLoanRepaymentSplit(state.funds, loanSource, parsedLoanAmount),
+    [state.funds, loanSource, parsedLoanAmount],
+  );
 
   const handleDownloadStandaloneHtml = async () => {
     setFeedback(null);
@@ -741,6 +799,110 @@ export function FinanceView({
       },
       run: () => executeExpenseSubmit(),
     });
+  };
+
+  const handleLoanRepaymentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingLoanRepayment || isProcessingConfirmAction) return;
+    setLoanError(null);
+    setLoanSuccess(null);
+    setFeedback(null);
+
+    const cleanConcept = loanConcept.trim();
+    if (!cleanConcept) {
+      const msg = 'Ingresa el acreedor o concepto de la devolución de préstamo.';
+      setLoanError(msg);
+      setFeedback({ type: 'error', text: msg });
+      return;
+    }
+
+    const amount = round2(Number(loanAmount));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      const msg = 'Ingresa un monto válido mayor a $0.00 USDT.';
+      setLoanError(msg);
+      setFeedback({ type: 'error', text: msg });
+      return;
+    }
+
+    if (amount > round2(state.cashOnHand + 0.001)) {
+      const msg = `Efectivo físico insuficiente en caja (${formatUSD(state.cashOnHand)}) para cubrir la devolución de ${formatUSD(amount)}.`;
+      setLoanError(msg);
+      setFeedback({ type: 'error', text: msg });
+      return;
+    }
+
+    const splitCheck = calculateLoanRepaymentSplit(
+      state.funds,
+      loanSource,
+      amount,
+    );
+    if (!splitCheck.ok) {
+      const msg =
+        splitCheck.error ??
+        'Saldo insuficiente en el fondo de origen seleccionado.';
+      setLoanError(msg);
+      setFeedback({ type: 'error', text: msg });
+      return;
+    }
+
+    if (!onRegisterLoanRepayment) {
+      const msg =
+        'El servicio de registro de devolución de préstamo no está disponible.';
+      setLoanError(msg);
+      setFeedback({ type: 'error', text: msg });
+      return;
+    }
+
+    setIsSavingLoanRepayment(true);
+    try {
+      const clientOperationId = `loan-op-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const res = await Promise.resolve(
+        onRegisterLoanRepayment({
+          concept: cleanConcept,
+          modality: loanModality,
+          amount,
+          source: loanSource,
+          paymentMethod: loanMethod,
+          note: loanNote.trim() || undefined,
+          clientOperationId,
+        }),
+      );
+      if (!res.ok) {
+        const msg =
+          res.error ??
+          'No se pudo registrar la devolución de préstamo en Firebase.';
+        setLoanError(msg);
+        setFeedback({ type: 'error', text: msg });
+        return;
+      }
+
+      const created = res.createdRepayment;
+      const repoDesc = created
+        ? created.montoReposicion
+        : splitCheck.montoReposicion;
+      const reinvDesc = created
+        ? created.montoReinversion
+        : splitCheck.montoReinversion;
+      const parts: string[] = [];
+      if (repoDesc > 0) parts.push(`Reposición -${formatUSD(repoDesc)}`);
+      if (reinvDesc > 0) parts.push(`Reinversión -${formatUSD(reinvDesc)}`);
+
+      const okMsg = `Devolución de capital [${loanModality}] "${cleanConcept}" por ${formatUSD(amount)} registrada (${parts.join(' + ')}). Sin impacto en Gastos ni Utilidad Neta.`;
+      setLoanSuccess(okMsg);
+      setFeedback({ type: 'success', text: okMsg });
+      setLoanConcept('');
+      setLoanAmount('');
+      setLoanNote('');
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Error inesperado al registrar la devolución de préstamo.';
+      setLoanError(msg);
+      setFeedback({ type: 'error', text: msg });
+    } finally {
+      setIsSavingLoanRepayment(false);
+    }
   };
 
   const executeCapitalInjectionSubmit = async () => {
@@ -1678,6 +1840,64 @@ export function FinanceView({
       )}
 
       {showGastosSection && (
+      <div className="space-y-4">
+        {/* Selector de pestaña independiente: Gastos Operativos vs Devolución de Préstamo (Capital) */}
+        <div
+          role="tablist"
+          aria-label="Operaciones de caja: gastos operativos o devolución de capital"
+          className="inline-flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-[#080E1C] p-1.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            id="tab-btn-operating-expenses"
+            aria-selected={gastosActiveTab === 'gastos'}
+            data-testid="tab-operating-expenses"
+            onClick={() => {
+              setGastosActiveTab('gastos');
+              setLoanError(null);
+            }}
+            className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+              gastosActiveTab === 'gastos'
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+            }`}
+          >
+            <Receipt className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            Gastos Operativos (Caja Chica)
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-btn-loan-repayment"
+            aria-selected={gastosActiveTab === 'prestamo'}
+            data-testid="tab-loan-repayment"
+            onClick={() => {
+              setGastosActiveTab('prestamo');
+              setFeedback(null);
+            }}
+            className={`inline-flex min-h-[40px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+              gastosActiveTab === 'prestamo'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+            }`}
+          >
+            <Landmark className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            Devolución de Préstamo (Capital)
+            <span
+              className={`font-mono-num rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                gastosActiveTab === 'prestamo'
+                  ? 'bg-emerald-950/60 text-emerald-100'
+                  : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              {(state.loanRepayments ?? []).length}
+            </span>
+          </button>
+        </div>
+
+      {gastosActiveTab === 'gastos' && (
       <section
         aria-labelledby="petty-cash-heading"
         className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6 space-y-5"
@@ -2020,6 +2240,400 @@ export function FinanceView({
           </div>
         )}
       </section>
+      )}
+
+      {gastosActiveTab === 'prestamo' && (
+      <section
+        aria-labelledby="loan-repayment-heading"
+        className="rounded-xl border border-emerald-500/30 bg-[#0D1526] p-5 sm:p-6 space-y-5"
+      >
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2
+                id="loan-repayment-heading"
+                className="font-display text-lg font-semibold text-white"
+              >
+                Devolución de Préstamo (Capital)
+              </h2>
+              <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                Sin intereses · No afecta gastos ni utilidad
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              Registra pagos totales o abonos parciales de préstamos de capital. Descuenta únicamente de Caja Física y de Fondo de Reposición y/o Fondo Reinversión sin alterar Gastos Operativos, Utilidad Bruta/Neta, Fondo Operativo 10%, Dividendos ni FIFO.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono-num text-xs text-slate-300 shrink-0">
+            <span>
+              Caja física:{' '}
+              <strong
+                data-testid="loan-repayment-cash-on-hand"
+                className="text-emerald-300"
+              >
+                {formatUSDT(state.cashOnHand)}
+              </strong>
+            </span>
+            <span>
+              Reposición:{' '}
+              <strong
+                data-testid="loan-repayment-replacement-balance"
+                className="text-sky-300"
+              >
+                {formatUSDT(state.funds.replacement)}
+              </strong>
+            </span>
+            <span>
+              Reinversión:{' '}
+              <strong
+                data-testid="loan-repayment-growth-balance"
+                className="text-indigo-300"
+              >
+                {formatUSDT(state.funds.growthReinvestment)}
+              </strong>
+            </span>
+            <span>
+              Total devuelto:{' '}
+              <strong
+                data-testid="loan-repayment-total"
+                className="text-amber-300"
+              >
+                {formatUSDT(totalLoanRepayments)}
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        {loanError && (
+          <div
+            role="alert"
+            data-testid="loan-repayment-error"
+            className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+            <span>{loanError}</span>
+          </div>
+        )}
+
+        {loanSuccess && (
+          <div
+            role="status"
+            data-testid="loan-repayment-success"
+            className="flex items-start gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200"
+          >
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+            <span>{loanSuccess}</span>
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => {
+            void handleLoanRepaymentSubmit(e);
+          }}
+          className="grid grid-cols-1 gap-4 sm:grid-cols-12 sm:items-end"
+        >
+          <div className="sm:col-span-4">
+            <label
+              htmlFor="loan-repayment-concept"
+              className="block text-xs font-medium text-slate-300"
+            >
+              Acreedor / Concepto *
+            </label>
+            <input
+              id="loan-repayment-concept"
+              data-testid="loan-repayment-concept"
+              type="text"
+              required
+              disabled={isSavingLoanRepayment}
+              placeholder="Ej. Devolución total préstamo capital franelas"
+              value={loanConcept}
+              onChange={(e) => {
+                setLoanConcept(e.target.value);
+                setLoanError(null);
+              }}
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-60"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <label
+              htmlFor="loan-repayment-modality"
+              className="block text-xs font-medium text-slate-300"
+            >
+              Modalidad *
+            </label>
+            <select
+              id="loan-repayment-modality"
+              data-testid="loan-repayment-modality"
+              disabled={isSavingLoanRepayment}
+              value={loanModality}
+              onChange={(e) => {
+                setLoanModality(e.target.value as LoanRepaymentModality);
+                setLoanError(null);
+              }}
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-60"
+            >
+              <option value="Pago total">Pago total</option>
+              <option value="Abono parcial">Abono parcial</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label
+              htmlFor="loan-repayment-amount"
+              className="block text-xs font-medium text-slate-300"
+            >
+              Monto (USDT / $) *
+            </label>
+            <input
+              id="loan-repayment-amount"
+              data-testid="loan-repayment-amount"
+              type="number"
+              min="0.01"
+              step="0.01"
+              required
+              disabled={isSavingLoanRepayment}
+              placeholder="0.00"
+              value={loanAmount}
+              onChange={(e) => {
+                setLoanAmount(e.target.value);
+                setLoanError(null);
+              }}
+              className="font-mono-num mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-60"
+            />
+          </div>
+
+          <div className="sm:col-span-4">
+            <label
+              htmlFor="loan-repayment-source"
+              className="block text-xs font-medium text-slate-300"
+            >
+              Fondo de origen *
+            </label>
+            <select
+              id="loan-repayment-source"
+              data-testid="loan-repayment-source"
+              disabled={isSavingLoanRepayment}
+              value={loanSource}
+              onChange={(e) => {
+                setLoanSource(e.target.value as LoanRepaymentSource);
+                setLoanError(null);
+              }}
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-60"
+            >
+              <option value="replacement">
+                Fondo de Reposición (Costo Base) ({formatUSD(state.funds.replacement)})
+              </option>
+              <option value="growthReinvestment">
+                Fondo Reinversión ({formatUSD(state.funds.growthReinvestment)})
+              </option>
+              <option value="combined">
+                Combinado (Reposición + Reinversión) ({formatUSD(combinedLoanPool)})
+              </option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-3">
+            <label
+              htmlFor="loan-repayment-method"
+              className="block text-xs font-medium text-slate-300"
+            >
+              Vía de pago *
+            </label>
+            <select
+              id="loan-repayment-method"
+              data-testid="loan-repayment-method"
+              disabled={isSavingLoanRepayment}
+              value={loanMethod}
+              onChange={(e) => {
+                setLoanMethod(e.target.value as SinglePaymentMethod);
+                setLoanError(null);
+              }}
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-60"
+            >
+              {PAYMENT_METHODS.map((pm) => (
+                <option key={pm} value={pm}>
+                  {pm}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-6">
+            <label
+              htmlFor="loan-repayment-note"
+              className="block text-xs font-medium text-slate-300"
+            >
+              Nota interna (opcional)
+            </label>
+            <input
+              id="loan-repayment-note"
+              data-testid="loan-repayment-note"
+              type="text"
+              disabled={isSavingLoanRepayment}
+              placeholder="Ej. Transferencia Binance ID #... / Finiquito total de capital"
+              value={loanNote}
+              onChange={(e) => setLoanNote(e.target.value)}
+              className="mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-60"
+            />
+          </div>
+
+          <div className="sm:col-span-3 flex justify-end">
+            <button
+              type="submit"
+              data-testid="btn-register-loan-repayment"
+              disabled={isSavingLoanRepayment || isProcessingConfirmAction}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+            >
+              <Landmark className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {isSavingLoanRepayment
+                ? 'Guardando devolución...'
+                : 'Registrar Devolución'}
+            </button>
+          </div>
+        </form>
+
+        {/* Vista previa en tiempo real del desglose de descuento */}
+        {Number.isFinite(parsedLoanAmount) && parsedLoanAmount > 0 && (
+          <div
+            data-testid="loan-repayment-preview"
+            className={`rounded-lg border px-4 py-3 text-xs ${
+              parsedLoanAmount > round2(state.cashOnHand + 0.001) || !loanSplitPreview.ok
+                ? 'border-red-500/40 bg-red-500/10 text-red-200'
+                : 'border-emerald-500/30 bg-[#080E1C] text-slate-200'
+            }`}
+          >
+            {parsedLoanAmount > round2(state.cashOnHand + 0.001) ? (
+              <span>
+                Caja física insuficiente: dispones de{' '}
+                <strong className="font-mono-num">{formatUSD(state.cashOnHand)}</strong>{' '}
+                y se requieren{' '}
+                <strong className="font-mono-num">{formatUSD(parsedLoanAmount)}</strong>.
+              </span>
+            ) : !loanSplitPreview.ok ? (
+              <span>{loanSplitPreview.error}</span>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Descuento exacto en fondos:{' '}
+                  <strong className="font-mono-num text-sky-300">
+                    Reposición -{formatUSD(loanSplitPreview.montoReposicion)}
+                  </strong>{' '}
+                  ·{' '}
+                  <strong className="font-mono-num text-indigo-300">
+                    Reinversión -{formatUSD(loanSplitPreview.montoReinversion)}
+                  </strong>
+                </span>
+                <span className="font-mono-num text-emerald-300">
+                  Caja física restante:{' '}
+                  <strong>
+                    {formatUSD(round2(Math.max(0, state.cashOnHand - parsedLoanAmount)))}
+                  </strong>
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Historial de solo lectura de devoluciones registradas */}
+        <div className="border-t border-slate-800 pt-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              Historial de Devoluciones de Capital (Solo Lectura)
+            </h3>
+            <span className="font-mono-num text-[11px] text-slate-400">
+              {(state.loanRepayments ?? []).length} registro(s)
+            </span>
+          </div>
+
+          {(state.loanRepayments ?? []).length === 0 ? (
+            <p className="text-xs text-slate-400">
+              Aún no hay devoluciones de préstamos de capital registradas.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-800/80">
+              {(state.loanRepayments ?? []).map((rep) => {
+                const sourceLabel =
+                  rep.source === 'replacement'
+                    ? 'Fondo Reposición'
+                    : rep.source === 'growthReinvestment'
+                      ? 'Fondo Reinversión'
+                      : 'Combinado (Reposición + Reinversión)';
+                return (
+                  <div
+                    key={rep.id}
+                    data-testid={`loan-repayment-row-${rep.id}`}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold text-white">{rep.concept}</p>
+                        <span className="rounded border border-slate-700 bg-[#080E1C] px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          {rep.modality}
+                        </span>
+                      </div>
+                      <p className="text-slate-400">
+                        {new Date(rep.createdAt).toLocaleString('es-VE', {
+                          dateStyle: 'short',
+                          timeStyle: 'short',
+                        })}{' '}
+                        · {rep.paymentMethod} · {sourceLabel}
+                      </p>
+                      <p className="font-mono-num text-[11px] text-slate-300">
+                        Desglose: Reposición -{formatUSD(rep.montoReposicion)} · Reinversión -{formatUSD(rep.montoReinversion)}
+                        {rep.registeredBy ? ` · Por: ${rep.registeredBy}` : ''}
+                      </p>
+                      {rep.note && (
+                        <p className="text-[11px] italic text-slate-400">
+                          Nota: {rep.note}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono-num text-sm font-bold text-amber-300">
+                        -{formatUSD(rep.amount)}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid={`btn-loan-repayment-voucher-${rep.id}`}
+                        title="Ver / descargar comprobante de devolución .JPG"
+                        aria-label={`Ver comprobante de devolución ${rep.concept}`}
+                        onClick={() =>
+                          setActiveVoucher(
+                            resolveVoucherFromMovement(
+                              {
+                                id: rep.id,
+                                type: 'loan_repayment',
+                                description: `${rep.modality} · ${rep.concept}`,
+                                amount: -rep.amount,
+                                registeredBy: rep.registeredBy,
+                                operatorName: rep.operatorName,
+                                createdAt: rep.createdAt,
+                              },
+                              state,
+                              {
+                                sourceRecordId: rep.id,
+                                matrixParams: effectiveMatrixParams,
+                              },
+                            ),
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/20 hover:text-white"
+                      >
+                        <Receipt className="h-3 w-3" aria-hidden="true" />
+                        JPG
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+      )}
+      </div>
       )}
 
       {/* INYECCIONES DE DINERO Y CONCILIACIÓN DE CAJA FÍSICA */}

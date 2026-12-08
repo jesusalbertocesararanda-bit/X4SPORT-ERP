@@ -45,6 +45,11 @@ export const SENSITIVE_AUDIT_ACTION_META: Record<
     label: 'Arqueo de Caja',
     severity: 'amber',
   },
+  DEVOLUCION_PRESTAMO_CAPITAL: {
+    type: 'DEVOLUCION_PRESTAMO_CAPITAL',
+    label: 'Devolución Capital',
+    severity: 'amber',
+  },
   EDICION_BLOQUE_MODELO: {
     type: 'EDICION_BLOQUE_MODELO',
     label: 'Edición en Bloque',

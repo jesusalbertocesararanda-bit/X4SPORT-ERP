@@ -72,6 +72,7 @@ import type {
   BulkImportRecord,
   CapitalInjectionRecord,
   GeneralConfig,
+  LoanRepaymentRecord,
   OperatingExpenseRecord,
   PartnerName,
   PaymentMethod,
@@ -152,6 +153,7 @@ import type {
   ReconcileCashInput,
   RegisterCapitalInjectionInput,
   RegisterImportBatchInput,
+  RegisterLoanRepaymentInput,
   RegisterMultiSaleInput,
   RegisterOperatingExpenseInput,
   UpsertCustomerInput,
@@ -164,6 +166,7 @@ import {
 import {
   buildPublicCatalogSnapshot,
   commitImportBatchReceptionToFirebase,
+  commitLoanRepaymentToFirebase,
   deleteSingleAuthorizedUserFromFirebase,
   formatFirebaseError,
   normalizePublicCatalogToAppState,
@@ -1800,6 +1803,68 @@ export default function App() {
     };
   };
 
+  const handleRegisterLoanRepayment = async (
+    input: RegisterLoanRepaymentInput,
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    createdRepayment?: LoanRepaymentRecord;
+    resultingCashBalance?: number;
+  }> => {
+    const actorName = getActorName();
+    const actorRole = currentUser?.role ?? 'admin';
+    const opKey = input.clientOperationId
+      ? `loan-repay-${input.clientOperationId}`
+      : 'register-loan-repayment';
+    if (inFlightErpOpsRef.current.has(opKey)) {
+      return {
+        ok: false,
+        error: 'Devolución en curso; espera un momento para evitar duplicados.',
+      };
+    }
+
+    inFlightErpOpsRef.current.add(opKey);
+    try {
+      const outcome = await commitLoanRepaymentToFirebase({
+        input,
+        fallbackState: latestStateRef.current,
+        actorName,
+        actorRole,
+      });
+
+      if (outcome.ok && outcome.state) {
+        latestStateRef.current = outcome.state;
+        setState(outcome.state);
+        saveLocalStateBackup(outcome.state, { allowOverwriteEmpty: true });
+        setDbError(null);
+        return {
+          ok: true,
+          createdRepayment: outcome.createdRepayment,
+          resultingCashBalance: outcome.state.cashOnHand,
+        };
+      }
+
+      if (outcome.source === 'rejected') {
+        return {
+          ok: false,
+          error:
+            outcome.error ?? 'Devolución de préstamo rechazada por validación.',
+        };
+      }
+
+      const unavailableError =
+        outcome.error ??
+        'No se pudo sincronizar la devolución de préstamo con Firebase RTDB. Verifica tu conexión e inténtalo de nuevo.';
+      setDbError(unavailableError);
+      return {
+        ok: false,
+        error: unavailableError,
+      };
+    } finally {
+      inFlightErpOpsRef.current.delete(opKey);
+    }
+  };
+
   const handleRegisterCapitalInjection = async (
     input: RegisterCapitalInjectionInput,
   ): Promise<{
@@ -3423,6 +3488,7 @@ export default function App() {
                   onWithdrawDividends={handleWithdrawDividends}
                   onSyncFreeCashToFunds={handleSyncFreeCashToFunds}
                   onRegisterOperatingExpense={handleRegisterOperatingExpense}
+                  onRegisterLoanRepayment={handleRegisterLoanRepayment}
                   onRegisterCapitalInjection={handleRegisterCapitalInjection}
                   onReconcileCash={handleReconcileCash}
                   onResetDemoData={handleResetBaselineData}

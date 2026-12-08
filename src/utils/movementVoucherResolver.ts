@@ -883,6 +883,72 @@ export function resolveVoucherFromMovement(
       };
     }
 
+    case 'loan_repayment': {
+      const repayments = erpState.loanRepayments ?? [];
+      const matchedById = options?.sourceRecordId
+        ? repayments.find((r) => r.id === options.sourceRecordId)
+        : undefined;
+      const byMatch = repayments.filter(
+        (r) =>
+          Math.abs(r.amount - absAmount) < 0.05 ||
+          (r.concept && normalizeText(desc).includes(normalizeText(r.concept))),
+      );
+      const matchedRepayment =
+        matchedById ??
+        closestByTime(
+          byMatch.length > 0 ? byMatch : repayments,
+          createdAt,
+          (r) => r.createdAt,
+          180_000,
+        ) ??
+        (byMatch.length === 1 ? byMatch[0] : undefined);
+
+      const details: Array<{ label: string; value: string }> = matchedRepayment
+        ? [
+            { label: 'Modalidad', value: matchedRepayment.modality },
+            { label: 'Vía de pago', value: matchedRepayment.paymentMethod },
+            {
+              label: 'Fondo Reposición',
+              value: `-$${safeNonNegAmount(matchedRepayment.montoReposicion).toFixed(2)} USDT`,
+            },
+            {
+              label: 'Fondo Reinversión',
+              value: `-$${safeNonNegAmount(matchedRepayment.montoReinversion).toFixed(2)} USDT`,
+            },
+            ...(matchedRepayment.note
+              ? [{ label: 'Nota interna', value: matchedRepayment.note }]
+              : []),
+          ]
+        : [
+            {
+              label: 'Clasificación',
+              value: 'Devolución de préstamo de capital (sin intereses)',
+            },
+          ];
+
+      return {
+        type: 'admin_movement',
+        subType: 'generic',
+        receiptCode: shortCode('CAP', matchedRepayment?.id ?? movement.id),
+        createdAt: matchedRepayment?.createdAt ?? createdAt,
+        operatorName: resolveVoucherOperator(
+          matchedRepayment?.operatorName || matchedRepayment?.registeredBy,
+          movActor,
+        ),
+        headerTitle: 'COMPROBANTE DE DEVOLUCIÓN DE PRÉSTAMO (CAPITAL)',
+        modalLabel: `Devolución Capital · ${matchedRepayment?.concept ?? shortCode('CAP', movement.id)}`,
+        statusBadge: matchedRepayment
+          ? `${matchedRepayment.modality.toUpperCase()} · SIN INTERESES`
+          : 'DEVOLUCIÓN DE CAPITAL',
+        badgeTone: 'sky',
+        signedAmount: -absAmount,
+        amountLabel: 'Capital Devuelto',
+        reference: shortCode('CAP', matchedRepayment?.id ?? movement.id),
+        description: matchedRepayment?.concept ?? desc,
+        details,
+      };
+    }
+
     default: {
       return {
         type: 'admin_movement',

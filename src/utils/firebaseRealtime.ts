@@ -12,6 +12,7 @@ import type {
   InventoryItem,
   JerseySize,
   JerseyVersion,
+  LoanRepaymentRecord,
   PurchaseBatchItemRecord,
   PurchaseBatchRecord,
   SaleRecord,
@@ -30,14 +31,21 @@ import {
 import {
   type ActionResult,
   DEFAULT_GENERAL_CONFIG,
+  formatUSD,
   isAccidentalDemoCatalogOnly,
   migrateLegacyStateToCurrent,
   normalizeAppState,
   normalizeGeneralConfig,
   recoverStartupErpState,
+  registerLoanRepayment,
+  type RegisterLoanRepaymentInput,
   sanitizeForFirebase,
   toArray,
 } from './finance';
+import {
+  appendSensitiveAuditLog,
+  createSensitiveAuditEntry,
+} from './sensitiveAuditLog';
 
 // Configuración de Firebase
 export const firebaseConfig = {
@@ -54,6 +62,7 @@ export const firebaseConfig = {
 export const RTDB_ERP_PATH = 'x4sport/erpState';
 export const RTDB_AUTHORIZED_USERS_PATH = `${RTDB_ERP_PATH}/authorizedUsers`;
 export const RTDB_CUSTOMERS_PATH = `${RTDB_ERP_PATH}/customers`;
+export const RTDB_LOAN_REPAYMENTS_PATH = `${RTDB_ERP_PATH}/loanRepayments`;
 export const RTDB_PUBLIC_CATALOG_PATH = 'x4sport/publicCatalog';
 export const RTDB_CONFIG_PATH = 'configuracion/general';
 export const LOCAL_BACKUP_KEY = 'x4sport_erp_backup_v2';
@@ -833,6 +842,141 @@ export async function commitImportBatchReceptionToFirebase(params: {
       ok: true,
       state: res.state,
       createdBatch: res.createdBatch,
+      updatedPaths: Object.keys(patch),
+      source: 'firebase',
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: formatFirebaseError(err),
+      source: 'unavailable',
+    };
+  }
+}
+
+export interface TargetedLoanRepaymentOutcome {
+  ok: boolean;
+  error?: string;
+  state?: AppState;
+  createdRepayment?: LoanRepaymentRecord;
+  updatedPaths?: string[];
+  source: 'firebase' | 'rejected' | 'unavailable';
+}
+
+/**
+ * Registra puntualmente una devolución de préstamo de capital en Firebase RTDB
+ * mediante `.update()` multi-ruta sobre `x4sport/erpState` sin llamar `.set()`
+ * y sin tocar ventas, clientes, inventario, lotes FIFO, gastos operativos,
+ * Fondo Operativo 10%, dividendos, comisiones ni `configuracion/general`.
+ */
+export async function commitLoanRepaymentToFirebase(params: {
+  input: RegisterLoanRepaymentInput;
+  fallbackState: AppState;
+  actorName?: string;
+  actorRole?: 'admin' | 'partner' | 'system';
+}): Promise<TargetedLoanRepaymentOutcome> {
+  let db: { ref: (path: string) => FirebaseDatabaseRef };
+  try {
+    await ensureSilentFirebaseAuth();
+    db = getFirebaseDatabase();
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: formatFirebaseError(err),
+      source: 'unavailable',
+    };
+  }
+
+  try {
+    const rootRef = db.ref(RTDB_ERP_PATH);
+    let rawRemote: Record<string, unknown> | null = null;
+    if (typeof rootRef.once === 'function') {
+      const snap = await rootRef.once('value');
+      if (snap.exists() && snap.val() && typeof snap.val() === 'object') {
+        rawRemote = snap.val() as Record<string, unknown>;
+      }
+    }
+
+    const baseState =
+      rawRemote !== null ? normalizeAppState(rawRemote) : params.fallbackState;
+
+    const existingDuplicate = params.input.clientOperationId
+      ? (baseState.loanRepayments ?? []).find(
+          (item) => item.clientOperationId === params.input.clientOperationId,
+        )
+      : undefined;
+    if (existingDuplicate) {
+      return {
+        ok: true,
+        state: baseState,
+        createdRepayment: existingDuplicate,
+        updatedPaths: [],
+        source: 'firebase',
+      };
+    }
+
+    const res = registerLoanRepayment(baseState, {
+      ...params.input,
+      actorName: params.actorName ?? params.input.actorName,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error ?? 'Operación rechazada por validación.',
+        source: 'rejected',
+      };
+    }
+
+    const created = res.state.loanRepayments?.[0];
+    if (!created) {
+      return {
+        ok: false,
+        error: 'No se pudo generar el registro de devolución de préstamo.',
+        source: 'rejected',
+      };
+    }
+
+    const auditEntry = createSensitiveAuditEntry({
+      actionType: 'DEVOLUCION_PRESTAMO_CAPITAL',
+      actorName: params.actorName,
+      actorRole: params.actorRole,
+      summary: `Devolución Préstamo Capital (${created.modality}): ${created.concept}`,
+      details: `Monto: ${formatUSD(created.amount)} · Vía: ${created.paymentMethod} · Reposición: -${formatUSD(created.montoReposicion)} · Reinversión: -${formatUSD(created.montoReinversion)} · Caja: ${formatUSD(baseState.cashOnHand)} -> ${formatUSD(res.state.cashOnHand)}${created.note ? ` · Nota: ${created.note}` : ''}`,
+      amountUsd: created.amount,
+    });
+    const nextAuditLogs = appendSensitiveAuditLog(
+      res.state.sensitiveAuditLogs,
+      auditEntry,
+    );
+    const nextState: AppState = {
+      ...res.state,
+      sensitiveAuditLogs: nextAuditLogs,
+    };
+
+    const loanKeys = inspectRtdbCollectionKeys(rawRemote?.loanRepayments);
+    const targetLoanKey =
+      rawRemote !== null &&
+      !loanKeys.hasNonNumericKeys &&
+      loanKeys.nextNumericIndex > 0
+        ? String(loanKeys.nextNumericIndex)
+        : created.id.replace(/[.#$/[\]]/g, '_');
+
+    const patch: Record<string, unknown> = {
+      [`loanRepayments/${targetLoanKey}`]: sanitizeForFirebase(created),
+      cashOnHand: nextState.cashOnHand,
+      'funds/replacement': nextState.funds.replacement,
+      'funds/growthReinvestment': nextState.funds.growthReinvestment,
+      movements: sanitizeForFirebase(nextState.movements),
+      sensitiveAuditLogs: sanitizeForFirebase(nextAuditLogs),
+    };
+
+    await rootRef.update(patch);
+    saveLocalStateBackup(nextState, { allowOverwriteEmpty: true });
+
+    return {
+      ok: true,
+      state: nextState,
+      createdRepayment: created,
       updatedPaths: Object.keys(patch),
       source: 'firebase',
     };

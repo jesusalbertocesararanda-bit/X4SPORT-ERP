@@ -34,6 +34,9 @@ import type {
   InventoryItem,
   JerseySize,
   JerseyVersion,
+  LoanRepaymentModality,
+  LoanRepaymentRecord,
+  LoanRepaymentSource,
   MatrixConfigParams,
   OperatingExpenseRecord,
   PartnerName,
@@ -4770,6 +4773,261 @@ export function registerCapitalInjection(
   };
 }
 
+export interface RegisterLoanRepaymentInput {
+  concept: string;
+  modality: LoanRepaymentModality;
+  amount: number;
+  source: LoanRepaymentSource;
+  paymentMethod?: SinglePaymentMethod;
+  note?: string;
+  actorName?: string;
+  clientOperationId?: string;
+}
+
+export interface LoanRepaymentSplitResult {
+  ok: boolean;
+  error?: string;
+  montoReposicion: number;
+  montoReinversion: number;
+  availableSelected: number;
+}
+
+export function calculateLoanRepaymentSplit(
+  funds: FinancialFunds,
+  source: LoanRepaymentSource,
+  rawAmount: number,
+): LoanRepaymentSplitResult {
+  const amount = round2(rawAmount);
+  const availRepo = round2(Math.max(0, funds.replacement));
+  const availReinv = round2(Math.max(0, funds.growthReinvestment));
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    const availableSelected =
+      source === 'replacement'
+        ? availRepo
+        : source === 'growthReinvestment'
+          ? availReinv
+          : round2(availRepo + availReinv);
+    return {
+      ok: false,
+      error: 'El monto de la devolución debe ser mayor a $0.00.',
+      montoReposicion: 0,
+      montoReinversion: 0,
+      availableSelected,
+    };
+  }
+
+  if (source === 'replacement') {
+    if (amount > round2(availRepo + 0.001)) {
+      return {
+        ok: false,
+        error: `Saldo insuficiente en Fondo de Reposición (Costo Base): disponible ${formatUSD(availRepo)}, requerido ${formatUSD(amount)}.`,
+        montoReposicion: 0,
+        montoReinversion: 0,
+        availableSelected: availRepo,
+      };
+    }
+    return {
+      ok: true,
+      montoReposicion: round2(Math.min(availRepo, amount)),
+      montoReinversion: 0,
+      availableSelected: availRepo,
+    };
+  }
+
+  if (source === 'growthReinvestment') {
+    if (amount > round2(availReinv + 0.001)) {
+      return {
+        ok: false,
+        error: `Saldo insuficiente en Fondo Reinversión: disponible ${formatUSD(availReinv)}, requerido ${formatUSD(amount)}.`,
+        montoReposicion: 0,
+        montoReinversion: 0,
+        availableSelected: availReinv,
+      };
+    }
+    return {
+      ok: true,
+      montoReposicion: 0,
+      montoReinversion: round2(Math.min(availReinv, amount)),
+      availableSelected: availReinv,
+    };
+  }
+
+  if (source === 'combined') {
+    const combinedAvailable = round2(availRepo + availReinv);
+    if (amount > round2(combinedAvailable + 0.001)) {
+      return {
+        ok: false,
+        error: `Saldo insuficiente combinado (Reposición + Reinversión): disponible ${formatUSD(combinedAvailable)}, requerido ${formatUSD(amount)}.`,
+        montoReposicion: 0,
+        montoReinversion: 0,
+        availableSelected: combinedAvailable,
+      };
+    }
+    const montoReposicion = round2(Math.min(availRepo, amount));
+    const montoReinversion = round2(
+      Math.min(availReinv, Math.max(0, amount - montoReposicion)),
+    );
+    return {
+      ok: true,
+      montoReposicion,
+      montoReinversion,
+      availableSelected: combinedAvailable,
+    };
+  }
+
+  return {
+    ok: false,
+    error:
+      'Fondo de origen no válido para devolución de préstamo de capital. Solo se permite Reposición, Reinversión o Combinado.',
+    montoReposicion: 0,
+    montoReinversion: 0,
+    availableSelected: 0,
+  };
+}
+
+export function getTotalLoanRepayments(state: AppState): number {
+  return round2(
+    (state.loanRepayments ?? []).reduce(
+      (sum, item) => sum + (Number.isFinite(item.amount) ? item.amount : 0),
+      0,
+    ),
+  );
+}
+
+/**
+ * Registra una devolución de préstamo de capital (sin intereses) descontando
+ * exclusivamente de Caja Física (`cashOnHand`) y de Fondo de Reposición y/o Fondo Reinversión.
+ * NUNCA altera Gastos Operativos, Utilidad Bruta/Neta, Fondo Operativo 10%, Dividendos, Comisiones ni FIFO.
+ */
+export function registerLoanRepayment(
+  state: AppState,
+  input: RegisterLoanRepaymentInput,
+): ActionResult {
+  if (
+    input.clientOperationId &&
+    (state.loanRepayments ?? []).some(
+      (item) => item.clientOperationId === input.clientOperationId,
+    )
+  ) {
+    return {
+      ok: true,
+      state,
+    };
+  }
+
+  const concept = input.concept.trim();
+  if (!concept) {
+    return {
+      ok: false,
+      error: 'Ingresa el acreedor o concepto de la devolución de préstamo.',
+      state,
+    };
+  }
+
+  if (input.modality !== 'Pago total' && input.modality !== 'Abono parcial') {
+    return {
+      ok: false,
+      error: 'Selecciona una modalidad válida (Pago total o Abono parcial).',
+      state,
+    };
+  }
+
+  const amount = round2(input.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return {
+      ok: false,
+      error: 'El monto a devolver debe ser mayor a $0.00.',
+      state,
+    };
+  }
+
+  if (amount > round2(state.cashOnHand + 0.001)) {
+    return {
+      ok: false,
+      error: `Efectivo físico insuficiente en caja (${formatUSD(state.cashOnHand)}) para cubrir la devolución de ${formatUSD(amount)}.`,
+      state,
+    };
+  }
+
+  const split = calculateLoanRepaymentSplit(state.funds, input.source, amount);
+  if (!split.ok) {
+    return {
+      ok: false,
+      error: split.error,
+      state,
+    };
+  }
+
+  const paymentMethod: SinglePaymentMethod =
+    input.paymentMethod ?? 'Efectivo ($)';
+  const cleanNote = input.note?.trim() ?? '';
+  const actorName = input.actorName?.trim();
+  const now = new Date().toISOString();
+
+  const record: LoanRepaymentRecord = {
+    id: `loan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    concept,
+    modality: input.modality,
+    amount,
+    source: input.source,
+    montoReposicion: split.montoReposicion,
+    montoReinversion: split.montoReinversion,
+    paymentMethod,
+    ...(cleanNote ? { note: cleanNote } : {}),
+    ...(actorName ? { registeredBy: actorName, operatorName: actorName } : {}),
+    ...(input.clientOperationId
+      ? { clientOperationId: input.clientOperationId }
+      : {}),
+    createdAt: now,
+  };
+
+  const nextCashOnHand = round2(Math.max(0, state.cashOnHand - amount));
+  const nextFunds: FinancialFunds = {
+    ...state.funds,
+    commissionsBySeller: { ...state.funds.commissionsBySeller },
+    dividendsByPartner: { ...state.funds.dividendsByPartner },
+    replacement: round2(
+      Math.max(0, state.funds.replacement - split.montoReposicion),
+    ),
+    growthReinvestment: round2(
+      Math.max(0, state.funds.growthReinvestment - split.montoReinversion),
+    ),
+  };
+
+  const breakdownParts: string[] = [];
+  if (split.montoReposicion > 0) {
+    breakdownParts.push(`Reposición -${formatUSD(split.montoReposicion)}`);
+  }
+  if (split.montoReinversion > 0) {
+    breakdownParts.push(`Reinversión -${formatUSD(split.montoReinversion)}`);
+  }
+  const breakdownLabel = breakdownParts.join(' + ');
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      cashOnHand: nextCashOnHand,
+      loanRepayments: [record, ...(state.loanRepayments ?? [])],
+      funds: nextFunds,
+      movements: [
+        {
+          id: createUniqueMovementId('mov-loan'),
+          type: 'loan_repayment',
+          description: `Devolución Préstamo Capital [${input.modality}]: ${concept} (${paymentMethod} · ${breakdownLabel})${cleanNote ? ` · Nota: ${cleanNote}` : ''}`,
+          amount: -amount,
+          ...(actorName
+            ? { registeredBy: actorName, operatorName: actorName }
+            : {}),
+          createdAt: now,
+        },
+        ...state.movements.slice(0, MAX_RECENT_MOVEMENTS - 1),
+      ],
+    },
+  };
+}
+
 export interface ReconcileCashInput {
   countedCash: number;
   reason?: string;
@@ -6869,6 +7127,24 @@ export function normalizeAppState(raw: unknown): AppState {
       capitalInjections: toArray<CapitalInjectionRecord>(
         parsed.capitalInjections,
       ),
+      ...(parsed.loanRepayments
+        ? {
+            loanRepayments: toArray<LoanRepaymentRecord>(
+              parsed.loanRepayments,
+            ).map((lr) => ({
+              ...lr,
+              amount: Number.isFinite(Number(lr.amount))
+                ? round2(Number(lr.amount))
+                : 0,
+              montoReposicion: Number.isFinite(Number(lr.montoReposicion))
+                ? round2(Number(lr.montoReposicion))
+                : 0,
+              montoReinversion: Number.isFinite(Number(lr.montoReinversion))
+                ? round2(Number(lr.montoReinversion))
+                : 0,
+            })),
+          }
+        : {}),
       inventoryAdjustments: toArray<InventoryAdjustmentRecord>(
         parsed.inventoryAdjustments,
       ),

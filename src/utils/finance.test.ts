@@ -15,6 +15,7 @@ import {
   calculateElapsedTransitDays,
   calculateFourLayerMatrix,
   calculateFourLayerMatrixConsolidated,
+  calculateLoanRepaymentSplit,
   calculateReceptionAllocation,
   closeAuditSession,
   collectReceivable,
@@ -37,6 +38,7 @@ import {
   getLowStockItems,
   getTotalAllocatedFunds,
   getTotalInventoryCostValue,
+  getTotalLoanRepayments,
   getTotalReceivables,
   getTotalUnits,
   getTransitAlertStatus,
@@ -55,6 +57,7 @@ import {
   recoverStartupErpState,
   registerCapitalInjection,
   registerDirectPurchaseBatch,
+  registerLoanRepayment,
   registerManualInventoryAdjustment,
   registerMultiItemSale,
   registerOperatingExpense,
@@ -3653,6 +3656,190 @@ test('receiveImportBatch supports model/player substitution, unregistered added 
   assert.equal(hydrated.sensitiveAuditLogs?.[0].id, 'audit-test-1');
   assert.equal(hydrated.sensitiveAuditLogs?.[0].summary, 'Ajuste en recepción de lote en tránsito');
 });
+
+test('registerLoanRepayment descuenta de Caja Física y Reposición/Reinversión (incluyendo Combinado) sin alterar gastos, utilidad, 10%, dividendos ni FIFO', () => {
+  let state = createDemoSeedState();
+  state = reconcileCashOnHand(state, { countedCash: 0 }).state;
+  const saleRes = registerMultiItemSale(state, {
+    items: [{ skuId: 'sku-fcb-1', quantity: 4, unitPrice: 35 }], // $140 sale
+    customerName: 'Cliente Préstamo',
+    seller: 'Jesús',
+    paymentStatus: 'Cobrado',
+  });
+  assert.equal(saleRes.ok, true);
+  state = saleRes.state;
+
+  const initialExpensesCount = state.operatingExpenses.length;
+  const initialExpensesTotal = state.operatingExpenses.reduce(
+    (s, e) => s + e.amount,
+    0,
+  );
+  const initialHistoricalProfit = state.historicalNetProfit;
+  const initialOperatingAndAds = state.funds.operatingAndAds;
+  const initialCommissions = state.funds.commissions;
+  const initialDividends = { ...state.funds.dividendsByPartner };
+  const initialInventorySnapshot = JSON.stringify(state.inventory);
+  const initialRepo = state.funds.replacement;
+  const initialGrowth = state.funds.growthReinvestment;
+  const initialCash = state.cashOnHand;
+
+  // 1. Abono parcial exclusivamente desde Fondo de Reposición ($10)
+  const partialRepo = registerLoanRepayment(state, {
+    concept: 'Préstamo capital inicial lote Barcelona',
+    modality: 'Abono parcial',
+    amount: 10,
+    source: 'replacement',
+    paymentMethod: 'Binance USDT',
+    note: 'Abono #1 sin intereses',
+    actorName: 'Jesús César',
+    clientOperationId: 'loan-op-1',
+  });
+  assert.equal(partialRepo.ok, true);
+  state = partialRepo.state;
+
+  assert.equal(state.cashOnHand, round2(initialCash - 10));
+  assert.equal(state.funds.replacement, round2(initialRepo - 10));
+  assert.equal(state.funds.growthReinvestment, initialGrowth);
+  assert.equal(state.loanRepayments?.length, 1);
+  assert.equal(state.loanRepayments?.[0].montoReposicion, 10);
+  assert.equal(state.loanRepayments?.[0].montoReinversion, 0);
+  assert.equal(state.movements[0].type, 'loan_repayment');
+  assert.equal(state.movements[0].amount, -10);
+
+  // Idempotencia con mismo clientOperationId no duplica
+  const dupAttempt = registerLoanRepayment(state, {
+    concept: 'Préstamo capital inicial lote Barcelona',
+    modality: 'Abono parcial',
+    amount: 10,
+    source: 'replacement',
+    paymentMethod: 'Binance USDT',
+    clientOperationId: 'loan-op-1',
+  });
+  assert.equal(dupAttempt.ok, true);
+  assert.equal(dupAttempt.state.loanRepayments?.length, 1);
+
+  // 2. Pago combinado: consume TODO lo que queda en Reposición y solo la diferencia de Reinversión
+  const remainingRepo = state.funds.replacement;
+  const combinedAmount = round2(remainingRepo + 15);
+  const combinedRes = registerLoanRepayment(state, {
+    concept: 'Liquidación préstamo proveedor',
+    modality: 'Pago total',
+    amount: combinedAmount,
+    source: 'combined',
+    paymentMethod: 'Efectivo ($)',
+    actorName: 'Jesús César',
+  });
+  assert.equal(combinedRes.ok, true);
+  state = combinedRes.state;
+
+  assert.equal(state.funds.replacement, 0);
+  assert.equal(state.funds.growthReinvestment, round2(initialGrowth - 15));
+  assert.equal(state.cashOnHand, round2(initialCash - 10 - combinedAmount));
+  assert.equal(state.loanRepayments?.length, 2);
+  assert.equal(state.loanRepayments?.[0].montoReposicion, remainingRepo);
+  assert.equal(state.loanRepayments?.[0].montoReinversion, 15);
+  assert.equal(getTotalLoanRepayments(state), round2(10 + combinedAmount));
+
+  // Verificar INVARIANTES estrictos: Gastos, Utilidad, 10%, Comisiones, Dividendos e Inventario FIFO intactos
+  assert.equal(state.operatingExpenses.length, initialExpensesCount);
+  assert.equal(
+    state.operatingExpenses.reduce((s, e) => s + e.amount, 0),
+    initialExpensesTotal,
+  );
+  assert.equal(state.historicalNetProfit, initialHistoricalProfit);
+  assert.equal(state.funds.operatingAndAds, initialOperatingAndAds);
+  assert.equal(state.funds.commissions, initialCommissions);
+  assert.deepEqual(state.funds.dividendsByPartner, initialDividends);
+  assert.equal(JSON.stringify(state.inventory), initialInventorySnapshot);
+  assert.equal(getCashBackedFundsSummary(state).isStrictlyCashBacked, true);
+
+  // Hidratación Firebase preserva loanRepayments y su desglose
+  const hydrated = normalizeAppState(sanitizeForFirebase(state));
+  assert.equal(hydrated.loanRepayments?.length, 2);
+  assert.equal(hydrated.loanRepayments?.[0].montoReposicion, remainingRepo);
+  assert.equal(hydrated.loanRepayments?.[0].montoReinversion, 15);
+});
+
+test('registerLoanRepayment y calculateLoanRepaymentSplit rechazan saldos insuficientes, montos inválidos y fondos no permitidos', () => {
+  let state = createInitialState();
+  state = {
+    ...state,
+    cashOnHand: 80,
+    funds: {
+      ...state.funds,
+      replacement: 30,
+      growthReinvestment: 25,
+      operatingAndAds: 100, // No puede usarse para devolver préstamos de capital
+    },
+  };
+
+  // Concepto vacío
+  const noConcept = registerLoanRepayment(state, {
+    concept: '   ',
+    modality: 'Pago total',
+    amount: 10,
+    source: 'replacement',
+  });
+  assert.equal(noConcept.ok, false);
+
+  // Monto <= 0
+  const zeroAmt = registerLoanRepayment(state, {
+    concept: 'Acreedor',
+    modality: 'Abono parcial',
+    amount: 0,
+    source: 'replacement',
+  });
+  assert.equal(zeroAmt.ok, false);
+
+  // Supera Caja Física
+  const overCash = registerLoanRepayment(state, {
+    concept: 'Acreedor',
+    modality: 'Pago total',
+    amount: 90,
+    source: 'combined',
+  });
+  assert.equal(overCash.ok, false);
+  assert.match(overCash.error ?? '', /Efectivo físico insuficiente/i);
+
+  // Supera Fondo de Reposición aunque Caja Física sea mayor
+  const overRepo = registerLoanRepayment(state, {
+    concept: 'Acreedor',
+    modality: 'Abono parcial',
+    amount: 35,
+    source: 'replacement',
+  });
+  assert.equal(overRepo.ok, false);
+  assert.match(overRepo.error ?? '', /Fondo de Reposición/i);
+
+  // Supera Fondo Reinversión
+  const overGrowth = registerLoanRepayment(state, {
+    concept: 'Acreedor',
+    modality: 'Abono parcial',
+    amount: 26,
+    source: 'growthReinvestment',
+  });
+  assert.equal(overGrowth.ok, false);
+  assert.match(overGrowth.error ?? '', /Fondo Reinversión/i);
+
+  // Supera suma Combinada ($30 + $25 = $55) aunque Caja Física tenga $80
+  const overCombined = registerLoanRepayment(state, {
+    concept: 'Acreedor',
+    modality: 'Pago total',
+    amount: 56,
+    source: 'combined',
+  });
+  assert.equal(overCombined.ok, false);
+  assert.match(overCombined.error ?? '', /combinado/i);
+
+  // Fondo inválido forzado en runtime
+  const invalidSplit = calculateLoanRepaymentSplit(
+    state.funds,
+    'operatingFund' as unknown as 'replacement',
+    10,
+  );
+  assert.equal(invalidSplit.ok, false);
+});
+
 
 
 

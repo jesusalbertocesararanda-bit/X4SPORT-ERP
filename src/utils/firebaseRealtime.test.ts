@@ -11,6 +11,7 @@ import {
 import {
   buildPublicCatalogSnapshot,
   commitImportBatchReceptionToFirebase,
+  commitLoanRepaymentToFirebase,
   deleteSingleAuthorizedUserFromFirebase,
   ensureSilentFirebaseAuth,
   RTDB_AUTHORIZED_USERS_PATH,
@@ -1289,6 +1290,114 @@ test('deleteSingleAuthorizedUserFromFirebase elimina únicamente el nodo objetiv
     }
   }
 });
+
+test('commitLoanRepaymentToFirebase ejecuta .update() puntual sin llamar .set() y sin tocar ventas, gastos, 10%, dividendos ni configuracion/general', async () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let setCalls = 0;
+  let touchedConfigPath = false;
+  const updateCalls: Array<{ path: string; patch: Record<string, unknown> }> = [];
+
+  const remoteSnapshot = {
+    ...createInitialState(),
+    cashOnHand: 220,
+    funds: {
+      replacement: 70,
+      commissions: 12,
+      commissionsBySeller: { Jesús: 12, Josué: 0, Gabriel: 0 },
+      operatingAndAds: 25,
+      growthReinvestment: 80,
+      dividendsByPartner: { Jesús: 20, Josué: 10, Gabriel: 3 },
+      reinvestedFromDividendsTotal: 0,
+    },
+  };
+
+  (globalThis as { window?: unknown }).window = {
+    firebase: {
+      apps: [{}],
+      initializeApp: () => ({}),
+      app: () => ({}),
+      auth: () => ({
+        currentUser: { uid: 'uid-admin', isAnonymous: false },
+      }),
+      database: () => ({
+        ref: (path: string) => ({
+          once: async () => ({
+            exists: () => true,
+            val: () => remoteSnapshot,
+          }),
+          set: async () => {
+            setCalls += 1;
+          },
+          update: async (patch: Record<string, unknown>) => {
+            if (path === RTDB_CONFIG_PATH) touchedConfigPath = true;
+            updateCalls.push({ path, patch });
+          },
+        }),
+      }),
+    },
+  };
+
+  try {
+    const outcome = await commitLoanRepaymentToFirebase({
+      fallbackState: remoteSnapshot,
+      actorName: 'Jesús César',
+      actorRole: 'admin',
+      input: {
+        concept: 'Devolución capital inventario Q4',
+        modality: 'Pago total',
+        amount: 100, // $70 de Reposición + $30 de Reinversión
+        source: 'combined',
+        paymentMethod: 'Binance USDT',
+        note: 'Pago completo sin intereses',
+        clientOperationId: 'op-loan-firebase-1',
+      },
+    });
+
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.source, 'firebase');
+    assert.equal(setCalls, 0);
+    assert.equal(touchedConfigPath, false);
+    assert.equal(updateCalls.length, 1);
+    assert.equal(updateCalls[0].path, RTDB_ERP_PATH);
+
+    const patch = updateCalls[0].patch;
+    const patchKeys = Object.keys(patch);
+
+    assert.ok(patchKeys.some((k) => k.startsWith('loanRepayments/')));
+    assert.equal(patchKeys.includes('loanRepayments'), false);
+    assert.equal(patch.cashOnHand, 120);
+    assert.equal(patch['funds/replacement'], 0);
+    assert.equal(patch['funds/growthReinvestment'], 50);
+    assert.ok(patchKeys.includes('movements'));
+    assert.ok(patchKeys.includes('sensitiveAuditLogs'));
+
+    // Verifica que NO sobrescriba colecciones o nodos ajenos
+    assert.equal('funds' in patch, false);
+    assert.equal('funds/operatingAndAds' in patch, false);
+    assert.equal('funds/dividendsByPartner' in patch, false);
+    assert.equal('operatingExpenses' in patch, false);
+    assert.equal('sales' in patch, false);
+    assert.equal('customers' in patch, false);
+    assert.equal('receivables' in patch, false);
+    assert.equal('inventory' in patch, false);
+    assert.equal('purchaseBatches' in patch, false);
+    assert.equal('authorizedUsers' in patch, false);
+
+    assert.equal(outcome.createdRepayment?.montoReposicion, 70);
+    assert.equal(outcome.createdRepayment?.montoReinversion, 30);
+    assert.equal(
+      outcome.state?.sensitiveAuditLogs?.[0]?.actionType,
+      'DEVOLUCION_PRESTAMO_CAPITAL',
+    );
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
 
 
 
