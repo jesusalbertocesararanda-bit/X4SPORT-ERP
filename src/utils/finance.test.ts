@@ -39,6 +39,7 @@ import {
   getTotalAllocatedFunds,
   getTotalInventoryCostValue,
   getTotalLoanRepayments,
+  getTotalCommissionWithdrawals,
   getTotalReceivables,
   getTotalUnits,
   getTransitAlertStatus,
@@ -76,11 +77,13 @@ import {
   updateExchangeRates,
   voidSaleTransaction,
   withdrawPartnerDividends,
+  withdrawSellerCommission,
 } from './finance';
 import { buildCustomerDirectory } from './customers';
 import { buildSalesReportRows } from './reports';
 import { computeSalesRanking } from './statistics';
 import { buildPublicCatalogGroups } from './publicCatalog';
+import { resolveVoucherFromMovement } from './movementVoucherResolver';
 
 test('initial baseline state matches exact mandatory X4SPORT balances without fake demo items', () => {
   const state = createInitialState();
@@ -4201,6 +4204,184 @@ test('+ Agregar franela en recepción soporta costo fábrica $0.00 (obsequio/bon
   assert.equal(pricedSku.cogs, 13.5); // $11.50 fábrica + $2.00 flete prorrateado
   assert.equal(pricedSku.fifoBatches[0].unitCost, 13.5);
 });
+
+test('withdrawSellerCommission liquida parcial y totalmente comisiones 4% de Capa 2 sin alterar Capa 1/3/4a/4b ni gastos ni utilidad', () => {
+  let state = createInitialState();
+  state = {
+    ...state,
+    cashOnHand: 275,
+    historicalNetProfit: 125,
+    funds: {
+      replacement: 100,
+      commissions: 50,
+      commissionsBySeller: { Jesús: 25, Josué: 15, Gabriel: 10 },
+      operatingAndAds: 20,
+      growthReinvestment: 80,
+      dividendsByPartner: { Jesús: 12, Josué: 8, Gabriel: 5 },
+      reinvestedFromDividendsTotal: 0,
+    },
+  };
+
+  const initialExpensesCount = state.operatingExpenses.length;
+  const initialExpensesSum = state.operatingExpenses.reduce(
+    (sum, item) => sum + item.amount,
+    0,
+  );
+  const initialProfit = state.historicalNetProfit;
+  const initialInventory = JSON.stringify(state.inventory);
+
+  // 1. Retiro parcial de Jesús ($10 de $25)
+  const partialRes = withdrawSellerCommission(state, {
+    seller: 'Jesús',
+    amount: 10,
+    paymentMethod: 'Binance USDT',
+    note: 'Abono semanal comisión',
+    actorName: 'Jesús César',
+    clientOperationId: 'com-op-jesus-1',
+  });
+  assert.equal(partialRes.ok, true);
+  state = partialRes.state;
+
+  assert.equal(state.cashOnHand, 265);
+  assert.equal(state.funds.commissionsBySeller.Jesús, 15);
+  assert.equal(state.funds.commissionsBySeller.Josué, 15);
+  assert.equal(state.funds.commissionsBySeller.Gabriel, 10);
+  assert.equal(state.funds.commissions, 40);
+  assert.equal(state.commissionWithdrawals?.length, 1);
+  assert.equal(state.commissionWithdrawals?.[0].previousBalance, 25);
+  assert.equal(state.commissionWithdrawals?.[0].remainingBalance, 15);
+  assert.equal(state.commissionWithdrawals?.[0].paymentMethod, 'Binance USDT');
+  assert.equal(state.commissionWithdrawals?.[0].note, 'Abono semanal comisión');
+  assert.equal(state.movements[0].type, 'commission_withdrawal');
+  assert.equal(state.movements[0].amount, -10);
+  assert.equal(getCashBackedFundsSummary(state).isStrictlyCashBacked, true);
+
+  // Idempotencia con mismo clientOperationId no duplica
+  const dupAttempt = withdrawSellerCommission(state, {
+    seller: 'Jesús',
+    amount: 10,
+    paymentMethod: 'Binance USDT',
+    clientOperationId: 'com-op-jesus-1',
+  });
+  assert.equal(dupAttempt.ok, true);
+  assert.equal(dupAttempt.state.commissionWithdrawals?.length, 1);
+  assert.equal(dupAttempt.state.cashOnHand, 265);
+
+  // 2. Retiro total de Josué (monto omitido -> liquida sus $15.00)
+  const fullRes = withdrawSellerCommission(state, {
+    seller: 'Josué',
+    paymentMethod: 'Efectivo ($)',
+    actorName: 'Jesús César',
+    clientOperationId: 'com-op-josue-1',
+  });
+  assert.equal(fullRes.ok, true);
+  state = fullRes.state;
+
+  assert.equal(state.cashOnHand, 250);
+  assert.equal(state.funds.commissionsBySeller.Josué, 0);
+  assert.equal(state.funds.commissions, 25);
+  assert.equal(state.commissionWithdrawals?.length, 2);
+  assert.equal(getTotalCommissionWithdrawals(state), 25);
+
+  // Invariantes estrictos: Capa 1, Capa 3, Capa 4a, Capa 4b, Gastos, Utilidad e Inventario FIFO intactos
+  assert.equal(state.funds.replacement, 100);
+  assert.equal(state.funds.operatingAndAds, 20);
+  assert.equal(state.funds.growthReinvestment, 80);
+  assert.deepEqual(state.funds.dividendsByPartner, {
+    Jesús: 12,
+    Josué: 8,
+    Gabriel: 5,
+  });
+  assert.equal(state.operatingExpenses.length, initialExpensesCount);
+  assert.equal(
+    state.operatingExpenses.reduce((sum, item) => sum + item.amount, 0),
+    initialExpensesSum,
+  );
+  assert.equal(state.historicalNetProfit, initialProfit);
+  assert.equal(JSON.stringify(state.inventory), initialInventory);
+  assert.equal(getCashBackedFundsSummary(state).isStrictlyCashBacked, true);
+
+  // Normalización preserva commissionWithdrawals
+  const hydrated = normalizeAppState(sanitizeForFirebase(state));
+  assert.equal(hydrated.commissionWithdrawals?.length, 2);
+  assert.equal(hydrated.commissionWithdrawals?.[1].previousBalance, 25);
+  assert.equal(hydrated.commissionWithdrawals?.[1].remainingBalance, 15);
+  assert.equal(hydrated.commissionWithdrawals?.[1].paymentMethod, 'Binance USDT');
+
+  // Reapertura de comprobante JPG desde movimiento de comisión
+  const jesusMovement = state.movements[1];
+  const voucher = resolveVoucherFromMovement(jesusMovement, state);
+  assert.equal(voucher.type, 'partner_payout');
+  if (voucher.type === 'partner_payout') {
+    assert.equal(voucher.partnerName, 'Jesús César');
+    assert.equal(voucher.paidAmount, 10);
+    assert.equal(voucher.previousBalance, 25);
+    assert.equal(voucher.remainingBalance, 15);
+    assert.equal(voucher.paymentMethod, 'Binance USDT');
+    assert.match(voucher.concept, /Liquidación Comisión Venta 4% - Capa 2/i);
+    assert.match(voucher.concept, /Abono semanal comisión/i);
+  }
+});
+
+test('withdrawSellerCommission rechaza montos inválidos, exceso sobre comisión o caja, y no depende del candado Mínimo Vital de Capa 4b', () => {
+  const state = {
+    ...createInitialState(),
+    cashOnHand: 80, // Debajo del Mínimo Vital ($150) para dividendos, pero válido para Capa 2 <= $80
+    funds: {
+      replacement: 20,
+      commissions: 40,
+      commissionsBySeller: { Jesús: 0, Josué: 15, Gabriel: 25 },
+      operatingAndAds: 10,
+      growthReinvestment: 10,
+      dividendsByPartner: { Jesús: 0, Josué: 0, Gabriel: 0 },
+      reinvestedFromDividendsTotal: 0,
+    },
+  };
+
+  // Vendedor sin comisiones disponibles
+  const zeroSeller = withdrawSellerCommission(state, { seller: 'Jesús' });
+  assert.equal(zeroSeller.ok, false);
+  assert.match(zeroSeller.error ?? '', /no tiene comisiones/i);
+
+  // Monto <= 0
+  const zeroAmount = withdrawSellerCommission(state, {
+    seller: 'Josué',
+    amount: 0,
+  });
+  assert.equal(zeroAmount.ok, false);
+
+  // Supera comisión del vendedor (aunque cashOnHand sea $80)
+  const overSeller = withdrawSellerCommission(state, {
+    seller: 'Josué',
+    amount: 16,
+  });
+  assert.equal(overSeller.ok, false);
+  assert.match(overSeller.error ?? '', /supera las comisiones disponibles/i);
+
+  // Supera cashOnHand aunque vendedor tenga comisión suficiente
+  const lowCashState = {
+    ...state,
+    cashOnHand: 10,
+  };
+  const overCash = withdrawSellerCommission(lowCashState, {
+    seller: 'Gabriel',
+    amount: 20,
+  });
+  assert.equal(overCash.ok, false);
+  assert.match(overCash.error ?? '', /Efectivo físico insuficiente/i);
+
+  // Capa 2 SÍ puede retirarse cuando cashOnHand < $150 (no aplica candado Mínimo Vital de Capa 4b)
+  const belowVitalOk = withdrawSellerCommission(state, {
+    seller: 'Gabriel',
+    amount: 20,
+    paymentMethod: 'Zelle',
+  });
+  assert.equal(belowVitalOk.ok, true);
+  assert.equal(belowVitalOk.state.cashOnHand, 60);
+  assert.equal(belowVitalOk.state.funds.commissionsBySeller.Gabriel, 5);
+  assert.equal(belowVitalOk.state.funds.commissions, 20);
+});
+
 
 
 

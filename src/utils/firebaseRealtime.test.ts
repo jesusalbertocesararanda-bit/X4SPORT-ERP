@@ -10,6 +10,7 @@ import {
 } from './finance';
 import {
   buildPublicCatalogSnapshot,
+  commitCommissionWithdrawalToFirebase,
   commitImportBatchReceptionToFirebase,
   commitLoanRepaymentToFirebase,
   deleteSingleAuthorizedUserFromFirebase,
@@ -1730,6 +1731,271 @@ test('commitLoanRepaymentToFirebase respeta idempotencia por clientOperationId y
     }
   }
 });
+
+test('commitCommissionWithdrawalToFirebase ejecuta .transaction() atómica sobre estado vivo del servidor sin llamar .set()/.once()/.update() y preserva datos concurrentes', async () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let setCalls = 0;
+  let onceCalls = 0;
+  let updateCalls = 0;
+  let touchedConfigPath = false;
+  const transactionPaths: string[] = [];
+
+  const staleLocalSnapshot = {
+    ...createInitialState(),
+    cashOnHand: 200,
+    funds: {
+      replacement: 90,
+      commissions: 10,
+      commissionsBySeller: { Jesús: 10, Josué: 0, Gabriel: 0 },
+      operatingAndAds: 20,
+      growthReinvestment: 60,
+      dividendsByPartner: { Jesús: 10, Josué: 6, Gabriel: 4 },
+      reinvestedFromDividendsTotal: 0,
+    },
+  };
+
+  // Estado autoritativo en servidor con comisiones y ventas concurrentes de otro socio
+  const authoritativeRemote = {
+    ...staleLocalSnapshot,
+    cashOnHand: 250,
+    funds: {
+      ...staleLocalSnapshot.funds,
+      commissions: 34,
+      commissionsBySeller: { Jesús: 24, Josué: 6, Gabriel: 4 },
+    },
+    sales: [
+      {
+        id: 'sale-concurrent-com-1',
+        receiptNumber: '#1008',
+        date: '2026-12-09',
+        createdAt: '2026-12-09T10:00:00.000Z',
+        customerName: 'Cliente Concurrente',
+        seller: 'Jesús' as const,
+        paymentType: 'Contado' as const,
+        paymentMethod: 'Efectivo ($)',
+        items: [],
+        subtotal: 50,
+        discountPercent: 0,
+        discountAmount: 0,
+        total: 50,
+        totalCogs: 20,
+        commission: 2,
+        netProfit: 28,
+        operatingAndAdsAllocation: 2.8,
+        growthReinvestmentAllocation: 20.16,
+        dividendsAllocation: 5.04,
+        paidAmount: 50,
+        pendingAmount: 0,
+      },
+    ],
+  };
+
+  (globalThis as { window?: unknown }).window = {
+    firebase: {
+      apps: [{}],
+      initializeApp: () => ({}),
+      app: () => ({}),
+      auth: () => ({
+        currentUser: { uid: 'uid-admin', isAnonymous: false },
+      }),
+      database: () => ({
+        ref: (path: string) => ({
+          once: async () => {
+            onceCalls += 1;
+            return { exists: () => true, val: () => authoritativeRemote };
+          },
+          set: async () => {
+            setCalls += 1;
+          },
+          update: async () => {
+            if (path === RTDB_CONFIG_PATH) touchedConfigPath = true;
+            updateCalls += 1;
+          },
+          transaction: async (updater: (current: unknown) => unknown) => {
+            if (path === RTDB_CONFIG_PATH) touchedConfigPath = true;
+            transactionPaths.push(path);
+            const nextVal = updater(authoritativeRemote);
+            assert.notEqual(nextVal, undefined);
+            return {
+              committed: true,
+              snapshot: {
+                exists: () => true,
+                val: () => nextVal,
+              },
+            };
+          },
+        }),
+      }),
+    },
+  };
+
+  try {
+    const outcome = await commitCommissionWithdrawalToFirebase({
+      fallbackState: staleLocalSnapshot,
+      actorName: 'Jesús César',
+      actorRole: 'admin',
+      input: {
+        seller: 'Jesús',
+        amount: 15,
+        paymentMethod: 'Binance USDT',
+        note: 'Liquidación parcial quincenal',
+        clientOperationId: 'op-com-firebase-1',
+      },
+    });
+
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.source, 'firebase');
+    assert.deepEqual(outcome.updatedPaths, [RTDB_ERP_PATH]);
+    assert.equal(setCalls, 0);
+    assert.equal(onceCalls, 0);
+    assert.equal(updateCalls, 0);
+    assert.equal(touchedConfigPath, false);
+    assert.deepEqual(transactionPaths, [RTDB_ERP_PATH]);
+
+    // Dedujo sobre el estado vivo del servidor ($250 -> $235; Jesús $24 -> $9; Capa 2 $34 -> $19)
+    assert.equal(outcome.state?.cashOnHand, 235);
+    assert.equal(outcome.state?.funds.commissionsBySeller.Jesús, 9);
+    assert.equal(outcome.state?.funds.commissions, 19);
+    assert.equal(outcome.createdWithdrawal?.previousBalance, 24);
+    assert.equal(outcome.createdWithdrawal?.remainingBalance, 9);
+
+    // Mantiene intactos Capa 1, Capa 3, Capa 4a, Capa 4b y ventas concurrentes
+    assert.equal(outcome.state?.funds.replacement, 90);
+    assert.equal(outcome.state?.funds.operatingAndAds, 20);
+    assert.equal(outcome.state?.funds.growthReinvestment, 60);
+    assert.deepEqual(outcome.state?.funds.dividendsByPartner, {
+      Jesús: 10,
+      Josué: 6,
+      Gabriel: 4,
+    });
+    assert.equal(outcome.state?.sales.length, 1);
+    assert.equal(outcome.state?.sales[0]?.id, 'sale-concurrent-com-1');
+    assert.match(
+      outcome.state?.sensitiveAuditLogs?.[0]?.summary ?? '',
+      /Retiro Comisión 4%/i,
+    );
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
+test('commitCommissionWithdrawalToFirebase respeta idempotencia por clientOperationId y rechaza si comisión o caja viva del servidor son insuficientes', async () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+
+  const base = {
+    ...createInitialState(),
+    cashOnHand: 180,
+    funds: {
+      replacement: 80,
+      commissions: 20,
+      commissionsBySeller: { Jesús: 20, Josué: 0, Gabriel: 0 },
+      operatingAndAds: 20,
+      growthReinvestment: 40,
+      dividendsByPartner: { Jesús: 10, Josué: 5, Gabriel: 5 },
+      reinvestedFromDividendsTotal: 0,
+    },
+    commissionWithdrawals: [
+      {
+        id: 'com-existing-1',
+        seller: 'Jesús' as const,
+        amount: 10,
+        previousBalance: 30,
+        remainingBalance: 20,
+        paymentMethod: 'Efectivo ($)' as const,
+        createdAt: '2026-12-08T10:00:00.000Z',
+        clientOperationId: 'op-com-dup-1',
+      },
+    ],
+  };
+
+  let remoteServerState = base;
+
+  (globalThis as { window?: unknown }).window = {
+    firebase: {
+      apps: [{}],
+      initializeApp: () => ({}),
+      app: () => ({}),
+      auth: () => ({
+        currentUser: { uid: 'uid-admin', isAnonymous: false },
+      }),
+      database: () => ({
+        ref: () => ({
+          transaction: async (updater: (current: unknown) => unknown) => {
+            const nextVal = updater(remoteServerState);
+            if (nextVal === undefined) {
+              return {
+                committed: false,
+                snapshot: { exists: () => true, val: () => remoteServerState },
+              };
+            }
+            return {
+              committed: true,
+              snapshot: { exists: () => true, val: () => nextVal },
+            };
+          },
+        }),
+      }),
+    },
+  };
+
+  try {
+    // 1. Idempotencia: operación ya registrada no vuelve a descontar
+    const dupOutcome = await commitCommissionWithdrawalToFirebase({
+      fallbackState: createInitialState(),
+      actorName: 'Jesús César',
+      actorRole: 'admin',
+      input: {
+        seller: 'Jesús',
+        amount: 10,
+        paymentMethod: 'Efectivo ($)',
+        clientOperationId: 'op-com-dup-1',
+      },
+    });
+
+    assert.equal(dupOutcome.ok, true);
+    assert.equal(dupOutcome.source, 'firebase');
+    assert.deepEqual(dupOutcome.updatedPaths, []);
+    assert.equal(dupOutcome.state?.cashOnHand, 180);
+    assert.equal(dupOutcome.createdWithdrawal?.id, 'com-existing-1');
+
+    // 2. Rechazo lógico cuando el servidor tiene saldo insuficiente en Capa 2
+    remoteServerState = {
+      ...base,
+      funds: {
+        ...base.funds,
+        commissions: 5,
+        commissionsBySeller: { Jesús: 5, Josué: 0, Gabriel: 0 },
+      },
+    };
+
+    const rejectOutcome = await commitCommissionWithdrawalToFirebase({
+      fallbackState: base,
+      actorName: 'Jesús César',
+      actorRole: 'admin',
+      input: {
+        seller: 'Jesús',
+        amount: 15,
+        paymentMethod: 'Binance USDT',
+        clientOperationId: 'op-com-fail-1',
+      },
+    });
+
+    assert.equal(rejectOutcome.ok, false);
+    assert.equal(rejectOutcome.source, 'rejected');
+    assert.match(rejectOutcome.error ?? '', /supera las comisiones disponibles/i);
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
 
 
 

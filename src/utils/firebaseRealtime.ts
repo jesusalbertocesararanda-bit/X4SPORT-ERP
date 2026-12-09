@@ -6,6 +6,7 @@ import {
 import type {
   AppState,
   AuthorizedUserRecord,
+  CommissionWithdrawalRecord,
   CustomerProfile,
   ExchangeRates,
   GeneralConfig,
@@ -41,6 +42,8 @@ import {
   type RegisterLoanRepaymentInput,
   sanitizeForFirebase,
   toArray,
+  withdrawSellerCommission,
+  type WithdrawSellerCommissionInput,
 } from './finance';
 import {
   appendSensitiveAuditLog,
@@ -63,6 +66,7 @@ export const RTDB_ERP_PATH = 'x4sport/erpState';
 export const RTDB_AUTHORIZED_USERS_PATH = `${RTDB_ERP_PATH}/authorizedUsers`;
 export const RTDB_CUSTOMERS_PATH = `${RTDB_ERP_PATH}/customers`;
 export const RTDB_LOAN_REPAYMENTS_PATH = `${RTDB_ERP_PATH}/loanRepayments`;
+export const RTDB_COMMISSION_WITHDRAWALS_PATH = `${RTDB_ERP_PATH}/commissionWithdrawals`;
 export const RTDB_PUBLIC_CATALOG_PATH = 'x4sport/publicCatalog';
 export const RTDB_CONFIG_PATH = 'configuracion/general';
 export const LOCAL_BACKUP_KEY = 'x4sport_erp_backup_v2';
@@ -784,6 +788,110 @@ export async function commitLoanRepaymentToFirebase(params: {
       ok: true,
       state: outcome.state,
       createdRepayment: matchedCreated ?? resolvedRepayment,
+      updatedPaths: wasDuplicateIdempotent ? [] : [RTDB_ERP_PATH],
+      source: outcome.source,
+    };
+  }
+
+  return {
+    ok: false,
+    error: outcome.error,
+    source: outcome.source,
+  };
+}
+
+export interface TargetedCommissionWithdrawalOutcome {
+  ok: boolean;
+  error?: string;
+  state?: AppState;
+  createdWithdrawal?: CommissionWithdrawalRecord;
+  updatedPaths?: string[];
+  source: 'firebase' | 'rejected' | 'unavailable';
+}
+
+/**
+ * Registra de forma atómica un retiro/liquidación de comisión del 4% (Capa 2) en Firebase RTDB
+ * mediante `transactErpState` (`.transaction()` sobre `x4sport/erpState`), aplicando
+ * `withdrawSellerCommission` sobre el estado vivo normalizado del servidor sin sobrescribir
+ * operaciones concurrentes de otros socios ni tocar Capa 1, Capa 3, Capa 4a o Capa 4b.
+ */
+export async function commitCommissionWithdrawalToFirebase(params: {
+  input: WithdrawSellerCommissionInput;
+  fallbackState: AppState;
+  actorName?: string;
+  actorRole?: 'admin' | 'partner' | 'system';
+}): Promise<TargetedCommissionWithdrawalOutcome> {
+  let resolvedWithdrawal: CommissionWithdrawalRecord | undefined;
+  let wasDuplicateIdempotent = false;
+
+  const outcome = await transactErpState((current) => {
+    resolvedWithdrawal = undefined;
+    wasDuplicateIdempotent = false;
+
+    const existingDuplicate = params.input.clientOperationId
+      ? (current.commissionWithdrawals ?? []).find(
+          (item) => item.clientOperationId === params.input.clientOperationId,
+        )
+      : undefined;
+    if (existingDuplicate) {
+      resolvedWithdrawal = existingDuplicate;
+      wasDuplicateIdempotent = true;
+      return {
+        ok: true,
+        state: current,
+      };
+    }
+
+    const res = withdrawSellerCommission(current, {
+      ...params.input,
+      actorName: params.actorName ?? params.input.actorName,
+    });
+    if (!res.ok) {
+      return res;
+    }
+
+    const created = res.state.commissionWithdrawals?.[0];
+    if (!created) {
+      return {
+        ok: false,
+        error: 'No se pudo generar el registro de retiro de comisión.',
+        state: current,
+      };
+    }
+
+    const auditEntry = createSensitiveAuditEntry({
+      actionType: 'ARQUEO_CAJA',
+      actorName: params.actorName,
+      actorRole: params.actorRole,
+      summary: `Retiro Comisión 4% (Capa 2): ${created.seller}`,
+      details: `Monto: ${formatUSD(created.amount)} · Vía: ${created.paymentMethod} · Saldo Comisión: ${formatUSD(created.previousBalance)} -> ${formatUSD(created.remainingBalance)} · Caja: ${formatUSD(current.cashOnHand)} -> ${formatUSD(res.state.cashOnHand)}${created.note ? ` · Nota: ${created.note}` : ''}`,
+      amountUsd: created.amount,
+    });
+    const nextAuditLogs = appendSensitiveAuditLog(
+      res.state.sensitiveAuditLogs,
+      auditEntry,
+    );
+
+    resolvedWithdrawal = created;
+    return {
+      ...res,
+      state: {
+        ...res.state,
+        sensitiveAuditLogs: nextAuditLogs,
+      },
+    };
+  }, params.fallbackState);
+
+  if (outcome.ok && outcome.state) {
+    const matchedCreated =
+      resolvedWithdrawal &&
+      (outcome.state.commissionWithdrawals ?? []).find(
+        (item) => item.id === resolvedWithdrawal!.id,
+      );
+    return {
+      ok: true,
+      state: outcome.state,
+      createdWithdrawal: matchedCreated ?? resolvedWithdrawal,
       updatedPaths: wasDuplicateIdempotent ? [] : [RTDB_ERP_PATH],
       source: outcome.source,
     };

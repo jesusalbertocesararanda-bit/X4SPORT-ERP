@@ -71,6 +71,7 @@ import type {
   AuthorizedUserRecord,
   BulkImportRecord,
   CapitalInjectionRecord,
+  CommissionWithdrawalRecord,
   GeneralConfig,
   LoanRepaymentRecord,
   OperatingExpenseRecord,
@@ -158,6 +159,7 @@ import type {
   RegisterOperatingExpenseInput,
   UpsertCustomerInput,
   VoidSaleInput,
+  WithdrawSellerCommissionInput,
 } from './utils/finance';
 import {
   markAllAlertsSeenIds,
@@ -165,6 +167,7 @@ import {
 } from './utils/notifications';
 import {
   buildPublicCatalogSnapshot,
+  commitCommissionWithdrawalToFirebase,
   commitImportBatchReceptionToFirebase,
   commitLoanRepaymentToFirebase,
   deleteSingleAuthorizedUserFromFirebase,
@@ -1913,6 +1916,72 @@ export default function App() {
     }
   };
 
+  const handleWithdrawSellerCommission = async (
+    input: WithdrawSellerCommissionInput,
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    createdWithdrawal?: CommissionWithdrawalRecord;
+    resultingSellerBalance?: number;
+    resultingCashBalance?: number;
+  }> => {
+    const actorName = getActorName();
+    const actorRole = currentUser?.role ?? 'admin';
+    const opKey = input.clientOperationId
+      ? `commission-withdraw-${input.clientOperationId}`
+      : `withdraw-commission-${input.seller}`;
+    if (inFlightErpOpsRef.current.has(opKey)) {
+      return {
+        ok: false,
+        error:
+          'Retiro de comisión en curso; espera un momento para evitar duplicados.',
+      };
+    }
+
+    inFlightErpOpsRef.current.add(opKey);
+    try {
+      const outcome = await commitCommissionWithdrawalToFirebase({
+        input,
+        fallbackState: latestStateRef.current,
+        actorName,
+        actorRole,
+      });
+
+      if (outcome.ok && outcome.state) {
+        latestStateRef.current = outcome.state;
+        setState(outcome.state);
+        saveLocalStateBackup(outcome.state, { allowOverwriteEmpty: true });
+        setDbError(null);
+        return {
+          ok: true,
+          createdWithdrawal: outcome.createdWithdrawal,
+          resultingSellerBalance:
+            outcome.state.funds.commissionsBySeller[input.seller],
+          resultingCashBalance: outcome.state.cashOnHand,
+        };
+      }
+
+      if (outcome.source === 'rejected') {
+        return {
+          ok: false,
+          error:
+            outcome.error ?? 'Retiro de comisión rechazado por validación.',
+        };
+      }
+
+      const unavailableError =
+        outcome.error ??
+        'No se pudo sincronizar el retiro de comisión con Firebase RTDB. Verifica tu conexión e inténtalo de nuevo.';
+      setDbError(unavailableError);
+      return {
+        ok: false,
+        error: unavailableError,
+      };
+    } finally {
+      inFlightErpOpsRef.current.delete(opKey);
+    }
+  };
+
   const handleRegisterCapitalInjection = async (
     input: RegisterCapitalInjectionInput,
   ): Promise<{
@@ -3542,6 +3611,7 @@ export default function App() {
                   onCollectReceivable={handleCollectReceivable}
                   onReinvestDividends={handleReinvestDividends}
                   onWithdrawDividends={handleWithdrawDividends}
+                  onWithdrawSellerCommission={handleWithdrawSellerCommission}
                   onSyncFreeCashToFunds={handleSyncFreeCashToFunds}
                   onRegisterOperatingExpense={handleRegisterOperatingExpense}
                   onRegisterLoanRepayment={handleRegisterLoanRepayment}

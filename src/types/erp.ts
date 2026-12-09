@@ -519,6 +519,20 @@ export interface LoanRepaymentRecord {
   createdAt: string;
 }
 
+export interface CommissionWithdrawalRecord {
+  id: string;
+  seller: PartnerName;
+  amount: number;
+  previousBalance: number;
+  remainingBalance: number;
+  paymentMethod: SinglePaymentMethod;
+  note?: string;
+  registeredBy?: string;
+  operatorName?: string;
+  clientOperationId?: string;
+  createdAt: string;
+}
+
 export interface AuditMovement {
   id: string;
   type:
@@ -529,6 +543,7 @@ export interface AuditMovement {
     | 'collection'
     | 'reinvestment'
     | 'dividend_withdrawal'
+    | 'commission_withdrawal'
     | 'funds_sync'
     | 'expense'
     | 'adjustment'
@@ -631,6 +646,7 @@ export interface AppState {
   operatingExpenses: OperatingExpenseRecord[];
   capitalInjections: CapitalInjectionRecord[];
   loanRepayments?: LoanRepaymentRecord[];
+  commissionWithdrawals?: CommissionWithdrawalRecord[];
   inventoryAdjustments: InventoryAdjustmentRecord[];
   activeAuditSession?: InventoryAuditSession | null;
   auditHistory?: InventoryAuditSession[];

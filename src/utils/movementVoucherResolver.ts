@@ -19,6 +19,7 @@ import {
 } from './finance';
 import {
   buildCapitalInjectionVoucher,
+  buildCommissionPayoutVoucher,
   buildCxcPaymentVoucher,
   buildExpenseVoucher,
   buildPartnerPayoutVoucher,
@@ -922,6 +923,53 @@ export function resolveVoucherFromMovement(
         concept: desc || 'Retiro de Dividendos',
         paidAmount: absAmount,
         paymentMethod: 'Efectivo / Caja Física',
+      });
+    }
+
+    case 'commission_withdrawal': {
+      const withdrawals = erpState.commissionWithdrawals ?? [];
+      const sellerFromDesc = extractPartnerFromDescription(desc);
+      const matchedById = options?.sourceRecordId
+        ? withdrawals.find((w) => w.id === options.sourceRecordId)
+        : undefined;
+      const candidates = withdrawals.filter(
+        (w) =>
+          Math.abs(w.amount - absAmount) < 0.05 &&
+          (sellerFromDesc === 'Socio X4SPORT' || w.seller === sellerFromDesc),
+      );
+      const matched =
+        matchedById ??
+        closestByTime(
+          candidates.length > 0 ? candidates : withdrawals,
+          createdAt,
+          (w) => w.createdAt,
+          180_000,
+        ) ??
+        (candidates.length === 1 ? candidates[0] : undefined);
+
+      const fallbackMethod = desc.includes('Binance USDT')
+        ? 'Binance USDT'
+        : desc.includes('Zelle')
+          ? 'Zelle'
+          : desc.includes('Pago Móvil')
+            ? 'Pago Móvil / Bs'
+            : 'Efectivo ($)';
+      const noteMatch = desc.match(/·\s*Nota:\s*(.+)$/);
+      const fallbackNote = noteMatch ? noteMatch[1].trim() : undefined;
+
+      return buildCommissionPayoutVoucher({
+        receiptCode: shortCode('COM', matched?.id ?? movement.id),
+        createdAt: matched?.createdAt ?? createdAt,
+        authorizedBy: resolveVoucherOperator(
+          matched?.operatorName || matched?.registeredBy,
+          movActor,
+        ),
+        partnerName: matched?.seller ?? sellerFromDesc,
+        previousBalance: matched?.previousBalance,
+        paidAmount: matched?.amount ?? absAmount,
+        remainingBalance: matched?.remainingBalance,
+        paymentMethod: matched?.paymentMethod ?? fallbackMethod,
+        note: matched?.note ?? fallbackNote,
       });
     }
 

@@ -18,6 +18,7 @@ import type {
   BulkImportRecord,
   CapitalInjectionDestination,
   CapitalInjectionRecord,
+  CommissionWithdrawalRecord,
   CustomerProfile,
   ExpenseCategory,
   ExpenseSource,
@@ -4087,6 +4088,169 @@ export function withdrawPartnerDividends(
   };
 }
 
+export interface WithdrawSellerCommissionInput {
+  seller: PartnerName;
+  amount?: number;
+  paymentMethod?: SinglePaymentMethod;
+  note?: string;
+  actorName?: string;
+  clientOperationId?: string;
+}
+
+export function getTotalCommissionWithdrawals(state: AppState): number {
+  return round2(
+    (state.commissionWithdrawals ?? []).reduce(
+      (sum, item) => sum + (Number.isFinite(item.amount) ? item.amount : 0),
+      0,
+    ),
+  );
+}
+
+/**
+ * Registra el retiro/liquidación total o parcial de comisiones del 4% (Capa 2)
+ * para un vendedor autorizado (Jesús, Josué o Gabriel).
+ * Descuenta exclusivamente de Caja Física (`cashOnHand`) y de Capa 2 (`commissionsBySeller` / `commissions`),
+ * manteniendo intactos Capa 1, Capa 3, Capa 4a, Capa 4b, gastos operativos y utilidad neta histórica.
+ */
+export function withdrawSellerCommission(
+  state: AppState,
+  input: WithdrawSellerCommissionInput,
+): ActionResult {
+  if (
+    input.clientOperationId &&
+    (state.commissionWithdrawals ?? []).some(
+      (item) => item.clientOperationId === input.clientOperationId,
+    )
+  ) {
+    return {
+      ok: true,
+      state,
+    };
+  }
+
+  if (
+    input.seller !== 'Jesús' &&
+    input.seller !== 'Josué' &&
+    input.seller !== 'Gabriel'
+  ) {
+    return {
+      ok: false,
+      error: 'Vendedor inválido para retiro de comisión.',
+      state,
+    };
+  }
+
+  const available = round2(
+    Math.max(0, state.funds.commissionsBySeller?.[input.seller] ?? 0),
+  );
+  if (available <= 0) {
+    return {
+      ok: false,
+      error: `${input.seller} no tiene comisiones del 4% disponibles para retirar.`,
+      state,
+    };
+  }
+
+  const rawAmount = input.amount !== undefined ? round2(input.amount) : available;
+  if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+    return {
+      ok: false,
+      error: 'El monto del retiro de comisión debe ser mayor a $0.00.',
+      state,
+    };
+  }
+
+  if (rawAmount > round2(available + 0.001)) {
+    return {
+      ok: false,
+      error: `El retiro (${formatUSD(rawAmount)}) supera las comisiones disponibles de ${input.seller} (${formatUSD(available)}).`,
+      state,
+    };
+  }
+
+  if (rawAmount > round2(state.cashOnHand + 0.001)) {
+    return {
+      ok: false,
+      error: `Efectivo físico insuficiente en caja (${formatUSD(state.cashOnHand)}) para retirar ${formatUSD(rawAmount)}.`,
+      state,
+    };
+  }
+
+  const withdrawAmount = round2(
+    Math.min(rawAmount, available, state.cashOnHand),
+  );
+  if (!Number.isFinite(withdrawAmount) || withdrawAmount <= 0) {
+    return {
+      ok: false,
+      error: 'El monto del retiro de comisión debe ser mayor a $0.00.',
+      state,
+    };
+  }
+
+  const paymentMethod: SinglePaymentMethod =
+    input.paymentMethod ?? 'Efectivo ($)';
+  const cleanNote = input.note?.trim() ?? '';
+  const actorName = input.actorName?.trim();
+  const now = new Date().toISOString();
+  const remainingBalance = round2(Math.max(0, available - withdrawAmount));
+  const nextCashOnHand = round2(Math.max(0, state.cashOnHand - withdrawAmount));
+
+  const nextCommissionsBySeller: Record<PartnerName, number> = {
+    ...state.funds.commissionsBySeller,
+    [input.seller]: remainingBalance,
+  };
+  const nextCommissionsTotal = round2(
+    Math.max(0, nextCommissionsBySeller.Jesús) +
+      Math.max(0, nextCommissionsBySeller.Josué) +
+      Math.max(0, nextCommissionsBySeller.Gabriel),
+  );
+
+  const nextFunds: FinancialFunds = {
+    ...state.funds,
+    commissions: nextCommissionsTotal,
+    commissionsBySeller: nextCommissionsBySeller,
+    dividendsByPartner: { ...state.funds.dividendsByPartner },
+  };
+
+  const record: CommissionWithdrawalRecord = {
+    id: `com-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    seller: input.seller,
+    amount: withdrawAmount,
+    previousBalance: available,
+    remainingBalance,
+    paymentMethod,
+    ...(cleanNote ? { note: cleanNote } : {}),
+    ...(actorName ? { registeredBy: actorName, operatorName: actorName } : {}),
+    ...(input.clientOperationId
+      ? { clientOperationId: input.clientOperationId }
+      : {}),
+    createdAt: now,
+  };
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      cashOnHand: nextCashOnHand,
+      commissionWithdrawals: [record, ...(state.commissionWithdrawals ?? [])],
+      funds: nextFunds,
+      movements: [
+        {
+          id: createUniqueMovementId('mov-com'),
+          type: 'commission_withdrawal',
+          description: `Pago Comisión 4% - ${input.seller} (${paymentMethod}) (-${formatUSD(withdrawAmount)})${cleanNote ? ` · Nota: ${cleanNote}` : ''}`,
+          amount: -withdrawAmount,
+          ...(actorName
+            ? { registeredBy: actorName, operatorName: actorName }
+            : {}),
+          createdAt: now,
+        },
+        ...state.movements.slice(0, MAX_RECENT_MOVEMENTS - 1),
+      ],
+    },
+  };
+}
+
 export function syncUnassignedCashToGrowthFund(state: AppState): ActionResult {
   const totalAllocated = getTotalAllocatedFunds(state.funds);
   const unassignedCash = round2(Math.max(0, state.cashOnHand - totalAllocated));
@@ -7234,6 +7398,25 @@ export function normalizeAppState(raw: unknown): AppState {
               montoReinversion: Number.isFinite(Number(lr.montoReinversion))
                 ? round2(Number(lr.montoReinversion))
                 : 0,
+            })),
+          }
+        : {}),
+      ...(parsed.commissionWithdrawals
+        ? {
+            commissionWithdrawals: toArray<CommissionWithdrawalRecord>(
+              parsed.commissionWithdrawals,
+            ).map((cw) => ({
+              ...cw,
+              amount: Number.isFinite(Number(cw.amount))
+                ? round2(Number(cw.amount))
+                : 0,
+              previousBalance: Number.isFinite(Number(cw.previousBalance))
+                ? round2(Number(cw.previousBalance))
+                : 0,
+              remainingBalance: Number.isFinite(Number(cw.remainingBalance))
+                ? round2(Number(cw.remainingBalance))
+                : 0,
+              paymentMethod: cw.paymentMethod ?? 'Efectivo ($)',
             })),
           }
         : {}),

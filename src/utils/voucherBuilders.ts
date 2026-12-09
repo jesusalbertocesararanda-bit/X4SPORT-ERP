@@ -762,6 +762,34 @@ export function buildPartnerPayoutVoucher(params: {
   };
 }
 
+export function buildCommissionPayoutVoucher(params: {
+  receiptCode: string;
+  createdAt: string;
+  authorizedBy?: string;
+  partnerName: string;
+  previousBalance?: number;
+  paidAmount: number;
+  remainingBalance?: number;
+  paymentMethod?: string;
+  note?: string;
+}): PartnerPayoutVoucherData {
+  const cleanNote = params.note?.trim();
+  const concept = cleanNote
+    ? `Liquidación Comisión Venta 4% - Capa 2 (${cleanNote})`
+    : 'Liquidación Comisión Venta 4% - Capa 2';
+  return buildPartnerPayoutVoucher({
+    receiptCode: params.receiptCode,
+    createdAt: params.createdAt,
+    authorizedBy: params.authorizedBy,
+    partnerName: params.partnerName,
+    concept,
+    previousBalance: params.previousBalance,
+    paidAmount: params.paidAmount,
+    remainingBalance: params.remainingBalance,
+    paymentMethod: params.paymentMethod || 'Efectivo ($)',
+  });
+}
+
 export function buildPartnerReinvestmentVoucher(params: {
   receiptCode: string;
   createdAt: string;

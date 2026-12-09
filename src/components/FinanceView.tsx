@@ -25,6 +25,7 @@ import type {
   BrandIdentityConfig,
   CapitalInjectionDestination,
   CapitalInjectionRecord,
+  CommissionWithdrawalRecord,
   ExpenseCategory,
   ExpenseSource,
   LoanRepaymentModality,
@@ -42,6 +43,7 @@ import type {
   RegisterCapitalInjectionInput,
   RegisterLoanRepaymentInput,
   RegisterOperatingExpenseInput,
+  WithdrawSellerCommissionInput,
 } from '../utils/finance';
 import {
   calculateLoanRepaymentSplit,
@@ -60,6 +62,7 @@ import {
 } from '../utils/finance';
 import {
   buildCapitalInjectionVoucher,
+  buildCommissionPayoutVoucher,
   buildCxcPaymentVoucher,
   buildExpenseVoucher,
   buildPartnerPayoutVoucher,
@@ -99,6 +102,23 @@ interface FinanceViewProps {
   ) =>
     | Promise<{ ok: boolean; error?: string; resultingPartnerBalance?: number }>
     | { ok: boolean; error?: string; resultingPartnerBalance?: number };
+  onWithdrawSellerCommission?: (
+    input: WithdrawSellerCommissionInput,
+  ) =>
+    | Promise<{
+        ok: boolean;
+        error?: string;
+        createdWithdrawal?: CommissionWithdrawalRecord;
+        resultingSellerBalance?: number;
+        resultingCashBalance?: number;
+      }>
+    | {
+        ok: boolean;
+        error?: string;
+        createdWithdrawal?: CommissionWithdrawalRecord;
+        resultingSellerBalance?: number;
+        resultingCashBalance?: number;
+      };
   onSyncFreeCashToFunds?: () =>
     | Promise<{ ok: boolean; error?: string }>
     | { ok: boolean; error?: string };
@@ -210,6 +230,7 @@ export function FinanceView({
   onCollectReceivable,
   onReinvestDividends,
   onWithdrawDividends,
+  onWithdrawSellerCommission,
   onSyncFreeCashToFunds,
   onRegisterOperatingExpense,
   onRegisterLoanRepayment,
@@ -324,6 +345,18 @@ export function FinanceView({
     run: () => Promise<void>;
   } | null>(null);
 
+  const [commissionModalSeller, setCommissionModalSeller] =
+    useState<PartnerName | null>(null);
+  const [commissionWithdrawAmount, setCommissionWithdrawAmount] = useState('');
+  const [commissionWithdrawMethod, setCommissionWithdrawMethod] =
+    useState<SinglePaymentMethod>('Efectivo ($)');
+  const [commissionWithdrawNote, setCommissionWithdrawNote] = useState('');
+  const [commissionModalError, setCommissionModalError] = useState<string | null>(
+    null,
+  );
+  const [isSavingCommissionWithdraw, setIsSavingCommissionWithdraw] =
+    useState(false);
+
   useEffect(() => {
     setCountedCashInput(state.cashOnHand.toFixed(2));
     if (!isArqueoModalOpen) {
@@ -341,6 +374,19 @@ export function FinanceView({
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
   }, [isArqueoModalOpen, pendingFinanceConfirm]);
+
+  useEffect(() => {
+    if (!commissionModalSeller || isSavingCommissionWithdraw || pendingFinanceConfirm) {
+      return;
+    }
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCommissionModalSeller(null);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [commissionModalSeller, isSavingCommissionWithdraw, pendingFinanceConfirm]);
 
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
@@ -488,7 +534,10 @@ export function FinanceView({
 
   const partnerMovements = useMemo(() => {
     return (state.movements ?? []).filter(
-      (mov) => mov.type === 'dividend_withdrawal' || mov.type === 'reinvestment',
+      (mov) =>
+        mov.type === 'dividend_withdrawal' ||
+        mov.type === 'reinvestment' ||
+        mov.type === 'commission_withdrawal',
     );
   }, [state.movements]);
 
@@ -682,6 +731,112 @@ export function FinanceView({
       },
       run: () => executeWithdrawDividend(partner, amount),
     });
+  };
+
+  const openCommissionWithdrawModal = (seller: PartnerName) => {
+    const available = round2(
+      Math.max(0, state.funds.commissionsBySeller[seller] ?? 0),
+    );
+    const suggested = round2(Math.min(available, Math.max(0, state.cashOnHand)));
+    setCommissionModalSeller(seller);
+    setCommissionWithdrawAmount(
+      (suggested > 0 ? suggested : available).toFixed(2),
+    );
+    setCommissionWithdrawMethod('Efectivo ($)');
+    setCommissionWithdrawNote('');
+    setCommissionModalError(null);
+    setFeedback(null);
+  };
+
+  const handleCommissionWithdrawSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commissionModalSeller || isSavingCommissionWithdraw) return;
+    setCommissionModalError(null);
+
+    if (!onWithdrawSellerCommission) {
+      setCommissionModalError(
+        'El servicio de retiro de comisiones no está disponible.',
+      );
+      return;
+    }
+
+    const seller = commissionModalSeller;
+    const available = round2(
+      Math.max(0, state.funds.commissionsBySeller[seller] ?? 0),
+    );
+    const amount = round2(Number(commissionWithdrawAmount));
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setCommissionModalError(
+        'Ingresa un monto válido mayor a $0.00 USDT para retirar.',
+      );
+      return;
+    }
+    if (amount > round2(available + 0.001)) {
+      setCommissionModalError(
+        `El monto (${formatUSD(amount)}) supera las comisiones disponibles de ${seller} (${formatUSD(available)}).`,
+      );
+      return;
+    }
+    if (amount > round2(state.cashOnHand + 0.001)) {
+      setCommissionModalError(
+        `Efectivo físico insuficiente en caja (${formatUSD(state.cashOnHand)}) para retirar ${formatUSD(amount)}.`,
+      );
+      return;
+    }
+
+    setIsSavingCommissionWithdraw(true);
+    try {
+      const cleanNote = commissionWithdrawNote.trim() || undefined;
+      const clientOperationId = `com-op-${seller}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const res = await Promise.resolve(
+        onWithdrawSellerCommission({
+          seller,
+          amount,
+          paymentMethod: commissionWithdrawMethod,
+          note: cleanNote,
+          clientOperationId,
+        }),
+      );
+
+      if (!res.ok) {
+        const msg =
+          res.error ?? 'No se pudo procesar el retiro de comisión en Firebase.';
+        setCommissionModalError(msg);
+        setFeedback({ type: 'error', text: msg });
+        return;
+      }
+
+      const created = res.createdWithdrawal;
+      const paidAmount = created?.amount ?? round2(Math.min(amount, available));
+      const previousBalance = created?.previousBalance ?? available;
+      const remainingBalance =
+        created?.remainingBalance ??
+        res.resultingSellerBalance ??
+        round2(Math.max(0, available - paidAmount));
+
+      setCommissionModalSeller(null);
+      setActiveVoucher(
+        buildCommissionPayoutVoucher({
+          receiptCode: `COM-${(created?.id ?? Date.now().toString()).slice(-6).toUpperCase()}`,
+          createdAt: created?.createdAt ?? new Date().toISOString(),
+          authorizedBy:
+            created?.operatorName || created?.registeredBy || operatorName,
+          partnerName: seller,
+          previousBalance,
+          paidAmount,
+          remainingBalance,
+          paymentMethod: created?.paymentMethod ?? commissionWithdrawMethod,
+          note: created?.note ?? cleanNote,
+        }),
+      );
+      setFeedback({
+        type: 'success',
+        text: `Comisión del 4% por ${formatUSD(paidAmount)} liquidada a ${seller} vía ${commissionWithdrawMethod}. Saldo restante de comisión: ${formatUSD(remainingBalance)}.`,
+      });
+    } finally {
+      setIsSavingCommissionWithdraw(false);
+    }
   };
 
   const handleSyncFreeCash = async () => {
@@ -1318,12 +1473,46 @@ export function FinanceView({
             >
               {formatUSD(state.funds.commissions)}
             </p>
-            <p className="mt-2 text-xs text-slate-400">
-              Jesús {formatUSD(state.funds.commissionsBySeller.Jesús)} · Josué{' '}
-              {formatUSD(state.funds.commissionsBySeller.Josué)} · Gabriel{' '}
-              {formatUSD(state.funds.commissionsBySeller.Gabriel)}
-            </p>
-            <p className="mt-1 text-[11px] text-slate-500">
+            <div className="mt-3 space-y-1.5 border-t border-slate-800/80 pt-2.5">
+              {PARTNERS.map((seller) => {
+                const sellerCommission = round2(
+                  Math.max(0, state.funds.commissionsBySeller[seller] ?? 0),
+                );
+                const canWithdrawCommission =
+                  sellerCommission > 0 && Boolean(onWithdrawSellerCommission);
+                return (
+                  <div
+                    key={seller}
+                    data-testid={`commission-row-${seller}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#080E1C] px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span className="truncate text-xs font-medium text-slate-200">
+                        {seller}
+                      </span>
+                      <span
+                        data-testid={`commission-${seller}`}
+                        className="font-mono-num text-xs font-bold text-white"
+                      >
+                        {formatUSD(sellerCommission)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`btn-withdraw-commission-${seller}`}
+                      disabled={!canWithdrawCommission}
+                      onClick={() => openCommissionWithdrawModal(seller)}
+                      aria-label={`Retirar comisión de ${seller}`}
+                      className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-600/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-800/60 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                    >
+                      <Banknote className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      Retirar
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-[11px] text-slate-500">
               Sin vendedor asignado → pasa directo a Reinversión
             </p>
           </article>
@@ -1587,6 +1776,53 @@ export function FinanceView({
             </table>
           </div>
 
+          <div
+            data-testid="partners-combined-collectable-summary"
+            className="mt-5 border-t border-slate-800 pt-4 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-200">
+                Total disponible a cobrar por socio (Comisión {effectiveMatrixParams.commissionPct}% + Dividendo {effectiveMatrixParams.dividendsPct}%)
+              </p>
+              <span className="text-[11px] text-slate-400">
+                Comisiones se retiran en Capa 2 · Dividendos aquí arriba
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              {PARTNERS.map((partner) => {
+                const commBalance = round2(
+                  Math.max(0, state.funds.commissionsBySeller[partner] ?? 0),
+                );
+                const divBalance = round2(
+                  Math.max(0, state.funds.dividendsByPartner[partner] ?? 0),
+                );
+                const combinedTotal = round2(commBalance + divBalance);
+                return (
+                  <div
+                    key={`combined-${partner}`}
+                    data-testid={`partner-combined-card-${partner}`}
+                    className="rounded-xl border border-slate-800 bg-[#080E1C] p-3 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white">
+                        {partner}
+                      </span>
+                      <span
+                        data-testid={`partner-total-collectable-${partner}`}
+                        className="font-mono-num text-sm font-bold text-emerald-300"
+                      >
+                        {formatUSD(combinedTotal)}
+                      </span>
+                    </div>
+                    <p className="font-mono-num text-[11px] text-slate-400 leading-snug">
+                      Com. {effectiveMatrixParams.commissionPct}%: {formatUSD(commBalance)} · Div. {effectiveMatrixParams.dividendsPct}%: {formatUSD(divBalance)}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           {partnerMovements.length > 0 && (
             <div className="mt-5 border-t border-slate-800 pt-4 space-y-2">
               <p className="text-xs font-semibold text-slate-300">
@@ -1596,6 +1832,7 @@ export function FinanceView({
                 {partnerMovements.slice(0, 20).map((mov, idx) => {
                   const partner = extractPartnerFromDescription(mov.description);
                   const isReinv = mov.type === 'reinvestment';
+                  const isCommWithdrawal = mov.type === 'commission_withdrawal';
                   return (
                     <div
                       key={`${mov.id || 'pmov'}-${idx}`}
@@ -1613,7 +1850,11 @@ export function FinanceView({
                       <div className="flex items-center gap-2 shrink-0">
                         <span
                           className={`font-mono-num font-semibold ${
-                            isReinv ? 'text-emerald-400' : 'text-red-300'
+                            isReinv
+                              ? 'text-emerald-400'
+                              : isCommWithdrawal
+                                ? 'text-amber-300'
+                                : 'text-red-300'
                           }`}
                         >
                           {isReinv ? '+' : '-'}
@@ -1625,6 +1866,14 @@ export function FinanceView({
                           title="Ver / descargar comprobante .JPG"
                           aria-label={`Ver comprobante de ${mov.description}`}
                           onClick={() => {
+                            if (isCommWithdrawal) {
+                              setActiveVoucher(
+                                resolveVoucherFromMovement(mov, state, {
+                                  matrixParams: effectiveMatrixParams,
+                                }),
+                              );
+                              return;
+                            }
                             const movActor =
                               mov.registeredBy || mov.operatorName || mov.performedBy;
                             if (isReinv) {
@@ -3212,6 +3461,225 @@ export function FinanceView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Retiro de Comisiones Venta 4% (Capa 2) */}
+      {commissionModalSeller && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="commission-withdraw-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingCommissionWithdraw) {
+              setCommissionModalSeller(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0D1526] p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  id="commission-withdraw-modal-title"
+                  className="flex items-center gap-2 font-display text-lg font-bold text-white"
+                >
+                  <Banknote className="h-5 w-5 text-emerald-400 shrink-0" aria-hidden="true" />
+                  Retirar Comisión {effectiveMatrixParams.commissionPct}% (Capa 2)
+                </h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  Vendedor beneficiario:{' '}
+                  <strong className="text-white">{commissionModalSeller}</strong> · No altera dividendos (Capa 4b) ni utilidad neta.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Cerrar modal de retiro de comisión"
+                disabled={isSavingCommissionWithdraw}
+                onClick={() => setCommissionModalSeller(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-50"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {(() => {
+              const availableComm = round2(
+                Math.max(
+                  0,
+                  state.funds.commissionsBySeller[commissionModalSeller] ?? 0,
+                ),
+              );
+              const parsedAmt = round2(Number(commissionWithdrawAmount));
+              const validPreview =
+                Number.isFinite(parsedAmt) &&
+                parsedAmt > 0 &&
+                parsedAmt <= round2(availableComm + 0.001) &&
+                parsedAmt <= round2(state.cashOnHand + 0.001);
+              return (
+                <>
+                  <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-slate-800 bg-[#080E1C] p-3 text-xs">
+                    <div>
+                      <span className="block text-[11px] text-slate-400">
+                        Comisión disponible
+                      </span>
+                      <strong className="font-mono-num text-sm text-emerald-300">
+                        {formatUSD(availableComm)}
+                      </strong>
+                    </div>
+                    <div className="text-right">
+                      <span className="block text-[11px] text-slate-400">
+                        Caja física disponible
+                      </span>
+                      <strong className="font-mono-num text-sm text-white">
+                        {formatUSDT(state.cashOnHand)}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <form
+                    onSubmit={handleCommissionWithdrawSubmit}
+                    className="space-y-3.5"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="commission-withdraw-amount"
+                          className="block text-xs font-medium text-slate-300"
+                        >
+                          Monto a retirar (USDT) *
+                        </label>
+                        <button
+                          type="button"
+                          data-testid="btn-commission-withdraw-max"
+                          onClick={() => {
+                            const maxPayable = round2(
+                              Math.min(availableComm, Math.max(0, state.cashOnHand)),
+                            );
+                            setCommissionWithdrawAmount(
+                              (maxPayable > 0 ? maxPayable : availableComm).toFixed(2),
+                            );
+                            setCommissionModalError(null);
+                          }}
+                          className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                        >
+                          Máx. ({formatUSD(Math.min(availableComm, Math.max(0, state.cashOnHand)))})
+                        </button>
+                      </div>
+                      <input
+                        id="commission-withdraw-amount"
+                        data-testid="commission-withdraw-amount-input"
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        required
+                        value={commissionWithdrawAmount}
+                        onChange={(e) => {
+                          setCommissionWithdrawAmount(e.target.value);
+                          setCommissionModalError(null);
+                        }}
+                        className="font-mono-num mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-base font-bold text-white focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="commission-withdraw-method"
+                        className="block text-xs font-medium text-slate-300"
+                      >
+                        Método / vía de entrega *
+                      </label>
+                      <select
+                        id="commission-withdraw-method"
+                        data-testid="commission-withdraw-method-select"
+                        value={commissionWithdrawMethod}
+                        onChange={(e) =>
+                          setCommissionWithdrawMethod(
+                            e.target.value as SinglePaymentMethod,
+                          )
+                        }
+                        className="mt-1.5 w-full min-h-[42px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                      >
+                        {PAYMENT_METHODS.map((method) => (
+                          <option key={method} value={method}>
+                            {method}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="commission-withdraw-note"
+                        className="block text-xs font-medium text-slate-300"
+                      >
+                        Nota interna (opcional)
+                      </label>
+                      <input
+                        id="commission-withdraw-note"
+                        data-testid="commission-withdraw-note-input"
+                        type="text"
+                        placeholder="Ej. Pago semanal de comisiones"
+                        value={commissionWithdrawNote}
+                        onChange={(e) =>
+                          setCommissionWithdrawNote(e.target.value)
+                        }
+                        className="mt-1.5 w-full min-h-[42px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                      />
+                    </div>
+
+                    {validPreview && (
+                      <div className="rounded-lg border border-emerald-500/30 bg-[#080E1C] px-3 py-2 text-[11px] font-mono-num text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Comisión restante:{' '}
+                          <strong className="text-emerald-300">
+                            {formatUSD(round2(Math.max(0, availableComm - parsedAmt)))}
+                          </strong>
+                        </span>
+                        <span>
+                          Caja restante:{' '}
+                          <strong className="text-white">
+                            {formatUSD(round2(Math.max(0, state.cashOnHand - parsedAmt)))}
+                          </strong>
+                        </span>
+                      </div>
+                    )}
+
+                    {commissionModalError && (
+                      <div
+                        role="alert"
+                        className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200"
+                      >
+                        {commissionModalError}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2.5 pt-2">
+                      <button
+                        type="button"
+                        disabled={isSavingCommissionWithdraw}
+                        onClick={() => setCommissionModalSeller(null)}
+                        className="min-h-[40px] rounded-lg border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        data-testid="btn-confirm-commission-withdraw"
+                        disabled={isSavingCommissionWithdraw}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <Banknote className="h-3.5 w-3.5" aria-hidden="true" />
+                        {isSavingCommissionWithdraw
+                          ? 'Registrando...'
+                          : 'Confirmar Retiro'}
+                      </button>
+                    </div>
+                  </form>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
