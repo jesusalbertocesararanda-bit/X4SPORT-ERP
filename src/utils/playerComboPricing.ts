@@ -237,14 +237,24 @@ export interface SaleMarginFloorEvaluation {
   hasMissingCostData: boolean;
 }
 
-export function getSellerCommissionRate(vendor?: SellerName | string | null): number {
+export function getSellerCommissionRate(
+  vendor?: SellerName | string | null,
+  commissionPct = 4,
+): number {
   const clean = String(vendor ?? '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
-  if (clean.startsWith('josue') || clean.startsWith('gabriel')) {
-    return 0.04;
+  if (
+    clean.startsWith('jesus') ||
+    clean.startsWith('josue') ||
+    clean.startsWith('gabriel')
+  ) {
+    const safePct = Number.isFinite(Number(commissionPct))
+      ? Math.max(0, Number(commissionPct))
+      : 4;
+    return safePct / 100;
   }
   return 0;
 }
@@ -271,6 +281,7 @@ export function evaluateSaleMarginFloor(
   purchaseSource: MarginFloorPurchaseSource,
   vendor: SellerName | string = 'Jesús',
   minMarginFloorPercent = DEFAULT_PLAYER_COMBO_SETTINGS.minMarginFloorPercent,
+  commissionPct = 4,
 ): SaleMarginFloorEvaluation {
   const safeFloorPct =
     Number.isFinite(Number(minMarginFloorPercent)) &&
@@ -278,7 +289,7 @@ export function evaluateSaleMarginFloor(
       ? round2(Number(minMarginFloorPercent))
       : DEFAULT_PLAYER_COMBO_SETTINGS.minMarginFloorPercent;
 
-  const commissionRate = getSellerCommissionRate(vendor);
+  const commissionRate = getSellerCommissionRate(vendor, commissionPct);
 
   let inventoryList: InventoryItem[] = [];
   let purchaseBatchesList: PurchaseBatchRecord[] = [];

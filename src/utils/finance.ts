@@ -1023,13 +1023,13 @@ export function scaleBreakdownToCashAmount(
 function applyScaledBreakdownToFunds(
   funds: FinancialFunds,
   delta: FourLayerBreakdown,
-  seller: SellerName,
+  seller: SellerName | string,
 ): FinancialFunds {
   const nextCommissionsBySeller = { ...funds.commissionsBySeller };
-  if (!isUnassignedSeller(seller) && delta.layer2Commission > 0) {
-    const partner = seller as PartnerName;
+  const partner = resolveSellerPartner(seller);
+  if (partner && delta.layer2Commission > 0) {
     nextCommissionsBySeller[partner] = round2(
-      nextCommissionsBySeller[partner] + delta.layer2Commission,
+      (nextCommissionsBySeller[partner] ?? 0) + delta.layer2Commission,
     );
   }
 
@@ -1055,11 +1055,11 @@ function applyScaledBreakdownToFunds(
 function deductReversedBreakdownFromFunds(
   funds: FinancialFunds,
   delta: FourLayerBreakdown,
-  seller: SellerName,
+  seller: SellerName | string,
 ): FinancialFunds {
   const nextCommissionsBySeller = { ...funds.commissionsBySeller };
-  if (!isUnassignedSeller(seller) && delta.layer2Commission > 0) {
-    const partner = seller as PartnerName;
+  const partner = resolveSellerPartner(seller);
+  if (partner && delta.layer2Commission > 0) {
     nextCommissionsBySeller[partner] = round2(
       Math.max(
         0,
@@ -1111,7 +1111,7 @@ function deductReversedBreakdownFromFunds(
 function deductReversedBreakdownWithBridge(
   funds: FinancialFunds,
   delta: FourLayerBreakdown,
-  seller: SellerName,
+  seller: SellerName | string,
 ): FinancialFunds {
   let nextFunds: FinancialFunds = {
     ...funds,
@@ -1134,8 +1134,8 @@ function deductReversedBreakdownWithBridge(
 
   // Capa 2: Comisiones por vendedor
   const reqComm = round2(Math.max(0, delta.layer2Commission));
-  if (!isUnassignedSeller(seller) && reqComm > 0) {
-    const partner = seller as PartnerName;
+  const partner = resolveSellerPartner(seller);
+  if (partner && reqComm > 0) {
     const availComm = round2(Math.max(0, nextFunds.commissionsBySeller[partner] ?? 0));
     const takeComm = round2(Math.min(availComm, reqComm));
     nextFunds.commissionsBySeller[partner] = round2(availComm - takeComm);
@@ -1570,8 +1570,23 @@ export function upsertCustomerProfile(
   };
 }
 
-export function isUnassignedSeller(seller: SellerName): boolean {
-  return seller === 'Sin Vendedor' || seller === 'Sin Asignar';
+export function resolveSellerPartner(
+  seller?: SellerName | string | null,
+): PartnerName | null {
+  const clean = String(seller ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (!clean) return null;
+  if (clean.startsWith('jesus')) return 'Jesús';
+  if (clean.startsWith('josue')) return 'Josué';
+  if (clean.startsWith('gabriel')) return 'Gabriel';
+  return null;
+}
+
+export function isUnassignedSeller(seller?: SellerName | string | null): boolean {
+  return resolveSellerPartner(seller) === null;
 }
 
 export function registerMultiItemSale(
@@ -1801,13 +1816,18 @@ export function registerMultiItemSale(
       ? round2(Math.max(0, totalFinalPrice - paidAtSale))
       : 0;
 
+  const resolvedSellerPartner = resolveSellerPartner(input.seller);
+  const effectiveSeller: SellerName =
+    resolvedSellerPartner ??
+    (input.seller === 'Sin Vendedor' ? 'Sin Vendedor' : 'Sin Asignar');
+
   const invoiceSeq = resolveNextInvoiceSeq(state);
   const invoiceNumber = formatInvoiceNumber(invoiceSeq);
   const saleId = `sale-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const breakdown = calculateFourLayerMatrixConsolidated(
     totalFinalPrice,
     totalBaseCost,
-    input.seller,
+    effectiveSeller,
     matrixParams,
   );
 
@@ -1854,7 +1874,7 @@ export function registerMultiItemSale(
   const nextFunds = applyScaledBreakdownToFunds(
     state.funds,
     cashFundedBreakdown,
-    input.seller,
+    effectiveSeller,
   );
 
   const currentUserName = input.actorName?.trim() || 'Jesús César';
@@ -1882,7 +1902,7 @@ export function registerMultiItemSale(
     customerPhone: cleanPhone,
     customerSocial: cleanSocial,
     customerIdDoc: cleanIdDoc,
-    seller: input.seller,
+    seller: effectiveSeller,
     paymentStatus: input.paymentStatus,
     paymentMethod,
     paymentSplits: resolvedSplits,

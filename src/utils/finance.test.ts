@@ -62,6 +62,7 @@ import {
   registerMultiItemSale,
   registerOperatingExpense,
   resolveNextInvoiceSeq,
+  resolveSellerPartner,
   saveAuditProgress,
   startNewAuditSession,
   registerPurchase,
@@ -3839,6 +3840,126 @@ test('registerLoanRepayment y calculateLoanRepaymentSplit rechazan saldos insufi
   );
   assert.equal(invalidSplit.ok, false);
 });
+
+test('Jesús y Jesús César generan 4% de comisión idéntico a Josué/Gabriel en Contado y Crédito CxC sin recalcular historial previo', () => {
+  assert.equal(resolveSellerPartner('Jesús'), 'Jesús');
+  assert.equal(resolveSellerPartner('Jesús César'), 'Jesús');
+  assert.equal(resolveSellerPartner('jesus'), 'Jesús');
+  assert.equal(resolveSellerPartner('Josué'), 'Josué');
+  assert.equal(resolveSellerPartner('Gabriel'), 'Gabriel');
+  assert.equal(resolveSellerPartner('Sin Asignar'), null);
+  assert.equal(isUnassignedSeller('Jesús César'), false);
+
+  // 1. Contado: Jesús y Jesús César generan exactamente el mismo 4% y utilidad neta que Josué y Gabriel
+  const base = createDemoSeedState();
+  const skuId = 'sku-fcb-1';
+
+  const jesusCash = registerMultiItemSale(base, {
+    items: [{ skuId, quantity: 2, unitPrice: 25 }], // $50.00
+    customerName: 'Cliente Contado Jesús',
+    seller: 'Jesús',
+    paymentStatus: 'Cobrado',
+  });
+  const jesusCesarCash = registerMultiItemSale(base, {
+    items: [{ skuId, quantity: 2, unitPrice: 25 }],
+    customerName: 'Cliente Contado Variante',
+    seller: 'Jesús César' as unknown as 'Jesús',
+    paymentStatus: 'Cobrado',
+  });
+  const josueCash = registerMultiItemSale(base, {
+    items: [{ skuId, quantity: 2, unitPrice: 25 }],
+    customerName: 'Cliente Contado Josué',
+    seller: 'Josué',
+    paymentStatus: 'Cobrado',
+  });
+
+  assert.equal(jesusCash.ok, true);
+  assert.equal(jesusCesarCash.ok, true);
+  assert.equal(josueCash.ok, true);
+
+  assert.equal(jesusCash.createdSale!.breakdown.layer2Commission, 2.0);
+  assert.equal(jesusCesarCash.createdSale!.breakdown.layer2Commission, 2.0);
+  assert.equal(jesusCesarCash.createdSale!.seller, 'Jesús');
+  assert.equal(
+    jesusCash.createdSale!.breakdown.netProfit,
+    josueCash.createdSale!.breakdown.netProfit,
+  );
+  assert.equal(
+    round2(
+      jesusCash.state.funds.commissionsBySeller.Jesús -
+        base.funds.commissionsBySeller.Jesús,
+    ),
+    2.0,
+  );
+  assert.equal(
+    round2(
+      jesusCesarCash.state.funds.commissionsBySeller.Jesús -
+        base.funds.commissionsBySeller.Jesús,
+    ),
+    2.0,
+  );
+
+  // 2. Crédito CxC: abono inicial $20 de $50 -> acredita 4% proporcional ($0.80) en caja; al cobrar el resto ($30) acredita $1.20 para totalizar $2.00
+  const creditRes = registerMultiItemSale(base, {
+    items: [{ skuId, quantity: 2, unitPrice: 25 }],
+    customerName: 'Cliente Crédito Jesús',
+    seller: 'Jesús',
+    paymentStatus: 'Pendiente',
+    paidAmount: 20,
+    debtorName: 'Cliente Crédito Jesús',
+  });
+  assert.equal(creditRes.ok, true);
+  assert.equal(creditRes.createdSale!.breakdown.layer2Commission, 2.0);
+  assert.equal(
+    round2(
+      creditRes.state.funds.commissionsBySeller.Jesús -
+        base.funds.commissionsBySeller.Jesús,
+    ),
+    0.8,
+  );
+
+  const createdRec = creditRes.state.receivables.find(
+    (r) => r.saleId === creditRes.createdSale!.id,
+  )!;
+  const collectRes = collectReceivable(
+    creditRes.state,
+    createdRec.id,
+    'Efectivo ($)',
+    30,
+  );
+  assert.equal(collectRes.ok, true);
+  assert.equal(
+    round2(
+      collectRes.state.funds.commissionsBySeller.Jesús -
+        base.funds.commissionsBySeller.Jesús,
+    ),
+    2.0,
+  );
+
+  // 3. Cero retroactividad: una venta histórica ya guardada con comisión $0.00 NO se recalcula al normalizar
+  const stateWithLegacyZero = {
+    ...base,
+    sales: [
+      {
+        ...jesusCash.createdSale!,
+        id: 'sale-historical-zero',
+        invoiceNumber: '#0001',
+        seller: 'Jesús' as const,
+        breakdown: {
+          ...jesusCash.createdSale!.breakdown,
+          layer2Commission: 0,
+        },
+      },
+    ],
+  };
+  const reloaded = normalizeAppState(sanitizeForFirebase(stateWithLegacyZero));
+  assert.equal(reloaded.sales[0].breakdown.layer2Commission, 0);
+  assert.equal(
+    reloaded.funds.commissionsBySeller.Jesús,
+    base.funds.commissionsBySeller.Jesús,
+  );
+});
+
 
 
 

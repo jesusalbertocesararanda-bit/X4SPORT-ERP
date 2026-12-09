@@ -202,6 +202,7 @@ export function SalesView({
   state,
   currentUser,
   activeSection = 'registrar',
+  matrixParams,
   brandIdentity,
   playerComboSettings,
   calendarAuth,
@@ -214,6 +215,7 @@ export function SalesView({
   onConvertSaleToReceivable,
   onVoidSale,
 }: SalesViewProps) {
+  const effectiveMatrixParams = matrixParams ?? DEFAULT_GENERAL_CONFIG.matrixParams;
   const isAdmin = isAdminUser(currentUser);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [overrideNormalRetail, setOverrideNormalRetail] =
@@ -541,6 +543,7 @@ export function SalesView({
         },
         seller,
         effectiveComboSettings.minMarginFloorPercent,
+        effectiveMatrixParams.commissionPct,
       ),
     [
       effectiveCartLines,
@@ -548,6 +551,7 @@ export function SalesView({
       state.purchaseBatches,
       seller,
       effectiveComboSettings.minMarginFloorPercent,
+      effectiveMatrixParams.commissionPct,
     ],
   );
 
@@ -2621,7 +2625,7 @@ export function SalesView({
                             </span>
                           </div>
                           <p className="mt-0.5 font-mono-num text-[11px] opacity-90">
-                            Costo FIFO: {formatUSD(marginEvaluation.fifoCostTotal)} · Com. ({Math.round(marginEvaluation.commissionRate * 100)}%): {formatUSD(marginEvaluation.commissionAmount)} · Utilidad: {formatUSD(marginEvaluation.netProfitAfterCostAndComm)}
+                            Costo FIFO: {formatUSD(marginEvaluation.fifoCostTotal)} · Com. ({Number((marginEvaluation.commissionRate * 100).toFixed(2))}%): {formatUSD(marginEvaluation.commissionAmount)} · Utilidad: {formatUSD(marginEvaluation.netProfitAfterCostAndComm)}
                           </p>
                         </div>
                       </div>

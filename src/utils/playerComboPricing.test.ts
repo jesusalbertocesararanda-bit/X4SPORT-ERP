@@ -201,11 +201,15 @@ test('PublicCatalog totals y mensaje WhatsApp aplican Promo 3+ Player con ahorro
   assert.equal(/bcv/i.test(msg), false);
 });
 
-test('evaluateSaleMarginFloor calcula FIFO más antiguo primero, comisión 4% vs 0% y semáforo Verde/Ámbar/Rojo', () => {
+test('evaluateSaleMarginFloor calcula FIFO más antiguo primero, comisión 4% (Jesús/Josué/Gabriel) vs 0% (Sin Asignar) y semáforo Verde/Ámbar/Rojo', () => {
+  assert.equal(getSellerCommissionRate('Jesús'), 0.04);
+  assert.equal(getSellerCommissionRate('Jesús César'), 0.04);
+  assert.equal(getSellerCommissionRate('jesus'), 0.04);
   assert.equal(getSellerCommissionRate('Josué'), 0.04);
   assert.equal(getSellerCommissionRate('Gabriel'), 0.04);
-  assert.equal(getSellerCommissionRate('Jesús'), 0);
   assert.equal(getSellerCommissionRate('Sin Asignar'), 0);
+  assert.equal(getSellerCommissionRate('Sin Vendedor'), 0);
+  assert.equal(getSellerCommissionRate('Jesús', 5), 0.05);
 
   const inventory: InventoryItem[] = [
     {
@@ -252,11 +256,11 @@ test('evaluateSaleMarginFloor calcula FIFO más antiguo primero, comisión 4% vs
   );
 
   // 2 * 11.50 + 1 * 14.00 = 37.00 costo FIFO; Venta = 45.00
-  // Con Jesús (0% comisión): utilidad = 8.00 -> 8/45 = 17.78% >= 15% => healthy
+  // Sin Asignar (0% comisión): utilidad = 8.00 -> 8/45 = 17.78% >= 15% => healthy
   const healthyRes = evaluateSaleMarginFloor(
     combo.pricedItems,
     inventory,
-    'Jesús',
+    'Sin Asignar',
     15,
   );
   assert.equal(healthyRes.fifoCostTotal, 37);
@@ -264,7 +268,19 @@ test('evaluateSaleMarginFloor calcula FIFO más antiguo primero, comisión 4% vs
   assert.equal(healthyRes.status, 'healthy');
   assert.equal(healthyRes.marginPercent, 17.78);
 
-  // Con Josué (4% comisión = 1.80): utilidad = 45 - 37 - 1.80 = 6.20 -> 13.78% (< 15%, > 0) => warning
+  // Con Jesús (4% comisión = 1.80): utilidad = 45 - 37 - 1.80 = 6.20 -> 13.78% (< 15%, > 0) => warning
+  const jesusWarningRes = evaluateSaleMarginFloor(
+    combo.pricedItems,
+    inventory,
+    'Jesús',
+    15,
+  );
+  assert.equal(jesusWarningRes.commissionRate, 0.04);
+  assert.equal(jesusWarningRes.commissionAmount, 1.8);
+  assert.equal(jesusWarningRes.status, 'warning');
+  assert.equal(jesusWarningRes.marginPercent, 13.78);
+
+  // Con Josué (4% comisión = 1.80): idéntico a Jesús
   const warningRes = evaluateSaleMarginFloor(
     combo.pricedItems,
     inventory,
