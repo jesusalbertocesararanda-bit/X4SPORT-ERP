@@ -1,10 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
   Ban,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   Download,
   ExternalLink,
   FileImage,
@@ -17,6 +24,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShoppingBag,
+  ShoppingCart,
   Sparkles,
   Star,
   Tag,
@@ -187,6 +195,50 @@ function createDraftOpId(): string {
   return `sale-op-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+const ADD_BUBBLE_MARGIN = 12;
+const ADD_BUBBLE_DRAG_THRESHOLD_PX = 6;
+const ADD_BUBBLE_DEFAULT_WIDTH = 112;
+const ADD_BUBBLE_DEFAULT_HEIGHT = 48;
+const GUIDE_BUBBLE_BOTTOM_CLEARANCE = 88;
+
+function clampFloatingBubblePosition(
+  rawLeft: number,
+  rawTop: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  bubbleWidth: number,
+  bubbleHeight: number,
+): { left: number; top: number } {
+  const maxLeft = Math.max(
+    ADD_BUBBLE_MARGIN,
+    viewportWidth - bubbleWidth - ADD_BUBBLE_MARGIN,
+  );
+  const maxTop = Math.max(
+    ADD_BUBBLE_MARGIN,
+    viewportHeight - bubbleHeight - ADD_BUBBLE_MARGIN,
+  );
+  return {
+    left: Math.round(Math.min(Math.max(rawLeft, ADD_BUBBLE_MARGIN), maxLeft)),
+    top: Math.round(Math.min(Math.max(rawTop, ADD_BUBBLE_MARGIN), maxTop)),
+  };
+}
+
+function getDefaultAddBubbleCoords(
+  viewportWidth: number,
+  viewportHeight: number,
+  bubbleWidth: number,
+  bubbleHeight: number,
+): { left: number; top: number } {
+  return clampFloatingBubblePosition(
+    viewportWidth - bubbleWidth - 16,
+    viewportHeight - GUIDE_BUBBLE_BOTTOM_CLEARANCE - bubbleHeight,
+    viewportWidth,
+    viewportHeight,
+    bubbleWidth,
+    bubbleHeight,
+  );
+}
+
 function formatDisplayDate(sale: SaleRecord): string {
   const raw = sale.saleDate?.trim();
   if (raw && /^\d{4}-\d{2}-\d{2}$/.test(raw)) {
@@ -224,12 +276,40 @@ export function SalesView({
     useState<boolean>(false);
   const [modelSearch, setModelSearch] = useState<string>('');
   const [selectedTeamFilter, setSelectedTeamFilter] = useState<string>('Todos');
+  const [teamsDropdownOpen, setTeamsDropdownOpen] = useState<boolean>(false);
   const [selectedSkuId, setSelectedSkuId] = useState<string>('');
   const [quantity, setQuantity] = useState<string>('1');
   const [unitPrice, setUnitPrice] = useState<string>('30.00');
   const [pricingMode, setPricingMode] = useState<PricingAdjustMode>('normal');
   const [discountType, setDiscountType] = useState<'pct' | 'usd'>('usd');
   const [discountAmountInput, setDiscountAmountInput] = useState<string>('');
+
+  // Estado para burbuja flotante arrastrable "+ Agregar" (exclusiva de Registrar Venta)
+  const addBubbleRef = useRef<HTMLButtonElement | null>(null);
+  const addBubbleDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originLeft: number;
+    originTop: number;
+    maxDistance: number;
+    lastLeft: number;
+    lastTop: number;
+  } | null>(null);
+  const suppressAddBubbleClickRef = useRef(false);
+  const [addBubbleViewport, setAddBubbleViewport] = useState<{
+    width: number;
+    height: number;
+  }>(() =>
+    typeof window !== 'undefined'
+      ? { width: window.innerWidth, height: window.innerHeight }
+      : { width: 390, height: 844 },
+  );
+  const [addBubblePos, setAddBubblePos] = useState<{
+    left: number;
+    top: number;
+  } | null>(null);
+  const [isDraggingAddBubble, setIsDraggingAddBubble] = useState(false);
 
   // Sale metadata & mandatory controls
   const [saleDate, setSaleDate] = useState<string>(() => getTodayLocalDateIso());
@@ -693,8 +773,36 @@ export function SalesView({
     return undefined;
   }, [activeSku, discountAmountInput, pricingMode, unitPrice]);
 
-  const handleAddToCart = (e: React.FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncViewportBounds = () => {
+      const nextWidth = window.innerWidth;
+      const nextHeight = window.innerHeight;
+      setAddBubbleViewport({ width: nextWidth, height: nextHeight });
+      setAddBubblePos((prev) => {
+        if (!prev) return prev;
+        const bw = addBubbleRef.current?.offsetWidth || ADD_BUBBLE_DEFAULT_WIDTH;
+        const bh = addBubbleRef.current?.offsetHeight || ADD_BUBBLE_DEFAULT_HEIGHT;
+        return clampFloatingBubblePosition(
+          prev.left,
+          prev.top,
+          nextWidth,
+          nextHeight,
+          bw,
+          bh,
+        );
+      });
+    };
+    window.addEventListener('resize', syncViewportBounds);
+    window.addEventListener('orientationchange', syncViewportBounds);
+    return () => {
+      window.removeEventListener('resize', syncViewportBounds);
+      window.removeEventListener('orientationchange', syncViewportBounds);
+    };
+  }, []);
+
+  const handleAddToCart = (e?: React.FormEvent) => {
+    e?.preventDefault();
     setFeedback(null);
 
     if (!activeSku) {
@@ -1256,24 +1364,204 @@ export function SalesView({
   const isDiscountOpen =
     pricingMode === 'discount_pct' || pricingMode === 'discount_usd';
 
+  const addBubbleDims = {
+    width: addBubbleRef.current?.offsetWidth || ADD_BUBBLE_DEFAULT_WIDTH,
+    height: addBubbleRef.current?.offsetHeight || ADD_BUBBLE_DEFAULT_HEIGHT,
+  };
+  const resolvedAddBubbleCoords = addBubblePos
+    ? clampFloatingBubblePosition(
+        addBubblePos.left,
+        addBubblePos.top,
+        addBubbleViewport.width,
+        addBubbleViewport.height,
+        addBubbleDims.width,
+        addBubbleDims.height,
+      )
+    : getDefaultAddBubbleCoords(
+        addBubbleViewport.width,
+        addBubbleViewport.height,
+        addBubbleDims.width,
+        addBubbleDims.height,
+      );
+
+  const handleAddBubblePointerDown = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+  ) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    const originLeft = resolvedAddBubbleCoords.left;
+    const originTop = resolvedAddBubbleCoords.top;
+
+    addBubbleDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originLeft,
+      originTop,
+      maxDistance: 0,
+      lastLeft: originLeft,
+      lastTop: originTop,
+    };
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable in synthetic DOM
+    }
+  };
+
+  const handleAddBubblePointerMove = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+  ) => {
+    const active = addBubbleDragRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - active.startX;
+    const dy = e.clientY - active.startY;
+    const distance = Math.hypot(dx, dy);
+    if (distance > active.maxDistance) {
+      active.maxDistance = distance;
+    }
+
+    if (active.maxDistance > ADD_BUBBLE_DRAG_THRESHOLD_PX) {
+      const bw = addBubbleRef.current?.offsetWidth || ADD_BUBBLE_DEFAULT_WIDTH;
+      const bh = addBubbleRef.current?.offsetHeight || ADD_BUBBLE_DEFAULT_HEIGHT;
+      const clamped = clampFloatingBubblePosition(
+        active.originLeft + dx,
+        active.originTop + dy,
+        addBubbleViewport.width,
+        addBubbleViewport.height,
+        bw,
+        bh,
+      );
+      active.lastLeft = clamped.left;
+      active.lastTop = clamped.top;
+      setIsDraggingAddBubble(true);
+      setAddBubblePos(clamped);
+    }
+  };
+
+  const handleAddBubblePointerUp = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+  ) => {
+    const active = addBubbleDragRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore capture release errors
+    }
+
+    const dx = e.clientX - active.startX;
+    const dy = e.clientY - active.startY;
+    const endDistance = Math.hypot(dx, dy);
+    const wasDrag =
+      active.maxDistance > ADD_BUBBLE_DRAG_THRESHOLD_PX ||
+      endDistance > ADD_BUBBLE_DRAG_THRESHOLD_PX;
+
+    const finalLeft = active.lastLeft;
+    const finalTop = active.lastTop;
+    addBubbleDragRef.current = null;
+    setIsDraggingAddBubble(false);
+
+    suppressAddBubbleClickRef.current = true;
+    window.setTimeout(() => {
+      suppressAddBubbleClickRef.current = false;
+    }, 300);
+
+    if (wasDrag) {
+      const bw = addBubbleRef.current?.offsetWidth || ADD_BUBBLE_DEFAULT_WIDTH;
+      const bh = addBubbleRef.current?.offsetHeight || ADD_BUBBLE_DEFAULT_HEIGHT;
+      setAddBubblePos(
+        clampFloatingBubblePosition(
+          finalLeft,
+          finalTop,
+          addBubbleViewport.width,
+          addBubbleViewport.height,
+          bw,
+          bh,
+        ),
+      );
+      return;
+    }
+
+    handleAddToCart();
+  };
+
+  const handleAddBubblePointerCancel = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+  ) => {
+    const active = addBubbleDragRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore capture release errors
+    }
+    addBubbleDragRef.current = null;
+    setIsDraggingAddBubble(false);
+  };
+
+  const handleAddBubbleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (suppressAddBubbleClickRef.current) {
+      e.preventDefault();
+      return;
+    }
+    handleAddToCart();
+  };
+
   return (
     <div className="space-y-6">
       {activeSection === 'registrar' ? (
-        <>
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-            <div>
-              <h1 className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
-                Registrar Venta
-              </h1>
-              <p className="mt-1 text-sm text-slate-400">
-                Selecciona franelas y tallas disponibles, configura pago Contado o Crédito (CxC) y genera tu factura .JPG al instante.
-              </p>
+        <div className="space-y-5 pb-16 sm:pb-6">
+          <div>
+            <h1 className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
+              Registrar Venta
+            </h1>
+            <p className="mt-1 text-sm text-slate-400">
+              Selecciona franelas y tallas disponibles, configura pago Contado o Crédito (CxC) y genera tu factura .JPG al instante.
+            </p>
+          </div>
+
+          {/* Barra compacta flotante sticky exclusiva de Registrar Venta */}
+          <div
+            data-testid="sales-floating-summary-bar"
+            className="w-full sticky top-[60px] sm:top-[68px] z-20 flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0D1526]/95 px-3.5 py-2 shadow-lg backdrop-blur-md"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span
+                data-testid="sales-floating-total"
+                className="font-mono-num text-sm sm:text-base font-bold text-white whitespace-nowrap"
+              >
+                {formatUSD(cartTotals.totalAmount)}
+              </span>
+              <span aria-hidden="true" className="text-slate-700">
+                |
+              </span>
+              <span
+                data-testid="sales-floating-units"
+                className="font-mono-num text-xs sm:text-sm font-semibold text-slate-300 whitespace-nowrap"
+              >
+                {cartTotals.totalUnits}{' '}
+                {cartTotals.totalUnits === 1 ? 'ud' : 'uds'}
+              </span>
             </div>
-            {cart.length > 0 && (
-              <div className="font-mono-num text-sm font-semibold text-blue-300">
-                Carrito: {cartTotals.totalUnits} ud(s) · {formatUSD(cartTotals.totalAmount)}
-              </div>
-            )}
+
+            <span
+              data-testid="sales-floating-payment-badge"
+              className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono-num text-[11px] font-bold tracking-wide whitespace-nowrap shrink-0 ${
+                paymentStatus === 'Pendiente'
+                  ? 'border-amber-500/45 bg-amber-500/15 text-amber-300'
+                  : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+              }`}
+            >
+              {paymentStatus === 'Pendiente' ? 'CXC' : 'CTD (CONTADO)'}
+            </span>
           </div>
 
           {calendarAuth &&
@@ -1338,31 +1626,57 @@ export function SalesView({
                       </div>
                     </div>
 
-                    {/* Filtros normalizados exactos por equipo */}
-                    <div
-                      role="group"
-                      aria-label="Filtrar por equipo"
-                      className="flex flex-wrap gap-2"
-                    >
-                      {teamFilterOptions.map((team) => {
-                        const isActive = selectedTeamFilter === team;
-                        return (
-                          <button
-                            key={team}
-                            type="button"
-                            data-testid={`team-filter-${team}`}
-                            aria-pressed={isActive}
-                            onClick={() => setSelectedTeamFilter(team)}
-                            className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-                              isActive
-                                ? 'border-blue-500 bg-blue-600 text-white'
-                                : 'border-slate-700/80 bg-[#080E1C] text-slate-300 hover:border-slate-600 hover:text-white'
-                            }`}
-                          >
-                            {team}
-                          </button>
-                        );
-                      })}
+                    {/* Botón desplegable compacto "Equipos" (oculto por defecto) */}
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        data-testid="btn-toggle-teams-filter"
+                        aria-expanded={teamsDropdownOpen}
+                        aria-controls="sales-team-filter-panel"
+                        onClick={() => setTeamsDropdownOpen((prev) => !prev)}
+                        className={`inline-flex min-h-[38px] items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                          selectedTeamFilter !== 'Todos' || teamsDropdownOpen
+                            ? 'border-blue-500/60 bg-blue-600/15 text-blue-200 hover:bg-blue-600/25'
+                            : 'border-slate-700/80 bg-[#080E1C] text-slate-200 hover:border-slate-600 hover:text-white'
+                        }`}
+                      >
+                        <span>Equipos: {selectedTeamFilter}</span>
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+                            teamsDropdownOpen ? 'rotate-180' : ''
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </button>
+
+                      {teamsDropdownOpen && (
+                        <div
+                          id="sales-team-filter-panel"
+                          role="group"
+                          aria-label="Filtrar por equipo"
+                          className="flex flex-wrap gap-2 rounded-lg border border-slate-800 bg-[#080E1C] p-2.5"
+                        >
+                          {teamFilterOptions.map((team) => {
+                            const isActive = selectedTeamFilter === team;
+                            return (
+                              <button
+                                key={team}
+                                type="button"
+                                data-testid={`team-filter-${team}`}
+                                aria-pressed={isActive}
+                                onClick={() => setSelectedTeamFilter(team)}
+                                className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                                  isActive
+                                    ? 'border-blue-500 bg-blue-600 text-white'
+                                    : 'border-slate-700/80 bg-[#070D19] text-slate-300 hover:border-slate-600 hover:text-white'
+                                }`}
+                              >
+                                {team}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     {/* Tarjetas minimalistas (SOLO 3 datos: Modelo/Versión+Tallas, Stock, Precio Venta USDT) */}
@@ -1629,7 +1943,7 @@ export function SalesView({
                           </div>
                         )}
 
-                        <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="pt-1">
                           <p className="text-xs text-slate-400">
                             Subtotal del ítem:{' '}
                             <strong className="font-mono-num text-sm text-white">
@@ -1640,15 +1954,6 @@ export function SalesView({
                               BCV
                             </span>
                           </p>
-
-                          <button
-                            type="submit"
-                            data-testid="btn-add-to-cart"
-                            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/20 px-4 py-2 text-sm font-semibold text-blue-200 transition-colors hover:bg-blue-600/30 hover:text-white active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 whitespace-nowrap shrink-0"
-                          >
-                            <Plus className="h-4 w-4" aria-hidden="true" />
-                            Agregar al Carrito
-                          </button>
                         </div>
                       </>
                     )}
@@ -1684,7 +1989,7 @@ export function SalesView({
                       El carrito está vacío
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                      Elige una franela y talla arriba, y presiona &ldquo;Agregar al Carrito&rdquo;.
+                      Elige una franela y talla arriba, y presiona el botón flotante &ldquo;+ Agregar&rdquo;.
                     </p>
                   </div>
                 ) : (
@@ -2690,7 +2995,40 @@ export function SalesView({
               </section>
             </div>
           </div>
-        </>
+
+          {/* Burbuja flotante arrastrable exclusiva de Registrar Venta para "Agregar al Carrito" */}
+          <button
+            ref={addBubbleRef}
+            type="button"
+            data-testid="btn-add-to-cart"
+            onPointerDown={handleAddBubblePointerDown}
+            onPointerMove={handleAddBubblePointerMove}
+            onPointerUp={handleAddBubblePointerUp}
+            onPointerCancel={handleAddBubblePointerCancel}
+            onClick={handleAddBubbleClick}
+            style={{
+              left: `${resolvedAddBubbleCoords.left}px`,
+              top: `${resolvedAddBubbleCoords.top}px`,
+              touchAction: 'none',
+            }}
+            aria-label="Agregar al Carrito"
+            title="Agregar al Carrito (arrastra para mover)"
+            className={`fixed z-40 inline-flex h-12 items-center gap-1.5 rounded-full border border-blue-400/60 bg-blue-600 px-3.5 text-xs font-bold text-white shadow-xl shadow-blue-950/50 touch-none select-none print:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 ${
+              isDraggingAddBubble
+                ? 'cursor-grabbing scale-105 bg-blue-500 transition-none'
+                : 'cursor-grab transition-transform duration-150 ease-out hover:scale-105 hover:bg-blue-500 active:scale-95'
+            }`}
+          >
+            <span
+              className="relative inline-flex items-center justify-center"
+              aria-hidden="true"
+            >
+              <ShoppingCart className="h-4 w-4" />
+              <Plus className="h-2.5 w-2.5 -ml-1 -mt-2 stroke-[3]" />
+            </span>
+            <span className="whitespace-nowrap">+ Agregar</span>
+          </button>
+        </div>
       ) : (
         /* Sub-módulo dedicado: Historial de Ventas */
         <div className="space-y-6">
