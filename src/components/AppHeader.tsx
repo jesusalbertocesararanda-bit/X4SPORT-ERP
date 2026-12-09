@@ -220,6 +220,23 @@ export function AppHeader({
     setIsVisible(true);
   }, [moduleLabel, subModuleLabel]);
 
+  // Sync sticky offset CSS variable so mobile summary bars track header hide/show without dead gap
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.style.setProperty(
+      '--app-header-offset',
+      isVisible ? '60px' : '8px',
+    );
+  }, [isVisible]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.documentElement.style.removeProperty('--app-header-offset');
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!notifOpen && !networkTooltipOpen) return;
     const handleKey = (e: KeyboardEvent) => {

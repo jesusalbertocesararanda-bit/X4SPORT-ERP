@@ -803,3 +803,159 @@ test('resolveVoucherFromReportRow usa respaldo Jesús César (Admin) en registro
   assert.ok(vAdj);
   assert.equal(getActorFromVoucher(vAdj), LEGACY_VOUCHER_OPERATOR_FALLBACK);
 });
+
+test('resolveVoucherFromMovement y resolveVoucherFromReportRow resuelven correctamente CxC multi-abono ($15 inicial + $25 segundo abono)', () => {
+  const base = createInitialState();
+
+  // collectReceivable antepone cada nuevo abono al inicio: installments[0] = más reciente ($25), installments[1] = inicial ($15)
+  const recMulti: ReceivableItem = {
+    id: 'rec-multi-2abonos',
+    debtor: 'Luisa Ramírez',
+    amount: 10, // 50 - 15 - 25
+    originalAmount: 50,
+    paidAmount: 40,
+    saleId: 'sale-multi-50',
+    paymentMethod: 'Binance USDT',
+    lastCollectedBy: 'Gabriel Guevara',
+    createdAt: '2026-12-01T10:00:00.000Z',
+    installments: [
+      {
+        id: 'inst-second-25',
+        amount: 25,
+        paymentMethod: 'Binance USDT',
+        collectedBy: 'Gabriel Guevara',
+        createdAt: '2026-12-03T15:30:00.000Z',
+      },
+      {
+        id: 'inst-init-15',
+        amount: 15,
+        paymentMethod: 'Efectivo ($)',
+        collectedBy: 'Jesús César',
+        createdAt: '2026-12-01T10:00:00.000Z',
+      },
+    ],
+  };
+
+  const linkedSale: SaleRecord = {
+    ...base.sales[0],
+    id: 'sale-multi-50',
+    invoiceNumber: '#0250',
+    saleDate: '2026-12-01',
+    customerName: 'Luisa Ramírez',
+    debtorName: 'Luisa Ramírez',
+    seller: 'Gabriel',
+    paymentStatus: 'Pendiente',
+    paymentMethod: 'Efectivo ($)',
+    finalPrice: 50,
+    paidAmount: 40,
+    createdBy: 'Jesús César',
+    createdAt: '2026-12-01T10:00:00.000Z',
+  };
+
+  const state: AppState = {
+    ...base,
+    sales: [linkedSale],
+    receivables: [recMulti],
+  };
+
+  const movSecond: AuditMovement = {
+    id: 'mov-cxc-second-25',
+    type: 'collection',
+    description: 'Abono recibido de Luisa Ramírez (Binance USDT) · Resta $10.00',
+    amount: 25,
+    registeredBy: 'Gabriel Guevara',
+    createdAt: '2026-12-03T15:30:00.000Z',
+  };
+
+  // 1) Sin sourceRecordId (desde Finanzas > Movimientos)
+  const vFromMov = resolveVoucherFromMovement(movSecond, state);
+  assert.equal(vFromMov.type, 'cxc_payment');
+  if (vFromMov.type === 'cxc_payment') {
+    assert.equal(vFromMov.paidAmount, 25);
+    assert.equal(vFromMov.previousBalance, 35); // $50 original - $15 pagado previamente
+    assert.equal(vFromMov.remainingBalance, 10);
+    assert.equal(vFromMov.paymentMethod, 'Binance USDT');
+    assert.equal(vFromMov.operatorName, 'Gabriel Guevara');
+  }
+
+  // 2) Con sourceRecordId apuntando al ID padre de la CxC
+  const vByRecId = resolveVoucherFromMovement(movSecond, state, {
+    sourceRecordId: 'rec-multi-2abonos',
+  });
+  assert.equal(vByRecId.type, 'cxc_payment');
+  if (vByRecId.type === 'cxc_payment') {
+    assert.equal(vByRecId.paidAmount, 25);
+    assert.equal(vByRecId.previousBalance, 35);
+    assert.equal(vByRecId.remainingBalance, 10);
+  }
+
+  // 3) Con sourceRecordId apuntando al ID del abono inicial ($15)
+  const vFirstByInstId = resolveVoucherFromMovement(
+    {
+      id: 'mov-cxc-first-15',
+      type: 'collection',
+      description: 'Abono inicial Luisa Ramírez',
+      amount: 15,
+      registeredBy: 'Jesús César',
+      createdAt: '2026-12-01T10:00:00.000Z',
+    },
+    state,
+    { sourceRecordId: 'inst-init-15' },
+  );
+  assert.equal(vFirstByInstId.type, 'cxc_payment');
+  if (vFirstByInstId.type === 'cxc_payment') {
+    assert.equal(vFirstByInstId.paidAmount, 15);
+    assert.equal(vFirstByInstId.previousBalance, 50);
+    assert.equal(vFirstByInstId.remainingBalance, 35);
+    assert.equal(vFirstByInstId.operatorName, 'Jesús César');
+  }
+
+  // 4) Desde Reportes > Clientes (debe emitir el abono más reciente de $25, nunca el inicial de $15)
+  const customerRows = filterCustomersReportRows(state, DEFAULT_REPORT_FILTERS).rows;
+  const luisaRow = customerRows.find((c) => c.customerName === 'Luisa Ramírez');
+  assert.ok(luisaRow);
+  const vReportCliente = resolveVoucherFromReportRow(
+    { kind: 'clientes', row: luisaRow },
+    state,
+  );
+  assert.ok(vReportCliente);
+  assert.equal(vReportCliente.type, 'cxc_payment');
+  if (vReportCliente.type === 'cxc_payment') {
+    assert.equal(vReportCliente.paidAmount, 25);
+    assert.equal(vReportCliente.previousBalance, 35);
+    assert.equal(vReportCliente.remainingBalance, 10);
+    assert.equal(vReportCliente.operatorName, 'Gabriel Guevara');
+  }
+
+  // 5) Con abono inicial previo de $15 registrado solo en paidAmount (no duplicado en installments)
+  const recUnrecordedInit: ReceivableItem = {
+    ...recMulti,
+    id: 'rec-unrecorded-init',
+    installments: [
+      {
+        id: 'inst-only-25',
+        amount: 25,
+        paymentMethod: 'Zelle',
+        collectedBy: 'Josué Ojeda',
+        createdAt: '2026-12-04T11:00:00.000Z',
+      },
+    ],
+  };
+  const vUnrecorded = resolveVoucherFromMovement(
+    {
+      id: 'mov-unrecorded-25',
+      type: 'collection',
+      description: 'Abono Luisa Ramírez',
+      amount: 25,
+      createdAt: '2026-12-04T11:00:00.000Z',
+    },
+    { ...state, receivables: [recUnrecordedInit] },
+    { sourceRecordId: 'rec-unrecorded-init' },
+  );
+  assert.equal(vUnrecorded.type, 'cxc_payment');
+  if (vUnrecorded.type === 'cxc_payment') {
+    assert.equal(vUnrecorded.paidAmount, 25);
+    assert.equal(vUnrecorded.previousBalance, 35);
+    assert.equal(vUnrecorded.remainingBalance, 10);
+  }
+});

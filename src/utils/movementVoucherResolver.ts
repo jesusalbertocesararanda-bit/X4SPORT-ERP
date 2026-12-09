@@ -7,6 +7,7 @@ import type {
   OperatingExpenseRecord,
   PurchaseBatchRecord,
   PurchaseRecord,
+  ReceivableInstallment,
   ReceivableItem,
   ReturnExchangeRecord,
   SaleRecord,
@@ -274,12 +275,110 @@ function findMatchingSale(
   );
 }
 
+function sortInstallmentsNewestFirst(
+  insts: ReceivableInstallment[],
+): ReceivableInstallment[] {
+  return insts
+    .map((inst, idx) => ({ inst, idx, ms: parseTsMs(inst.createdAt) }))
+    .sort((a, b) => {
+      if (Number.isFinite(a.ms) && Number.isFinite(b.ms) && a.ms !== b.ms) {
+        return b.ms - a.ms;
+      }
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.inst);
+}
+
+function computeInstallmentBalances(
+  rec: ReceivableItem,
+  orderedInsts: ReceivableInstallment[],
+  targetIdx: number,
+): {
+  inst: ReceivableInstallment;
+  paidAmount: number;
+  previousBalance: number;
+  remainingBalance: number;
+} {
+  const inst = orderedInsts[targetIdx];
+  const instPaid = safeNonNegAmount(inst.amount);
+  const originalTotal = safeNonNegAmount(
+    rec.originalAmount ?? rec.amount + (rec.paidAmount ?? 0),
+  );
+  const totalRecorded = orderedInsts.reduce(
+    (sum, item) => sum + safeNonNegAmount(item.amount),
+    0,
+  );
+  const impliedTotalPaid = safeNonNegAmount(
+    rec.paidAmount ?? Math.max(0, originalTotal - rec.amount),
+  );
+  const unrecordedPriorPaid = safeNonNegAmount(
+    Math.max(0, impliedTotalPaid - totalRecorded),
+  );
+  const earlierInstsPaid = orderedInsts
+    .slice(targetIdx + 1)
+    .reduce((sum, item) => sum + safeNonNegAmount(item.amount), 0);
+  const paidBefore = round2(earlierInstsPaid + unrecordedPriorPaid);
+  const previousBalance = safeNonNegAmount(
+    Math.max(instPaid, originalTotal - paidBefore),
+  );
+  const remainingBalance = safeNonNegAmount(
+    Math.max(0, previousBalance - instPaid),
+  );
+  return {
+    inst,
+    paidAmount: instPaid,
+    previousBalance,
+    remainingBalance,
+  };
+}
+
+function findBestInstallmentIndex(
+  orderedInsts: ReceivableInstallment[],
+  targetIso: string,
+  paidAmount: number,
+): number {
+  if (orderedInsts.length === 0) return -1;
+  const targetMs = parseTsMs(targetIso);
+
+  const amountMatches: number[] = [];
+  for (let i = 0; i < orderedInsts.length; i += 1) {
+    if (paidAmount <= 0 || Math.abs(orderedInsts[i].amount - paidAmount) <= 0.05) {
+      amountMatches.push(i);
+    }
+  }
+
+  const candidateIndices =
+    amountMatches.length > 0
+      ? amountMatches
+      : orderedInsts.map((_, idx) => idx);
+
+  if (Number.isFinite(targetMs)) {
+    let bestIdx = -1;
+    let bestDiff = Number.POSITIVE_INFINITY;
+    for (const idx of candidateIndices) {
+      const ms = parseTsMs(orderedInsts[idx].createdAt);
+      if (!Number.isFinite(ms)) continue;
+      const diff = Math.abs(ms - targetMs);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = idx;
+      }
+    }
+    if (bestIdx >= 0 && (bestDiff <= 180_000 || amountMatches.length > 0)) {
+      return bestIdx;
+    }
+  }
+
+  return candidateIndices[0] ?? 0;
+}
+
 function findMatchingReceivableAndInstallment(
   movement: AuditMovement,
   erpState: AppState,
   sourceRecordId?: string,
 ): {
   receivable?: ReceivableItem;
+  paidAmount: number;
   previousBalance: number;
   remainingBalance: number;
   paymentMethod: string;
@@ -292,6 +391,32 @@ function findMatchingReceivableAndInstallment(
   ];
 
   if (sourceRecordId) {
+    for (const rec of allRecs) {
+      const orderedInsts = sortInstallmentsNewestFirst(rec.installments ?? []);
+      const instIdx = orderedInsts.findIndex((inst) => inst.id === sourceRecordId);
+      if (instIdx >= 0) {
+        const linkedSale = rec.saleId
+          ? (erpState.sales ?? []).find((s) => s.id === rec.saleId)
+          : undefined;
+        const linkedSaleOp =
+          linkedSale?.createdBy || linkedSale?.operatorName || linkedSale?.userName;
+        const computed = computeInstallmentBalances(rec, orderedInsts, instIdx);
+        return {
+          receivable: rec,
+          paidAmount: computed.paidAmount,
+          previousBalance: computed.previousBalance,
+          remainingBalance: computed.remainingBalance,
+          paymentMethod:
+            computed.inst.paymentMethod || rec.paymentMethod || 'Efectivo ($)',
+          operatorName:
+            computed.inst.collectedBy ||
+            computed.inst.operatorName ||
+            rec.lastCollectedBy ||
+            linkedSaleOp,
+        };
+      }
+    }
+
     const recById = allRecs.find((r) => r.id === sourceRecordId);
     if (recById) {
       const linkedSale = recById.saleId
@@ -299,42 +424,38 @@ function findMatchingReceivableAndInstallment(
         : undefined;
       const linkedSaleOp =
         linkedSale?.createdBy || linkedSale?.operatorName || linkedSale?.userName;
-      const insts = recById.installments ?? [];
-      if (insts.length > 0) {
-        const lastIdx = insts.length - 1;
-        const inst = insts[lastIdx];
-        const instPaid = safeNonNegAmount(inst.amount);
-        const originalTotal = safeNonNegAmount(
-          recById.originalAmount ?? recById.amount + (recById.paidAmount ?? 0),
+      const orderedInsts = sortInstallmentsNewestFirst(recById.installments ?? []);
+      if (orderedInsts.length > 0) {
+        const targetIdx = findBestInstallmentIndex(
+          orderedInsts,
+          movement.createdAt,
+          paidAmount,
         );
-        const paidBefore = insts
-          .slice(0, lastIdx)
-          .reduce((sum, item) => sum + safeNonNegAmount(item.amount), 0);
-        const previousBalance = safeNonNegAmount(
-          Math.max(instPaid, originalTotal - paidBefore),
-        );
-        const remainingBalance = safeNonNegAmount(
-          Math.max(0, previousBalance - instPaid),
-        );
+        const computed = computeInstallmentBalances(recById, orderedInsts, targetIdx);
         return {
           receivable: recById,
-          previousBalance,
-          remainingBalance,
-          paymentMethod: inst.paymentMethod || recById.paymentMethod || 'Efectivo ($)',
+          paidAmount: computed.paidAmount,
+          previousBalance: computed.previousBalance,
+          remainingBalance: computed.remainingBalance,
+          paymentMethod:
+            computed.inst.paymentMethod || recById.paymentMethod || 'Efectivo ($)',
           operatorName:
-            inst.collectedBy ||
-            inst.operatorName ||
+            computed.inst.collectedBy ||
+            computed.inst.operatorName ||
             recById.lastCollectedBy ||
             linkedSaleOp,
         };
       }
       const remainingBalance = safeNonNegAmount(recById.amount);
-      const collected = safeNonNegAmount(recById.paidAmount ?? paidAmount);
+      const collected = safeNonNegAmount(
+        paidAmount > 0 ? paidAmount : recById.paidAmount ?? 0,
+      );
       const previousBalance = safeNonNegAmount(
         recById.originalAmount ?? remainingBalance + collected,
       );
       return {
         receivable: recById,
+        paidAmount: collected,
         previousBalance,
         remainingBalance,
         paymentMethod: recById.paymentMethod || 'Efectivo ($)',
@@ -358,13 +479,14 @@ function findMatchingReceivableAndInstallment(
   const targetMs = parseTsMs(movement.createdAt);
 
   let bestRec: ReceivableItem | undefined;
+  let bestOrderedInsts: ReceivableInstallment[] = [];
   let bestInstIdx = -1;
   let bestDiff = Number.POSITIVE_INFINITY;
 
   for (const rec of pool) {
-    const insts = rec.installments ?? [];
-    for (let i = 0; i < insts.length; i += 1) {
-      const inst = insts[i];
+    const orderedInsts = sortInstallmentsNewestFirst(rec.installments ?? []);
+    for (let i = 0; i < orderedInsts.length; i += 1) {
+      const inst = orderedInsts[i];
       if (paidAmount > 0 && Math.abs(inst.amount - paidAmount) > 0.05) continue;
       const ms = parseTsMs(inst.createdAt);
       const diff =
@@ -374,28 +496,29 @@ function findMatchingReceivableAndInstallment(
       if (diff < bestDiff) {
         bestDiff = diff;
         bestRec = rec;
+        bestOrderedInsts = orderedInsts;
         bestInstIdx = i;
       }
     }
   }
 
   if (bestRec && bestInstIdx >= 0 && bestDiff <= 180_000) {
-    const insts = bestRec.installments ?? [];
-    const inst = insts[bestInstIdx];
-    const originalTotal = safeNonNegAmount(
-      bestRec.originalAmount ?? bestRec.amount + (bestRec.paidAmount ?? 0),
+    const computed = computeInstallmentBalances(
+      bestRec,
+      bestOrderedInsts,
+      bestInstIdx,
     );
-    const paidBefore = insts
-      .slice(0, bestInstIdx)
-      .reduce((sum, item) => sum + safeNonNegAmount(item.amount), 0);
-    const previousBalance = safeNonNegAmount(Math.max(paidAmount, originalTotal - paidBefore));
-    const remainingBalance = safeNonNegAmount(Math.max(0, previousBalance - paidAmount));
     return {
       receivable: bestRec,
-      previousBalance,
-      remainingBalance,
-      paymentMethod: inst.paymentMethod || bestRec.paymentMethod || 'Efectivo ($)',
-      operatorName: inst.collectedBy || inst.operatorName || bestRec.lastCollectedBy,
+      paidAmount: computed.paidAmount,
+      previousBalance: computed.previousBalance,
+      remainingBalance: computed.remainingBalance,
+      paymentMethod:
+        computed.inst.paymentMethod || bestRec.paymentMethod || 'Efectivo ($)',
+      operatorName:
+        computed.inst.collectedBy ||
+        computed.inst.operatorName ||
+        bestRec.lastCollectedBy,
     };
   }
 
@@ -408,10 +531,41 @@ function findMatchingReceivableAndInstallment(
     ) ?? matchingRecs[0];
 
   if (fallbackRec) {
+    const orderedInsts = sortInstallmentsNewestFirst(fallbackRec.installments ?? []);
+    if (orderedInsts.length > 0) {
+      const targetIdx =
+        paidAmount > 0
+          ? orderedInsts.findIndex(
+              (inst) => Math.abs(inst.amount - paidAmount) <= 0.05,
+            )
+          : 0;
+      if (targetIdx >= 0) {
+        const computed = computeInstallmentBalances(
+          fallbackRec,
+          orderedInsts,
+          targetIdx,
+        );
+        return {
+          receivable: fallbackRec,
+          paidAmount: computed.paidAmount,
+          previousBalance: computed.previousBalance,
+          remainingBalance: computed.remainingBalance,
+          paymentMethod:
+            computed.inst.paymentMethod ||
+            fallbackRec.paymentMethod ||
+            'Efectivo ($)',
+          operatorName:
+            computed.inst.collectedBy ||
+            computed.inst.operatorName ||
+            fallbackRec.lastCollectedBy,
+        };
+      }
+    }
     const remainingBalance = safeNonNegAmount(fallbackRec.amount);
     const previousBalance = safeNonNegAmount(remainingBalance + paidAmount);
     return {
       receivable: fallbackRec,
+      paidAmount,
       previousBalance,
       remainingBalance,
       paymentMethod: fallbackRec.paymentMethod || 'Efectivo ($)',
@@ -421,6 +575,7 @@ function findMatchingReceivableAndInstallment(
 
   return {
     receivable: undefined,
+    paidAmount,
     previousBalance: paidAmount,
     remainingBalance: 0,
     paymentMethod: 'Efectivo ($)',
@@ -550,14 +705,7 @@ export function resolveVoucherFromMovement(
         createdAt,
         operatorName: resolveVoucherOperator(match.operatorName, movActor),
         previousBalance: match.previousBalance,
-        paidAmount:
-          match.receivable && (match.receivable.installments?.length ?? 0) > 0
-            ? safeNonNegAmount(
-                match.receivable.installments![
-                  match.receivable.installments!.length - 1
-                ].amount,
-              )
-            : absAmount,
+        paidAmount: match.paidAmount,
         remainingBalance: match.remainingBalance,
         paymentMethod: match.paymentMethod,
       });
@@ -1288,21 +1436,22 @@ export function resolveVoucherFromReportRow(
           }
         }
 
-        const lastInst = insts.length > 0 ? insts[insts.length - 1] : undefined;
+        const orderedInsts = sortInstallmentsNewestFirst(insts);
+        const latestInst = orderedInsts[0];
         return resolveVoucherFromMovement(
           {
             id: `rep-cli-cxc-${activeRec.id}`,
             type: 'collection',
             description: `CxC ${activeRec.debtor} · ${activeRec.note || ''}`,
-            amount: lastInst?.amount ?? activeRec.paidAmount ?? activeRec.amount,
+            amount: latestInst?.amount ?? activeRec.paidAmount ?? activeRec.amount,
             registeredBy:
-              lastInst?.collectedBy ||
-              lastInst?.operatorName ||
+              latestInst?.collectedBy ||
+              latestInst?.operatorName ||
               activeRec.lastCollectedBy,
-            createdAt: lastInst?.createdAt || activeRec.createdAt,
+            createdAt: latestInst?.createdAt || activeRec.createdAt,
           },
           erpState,
-          { ...options, sourceRecordId: activeRec.id },
+          { ...options, sourceRecordId: latestInst?.id ?? activeRec.id },
         );
       }
 
@@ -1324,27 +1473,29 @@ export function resolveVoucherFromReportRow(
       }
 
       if (settledRec) {
-        const insts = settledRec.installments ?? [];
-        const lastInst = insts.length > 0 ? insts[insts.length - 1] : undefined;
+        const orderedInsts = sortInstallmentsNewestFirst(
+          settledRec.installments ?? [],
+        );
+        const latestInst = orderedInsts[0];
         return resolveVoucherFromMovement(
           {
             id: `rep-cli-cxc-${settledRec.id}`,
             type: 'collection',
             description: `CxC Cancelada ${settledRec.debtor} · ${settledRec.note || ''}`,
             amount:
-              lastInst?.amount ??
+              latestInst?.amount ??
               settledRec.paidAmount ??
               settledRec.originalAmount ??
               0,
             registeredBy:
-              lastInst?.collectedBy ||
-              lastInst?.operatorName ||
+              latestInst?.collectedBy ||
+              latestInst?.operatorName ||
               settledRec.lastCollectedBy,
             createdAt:
-              lastInst?.createdAt || settledRec.settledAt || settledRec.createdAt,
+              latestInst?.createdAt || settledRec.settledAt || settledRec.createdAt,
           },
           erpState,
-          { ...options, sourceRecordId: settledRec.id },
+          { ...options, sourceRecordId: latestInst?.id ?? settledRec.id },
         );
       }
 

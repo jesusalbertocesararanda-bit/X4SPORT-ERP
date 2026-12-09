@@ -3960,6 +3960,250 @@ test('Jesús y Jesús César generan 4% de comisión idéntico a Josué/Gabriel 
   );
 });
 
+test('receiveImportBatch e ingestLineIntoInventory exigen team normalizado igual para fusionar SKUs y no mezclan sustituciones de equipo', () => {
+  let state = createInitialState();
+  state = {
+    ...state,
+    cashOnHand: 300,
+    inventory: [
+      {
+        id: 'sku-existing-rm',
+        team: 'Real Madrid',
+        model: 'Edición Especial 26/27',
+        version: 'Player',
+        size: 'M',
+        stock: 3,
+        cogs: 12,
+        salePrice: 30,
+        fifoBatches: [
+          {
+            batchId: 'batch-prev',
+            batchName: 'Lote Previo',
+            entryDate: '2026-10-01',
+            initialQuantity: 3,
+            remainingQuantity: 3,
+            unitCost: 12,
+          },
+        ],
+      },
+    ],
+  };
+
+  // Lote en tránsito que sustituye su fila hacia team='Barcelona' pero con mismo model/version/size
+  const createRes = createImportOrder(state, {
+    entryDate: '2026-11-10',
+    supplier: 'Proveedor B',
+    referenceName: 'Sustitución Team Test',
+    shippingType: 'Aéreo',
+    totalFreightCost: 4,
+    retailPricingMode: 'per-item',
+    items: [
+      {
+        team: 'Real Madrid',
+        model: 'Edición Especial 26/27',
+        version: 'Player',
+        size: 'M',
+        quantity: 2,
+        factoryUnitCost: 10,
+        salePrice: 30,
+      },
+    ],
+  });
+  assert.equal(createRes.ok, true);
+  state = createRes.state;
+  const batchId = state.purchaseBatches[0].id;
+
+  const recvRes = receiveImportBatch(state, {
+    batchId,
+    receivedDate: '2026-11-20',
+    actualFreightCost: 4,
+    retailPricingMode: 'per-item',
+    receivedItems: [
+      {
+        itemIndex: 0,
+        receivedQuantity: 2,
+        salePrice: 30,
+        team: 'Barcelona',
+        model: 'Edición Especial 26/27',
+        version: 'Player',
+        size: 'M',
+      },
+    ],
+  });
+  assert.equal(recvRes.ok, true);
+  state = recvRes.state;
+
+  // No debe fusionarse con sku-existing-rm: deben coexistir ambos SKUs separados por team
+  assert.equal(state.inventory.length, 2);
+  const rmSku = state.inventory.find((i) => i.team === 'Real Madrid')!;
+  const fcbSku = state.inventory.find((i) => i.team === 'Barcelona')!;
+  assert.ok(rmSku);
+  assert.ok(fcbSku);
+  assert.notEqual(rmSku.id, fcbSku.id);
+  assert.equal(rmSku.stock, 3);
+  assert.equal(rmSku.cogs, 12);
+  assert.equal(fcbSku.stock, 2);
+  assert.equal(fcbSku.cogs, 12); // $10 factory + $2 freight
+
+  // Al recibir otra unidad con team='barcelona' (case-insensitive) y mismo model/version/size, sí fusiona en fcbSku
+  const createRes2 = createImportOrder(state, {
+    entryDate: '2026-11-22',
+    supplier: 'Proveedor B',
+    referenceName: 'Fusión Team Test',
+    shippingType: 'Aéreo',
+    totalFreightCost: 1,
+    retailPricingMode: 'per-item',
+    items: [
+      {
+        team: 'Barcelona',
+        model: 'Edición Especial 26/27',
+        version: 'Player',
+        size: 'M',
+        quantity: 1,
+        factoryUnitCost: 11,
+        salePrice: 30,
+      },
+    ],
+  });
+  assert.equal(createRes2.ok, true);
+  state = createRes2.state;
+  const recvRes2 = receiveImportBatch(state, {
+    batchId: createRes2.createdBatch!.id,
+    receivedDate: '2026-11-28',
+    actualFreightCost: 1,
+    retailPricingMode: 'per-item',
+    receivedItems: [
+      {
+        itemIndex: 0,
+        receivedQuantity: 1,
+        salePrice: 30,
+        team: 'barcelona',
+        model: 'Edición Especial 26/27',
+        version: 'Player',
+        size: 'M',
+      },
+    ],
+  });
+  assert.equal(recvRes2.ok, true);
+  assert.equal(recvRes2.state.inventory.length, 2);
+  const fcbSkuUpdated = recvRes2.state.inventory.find((i) => i.id === fcbSku.id)!;
+  assert.equal(fcbSkuUpdated.stock, 3);
+  assert.equal(fcbSkuUpdated.fifoBatches.length, 2);
+});
+
+test('+ Agregar franela en recepción soporta costo fábrica $0.00 (obsequio/bono) y costo fábrica > $0.00 sin alterar saldos de caja', () => {
+  let state = createInitialState();
+  state = {
+    ...state,
+    cashOnHand: 200,
+    funds: {
+      ...state.funds,
+      replacement: 100,
+      growthReinvestment: 50,
+    },
+  };
+
+  // Lote original: 2 unidades @ $10 fábrica ($20) + $8 flete estimado = $28
+  const createRes = createImportOrder(state, {
+    entryDate: '2026-12-01',
+    supplier: 'Proveedor C',
+    referenceName: 'Costo Opcional Agregada Test',
+    shippingType: 'Aéreo',
+    totalFreightCost: 8,
+    retailPricingMode: 'per-item',
+    items: [
+      {
+        team: 'Real Madrid',
+        model: 'Real Madrid 26/27 - Vinicius',
+        version: 'Player',
+        size: 'L',
+        quantity: 2,
+        factoryUnitCost: 10,
+        salePrice: 35,
+      },
+    ],
+  });
+  assert.equal(createRes.ok, true);
+  state = createRes.state;
+  const batch = createRes.createdBatch!;
+
+  // Preview con 2 líneas agregadas sobre 2 unidades originales:
+  // - Agregada #0: $0.00 (default, cuando remainingFactoryPool === 0) -> factory $0 + flete $2 = $2.00 landed
+  // - Agregada #1: $11.50 explícito -> factory $11.50 + flete $2 = $13.50 landed
+  const preview = calculateReceptionAllocation({
+    batch,
+    actualFreightCost: 8,
+    existingQuantities: [2],
+    addedQuantities: [1, 1],
+    addedFactoryUnitCosts: [0, 11.5],
+  });
+  assert.equal(preview.totalReceivedUnits, 4);
+  assert.equal(preview.remainingFactoryPool, 0);
+  assert.equal(preview.freightPerUnitExact, 2);
+  assert.equal(preview.addedLineFactoryUnitCostsExact[0], 0);
+  assert.equal(preview.addedLineFactoryUnitCostsExact[1], 11.5);
+
+  const initialCash = state.cashOnHand;
+  const initialRepo = state.funds.replacement;
+  const initialGrowth = state.funds.growthReinvestment;
+
+  const recvRes = receiveImportBatch(state, {
+    batchId: batch.id,
+    receivedDate: '2026-12-08',
+    actualFreightCost: 8,
+    retailPricingMode: 'per-item',
+    receivedItems: [
+      {
+        itemIndex: 0,
+        receivedQuantity: 2,
+        salePrice: 35,
+        team: 'Real Madrid',
+        model: 'Real Madrid 26/27 - Vinicius',
+        version: 'Player',
+        size: 'L',
+      },
+    ],
+    addedItems: [
+      {
+        team: 'Barcelona',
+        model: 'Barcelona 26/27 - Bono',
+        version: 'Fans',
+        size: 'M',
+        receivedQuantity: 1,
+        salePrice: 25,
+        // factoryUnitCost omitido ($0.00)
+      },
+      {
+        team: 'Milan',
+        model: 'AC Milan 26/27 - Leao',
+        version: 'Player',
+        size: 'XL',
+        receivedQuantity: 1,
+        salePrice: 35,
+        factoryUnitCost: 11.5,
+      },
+    ],
+  });
+  assert.equal(recvRes.ok, true);
+  state = recvRes.state;
+
+  // Flete real = estimado ($8): caja física y fondos sin cambios
+  assert.equal(state.cashOnHand, initialCash);
+  assert.equal(state.funds.replacement, initialRepo);
+  assert.equal(state.funds.growthReinvestment, initialGrowth);
+
+  const bonusSku = state.inventory.find((i) => i.model === 'Barcelona 26/27 - Bono')!;
+  const pricedSku = state.inventory.find((i) => i.model === 'AC Milan 26/27 - Leao')!;
+  assert.ok(bonusSku);
+  assert.ok(pricedSku);
+  assert.equal(bonusSku.cogs, 2); // $0.00 fábrica + $2.00 flete prorrateado
+  assert.equal(bonusSku.fifoBatches[0].unitCost, 2);
+  assert.equal(pricedSku.cogs, 13.5); // $11.50 fábrica + $2.00 flete prorrateado
+  assert.equal(pricedSku.fifoBatches[0].unitCost, 13.5);
+});
+
+
+
 
 
 

@@ -502,6 +502,51 @@ export default function App() {
     [currentUser],
   );
 
+  const persistSensitiveAuditEntryNonBlocking = useCallback(
+    (auditEntry: SensitiveAuditEntry) => {
+      const optimisticFallback: AppState = {
+        ...latestStateRef.current,
+        sensitiveAuditLogs: latestStateRef.current.sensitiveAuditLogs?.some(
+          (l) => l.id === auditEntry.id,
+        )
+          ? latestStateRef.current.sensitiveAuditLogs
+          : appendSensitiveAuditLog(
+              latestStateRef.current.sensitiveAuditLogs,
+              auditEntry,
+            ),
+      };
+      void transactErpState(
+        (current) => ({
+          ok: true,
+          state: {
+            ...current,
+            sensitiveAuditLogs: current.sensitiveAuditLogs?.some(
+              (l) => l.id === auditEntry.id,
+            )
+              ? current.sensitiveAuditLogs
+              : appendSensitiveAuditLog(current.sensitiveAuditLogs, auditEntry),
+          },
+        }),
+        optimisticFallback,
+      )
+        .then((txOutcome) => {
+          if (txOutcome.ok && txOutcome.state) {
+            const mergedState: AppState = {
+              ...latestStateRef.current,
+              sensitiveAuditLogs: txOutcome.state.sensitiveAuditLogs,
+            };
+            latestStateRef.current = mergedState;
+            setState(mergedState);
+            saveLocalStateBackup(mergedState, { allowOverwriteEmpty: true });
+          }
+        })
+        .catch(() => {
+          // Persistencia no bloqueante: no interrumpir ni revertir gestión de usuarios
+        });
+    },
+    [],
+  );
+
   const handleUpdateAuthorizedUsers = useCallback(
     async (
       users: AuthorizedUserRecord[],
@@ -590,6 +635,9 @@ export default function App() {
             remainingFallbackUsers: nextUsers,
           });
         }
+        if (pendingAuditEntry) {
+          persistSensitiveAuditEntryNonBlocking(pendingAuditEntry);
+        }
         setDbError(null);
         return { ok: true };
       } catch (err: unknown) {
@@ -602,7 +650,7 @@ export default function App() {
         return { ok: false, error: message };
       }
     },
-    [currentUser],
+    [currentUser, persistSensitiveAuditEntryNonBlocking],
   );
 
   const handleSelectSubModule = useCallback((subModule: SubModuleId) => {
@@ -2378,22 +2426,26 @@ export default function App() {
         remainingFallbackUsers: res.updatedUsers,
       });
 
+      const deleteAuditEntry = createSensitiveAuditEntry({
+        actionType: 'GESTION_USUARIO_CONFIG',
+        actorName: currentUser?.name?.trim() || 'Jesús César',
+        actorRole: currentUser?.role ?? 'admin',
+        summary: `Usuario eliminado en Configuración (${deletedRecord.name})`,
+        details: `Acceso revocado: ${deletedRecord.email} (${deletedRecord.role === 'admin' ? 'Admin' : 'Socio'}) -> Eliminado`,
+      });
       const nextState: AppState = {
         ...latestStateRef.current,
         authorizedUsers: res.updatedUsers,
-        sensitiveAuditLogs: appendAuditToLogs(
+        sensitiveAuditLogs: appendSensitiveAuditLog(
           latestStateRef.current.sensitiveAuditLogs,
-          {
-            actionType: 'GESTION_USUARIO_CONFIG',
-            summary: `Usuario eliminado en Configuración (${deletedRecord.name})`,
-            details: `Acceso revocado: ${deletedRecord.email} (${deletedRecord.role === 'admin' ? 'Admin' : 'Socio'}) -> Eliminado`,
-          },
+          deleteAuditEntry,
         ),
       };
       latestStateRef.current = nextState;
       setState(nextState);
       saveLocalStateBackup(nextState, { allowOverwriteEmpty: true });
       saveAuthorizedUsersToStorage(res.updatedUsers);
+      persistSensitiveAuditEntryNonBlocking(deleteAuditEntry);
       setDbError(null);
       return { ok: true };
     } catch (err: unknown) {
@@ -2447,22 +2499,26 @@ export default function App() {
         fallbackUsers: res.updatedUsers,
       });
 
+      const emailAuditEntry = createSensitiveAuditEntry({
+        actionType: 'GESTION_USUARIO_CONFIG',
+        actorName: currentUser?.name?.trim() || 'Jesús César',
+        actorRole: currentUser?.role ?? 'admin',
+        summary: `Correo de usuario actualizado (${updatedRecord.name})`,
+        details: `${params.oldEmail.trim().toLowerCase()} -> ${updatedRecord.email}${params.requirePasswordActivation ? ' · Reactivación OTP solicitada' : ''}`,
+      });
       const nextState: AppState = {
         ...latestStateRef.current,
         authorizedUsers: res.updatedUsers,
-        sensitiveAuditLogs: appendAuditToLogs(
+        sensitiveAuditLogs: appendSensitiveAuditLog(
           latestStateRef.current.sensitiveAuditLogs,
-          {
-            actionType: 'GESTION_USUARIO_CONFIG',
-            summary: `Correo de usuario actualizado (${updatedRecord.name})`,
-            details: `${params.oldEmail.trim().toLowerCase()} -> ${updatedRecord.email}${params.requirePasswordActivation ? ' · Reactivación OTP solicitada' : ''}`,
-          },
+          emailAuditEntry,
         ),
       };
       latestStateRef.current = nextState;
       setState(nextState);
       saveLocalStateBackup(nextState, { allowOverwriteEmpty: true });
       saveAuthorizedUsersToStorage(res.updatedUsers);
+      persistSensitiveAuditEntryNonBlocking(emailAuditEntry);
 
       if (
         currentUser &&

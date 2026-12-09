@@ -277,13 +277,16 @@ export function SalesView({
   const [modelSearch, setModelSearch] = useState<string>('');
   const [selectedTeamFilter, setSelectedTeamFilter] = useState<string>('Todos');
   const [teamsDropdownOpen, setTeamsDropdownOpen] = useState<boolean>(false);
-  const [selectedSkuId, setSelectedSkuId] = useState<string>('');
-  const [quantity, setQuantity] = useState<string>('1');
-  const [editingQtyGroupKey, setEditingQtyGroupKey] = useState<string | null>(
-    null,
-  );
+  const [selectedQtyBySku, setSelectedQtyBySku] = useState<
+    Record<string, string>
+  >({});
+  const [editingSkuId, setEditingSkuId] = useState<string | null>(null);
   const inlineQtyInputRef = useRef<HTMLInputElement | null>(null);
-  const [unitPrice, setUnitPrice] = useState<string>('30.00');
+  const prevSingleModelRef = useRef<{
+    groupKey: string | null;
+    wasMulti: boolean;
+  }>({ groupKey: null, wasMulti: false });
+  const [unitPrice, setUnitPrice] = useState<string>('0.00');
   const [pricingMode, setPricingMode] = useState<PricingAdjustMode>('normal');
   const [discountType, setDiscountType] = useState<'pct' | 'usd'>('usd');
   const [discountAmountInput, setDiscountAmountInput] = useState<string>('');
@@ -357,6 +360,9 @@ export function SalesView({
     calendarLink?: string;
     needsCalendarAuth?: boolean;
   } | null>(null);
+  const [stockAdjustNotice, setStockAdjustNotice] = useState<string | null>(
+    null,
+  );
 
   // Invoice search & auto-generated JPG receipt state
   const [invoiceSearch, setInvoiceSearch] = useState<string>('');
@@ -465,34 +471,128 @@ export function SalesView({
     }));
   }, [filteredSelectorSkus, qtyInCartBySku]);
 
-  const effectiveSkuId = filteredSelectorSkus.some(
-    (s) => s.id === selectedSkuId,
-  )
-    ? selectedSkuId
-    : '';
+  const getModelGroupKey = (item: InventoryItem) =>
+    `${item.model.trim().toLowerCase()}::${normalizeVersionDisplay(item.version)}`;
 
-  const activeSku =
-    effectiveSkuId
-      ? (filteredSelectorSkus.find((s) => s.id === effectiveSkuId) ?? null)
+  const availableSkuById = useMemo(() => {
+    const map = new Map<string, { item: InventoryItem; availableStock: number }>();
+    for (const item of availableSkus) {
+      const avail = item.stock - (qtyInCartBySku.get(item.id) ?? 0);
+      if (avail > 0) {
+        map.set(item.id, { item, availableStock: avail });
+      }
+    }
+    return map;
+  }, [availableSkus, qtyInCartBySku]);
+
+  const selectedEntries = useMemo(() => {
+    const entries: Array<{
+      sku: InventoryItem;
+      groupKey: string;
+      availableStock: number;
+      quantity: number;
+    }> = [];
+    for (const [skuId, rawQty] of Object.entries(selectedQtyBySku)) {
+      const found = availableSkuById.get(skuId);
+      if (!found) continue;
+      const parsedQty = Math.floor(Number(rawQty) || 0);
+      if (parsedQty <= 0) continue;
+      entries.push({
+        sku: found.item,
+        groupKey: getModelGroupKey(found.item),
+        availableStock: found.availableStock,
+        quantity: Math.min(parsedQty, found.availableStock),
+      });
+    }
+    return entries;
+  }, [availableSkuById, selectedQtyBySku]);
+
+  const totalSelectedUnits = useMemo(
+    () => selectedEntries.reduce((sum, entry) => sum + entry.quantity, 0),
+    [selectedEntries],
+  );
+
+  const distinctSelectedGroupKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const entry of selectedEntries) {
+      keys.add(entry.groupKey);
+    }
+    return Array.from(keys);
+  }, [selectedEntries]);
+
+  const isMultiModelSelection = distinctSelectedGroupKeys.length >= 2;
+  const singleModelGroupKey =
+    distinctSelectedGroupKeys.length === 1
+      ? distinctSelectedGroupKeys[0]
       : null;
-  const remainingForActiveSku = activeSku
-    ? activeSku.stock - (qtyInCartBySku.get(activeSku.id) ?? 0)
-    : 0;
+  const singleModelPrimarySku =
+    singleModelGroupKey && selectedEntries.length > 0
+      ? selectedEntries[0].sku
+      : null;
 
   useEffect(() => {
-    if (!activeSku) {
+    const prev = prevSingleModelRef.current;
+
+    if (selectedEntries.length === 0) {
+      prevSingleModelRef.current = { groupKey: null, wasMulti: false };
       setUnitPrice('0.00');
       setPricingMode('normal');
       setDiscountAmountInput('');
       return;
     }
-    setUnitPrice(activeSku.salePrice.toFixed(2));
-    setPricingMode('normal');
-    setDiscountAmountInput('');
-  }, [activeSku?.id, activeSku?.salePrice]);
+
+    if (isMultiModelSelection) {
+      prevSingleModelRef.current = { groupKey: null, wasMulti: true };
+      if (pricingMode === 'manual') {
+        setPricingMode('normal');
+      }
+      return;
+    }
+
+    if (singleModelPrimarySku && singleModelGroupKey) {
+      if (prev.wasMulti) {
+        if (pricingMode === 'wholesale') {
+          const res = calculateDiscountedUnitPrice(
+            singleModelPrimarySku.salePrice,
+            'wholesale',
+          );
+          setUnitPrice(res.unitPrice.toFixed(2));
+        } else if (
+          pricingMode === 'discount_pct' ||
+          pricingMode === 'discount_usd'
+        ) {
+          const res = calculateDiscountedUnitPrice(
+            singleModelPrimarySku.salePrice,
+            pricingMode,
+            Number(discountAmountInput) || 0,
+          );
+          setUnitPrice(res.unitPrice.toFixed(2));
+        } else {
+          setPricingMode('normal');
+          setUnitPrice(singleModelPrimarySku.salePrice.toFixed(2));
+        }
+      } else if (prev.groupKey !== singleModelGroupKey) {
+        setUnitPrice(singleModelPrimarySku.salePrice.toFixed(2));
+        setPricingMode('normal');
+        setDiscountAmountInput('');
+      }
+      prevSingleModelRef.current = {
+        groupKey: singleModelGroupKey,
+        wasMulti: false,
+      };
+    }
+  }, [
+    discountAmountInput,
+    isMultiModelSelection,
+    pricingMode,
+    selectedEntries.length,
+    singleModelGroupKey,
+    singleModelPrimarySku?.id,
+    singleModelPrimarySku?.salePrice,
+  ]);
 
   useEffect(() => {
-    if (!editingQtyGroupKey) return;
+    if (!editingSkuId) return;
     const timer = window.setTimeout(() => {
       const el = inlineQtyInputRef.current;
       if (el) {
@@ -501,7 +601,7 @@ export function SalesView({
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [editingQtyGroupKey]);
+  }, [editingSkuId]);
 
   useEffect(() => {
     if (!customerDropdownOpen) return;
@@ -706,66 +806,94 @@ export function SalesView({
     return true;
   }, [cart, state.inventory]);
 
-  const getModelGroupKey = (item: InventoryItem) =>
-    `${item.model.trim().toLowerCase()}::${normalizeVersionDisplay(item.version)}`;
-
-  const handleSelectModelCard = (
-    skuId: string,
-    options?: { keepInlineQtyOpen?: boolean },
-  ) => {
-    const found = filteredSelectorSkus.find((s) => s.id === skuId);
-    const prevGroupKey = activeSku ? getModelGroupKey(activeSku) : null;
-    const nextGroupKey = found ? getModelGroupKey(found) : null;
-    const isSameGroup = Boolean(
-      prevGroupKey && nextGroupKey && prevGroupKey === nextGroupKey,
-    );
-
-    if (found) {
-      const nextAvailable = Math.max(
-        1,
-        found.stock - (qtyInCartBySku.get(found.id) ?? 0),
-      );
-      if (isSameGroup) {
-        const currentQtyNum = Math.max(1, Math.floor(Number(quantity) || 1));
-        setQuantity(String(Math.min(currentQtyNum, nextAvailable)));
-      } else {
-        setQuantity('1');
-      }
-      setUnitPrice(found.salePrice.toFixed(2));
-      setPricingMode('normal');
-      setDiscountAmountInput('');
-    }
-
-    if (!options?.keepInlineQtyOpen) {
-      setEditingQtyGroupKey(null);
-    }
-    setSelectedSkuId(skuId);
+  const handleToggleSizeSelection = (skuId: string, availableStock: number) => {
+    if (availableStock <= 0) return;
     setFeedback(null);
+    setStockAdjustNotice(null);
+    const hasEntry = Object.prototype.hasOwnProperty.call(
+      selectedQtyBySku,
+      skuId,
+    );
+    const parsedExisting = hasEntry
+      ? Math.floor(Number(selectedQtyBySku[skuId]) || 0)
+      : 0;
+    const isCurrentlyActive = hasEntry && (parsedExisting > 0 || editingSkuId === skuId);
+
+    if (isCurrentlyActive) {
+      setSelectedQtyBySku((prev) => {
+        const next = { ...prev };
+        delete next[skuId];
+        return next;
+      });
+      setEditingSkuId((prev) => (prev === skuId ? null : prev));
+      return;
+    }
+
+    setSelectedQtyBySku((prev) => ({
+      ...prev,
+      [skuId]: '1',
+    }));
+    setEditingSkuId(null);
+  };
+
+  const handleQtyControlTap = (skuId: string, availableStock: number) => {
+    if (availableStock <= 0) return;
+    setFeedback(null);
+    setStockAdjustNotice(null);
+    const hasEntry = Object.prototype.hasOwnProperty.call(
+      selectedQtyBySku,
+      skuId,
+    );
+    const parsedExisting = hasEntry
+      ? Math.floor(Number(selectedQtyBySku[skuId]) || 0)
+      : 0;
+
+    if (!hasEntry || parsedExisting <= 0) {
+      // Primer toque: activar con 1 unidad sin abrir todavía el teclado
+      setSelectedQtyBySku((prev) => ({
+        ...prev,
+        [skuId]: '1',
+      }));
+      setEditingSkuId(null);
+      return;
+    }
+
+    // Segundo toque: abrir casilla compacta de edición a 2 dígitos
+    setEditingSkuId(skuId);
   };
 
   const handleToggleWholesale = () => {
-    if (!activeSku) return;
+    if (selectedEntries.length === 0) return;
     setFeedback(null);
     if (pricingMode === 'wholesale') {
       setPricingMode('normal');
-      setUnitPrice(activeSku.salePrice.toFixed(2));
+      if (singleModelPrimarySku && !isMultiModelSelection) {
+        setUnitPrice(singleModelPrimarySku.salePrice.toFixed(2));
+      }
       return;
     }
-    const res = calculateDiscountedUnitPrice(activeSku.salePrice, 'wholesale');
     setPricingMode('wholesale');
     setDiscountAmountInput('');
-    setUnitPrice(res.unitPrice.toFixed(2));
+    if (singleModelPrimarySku && !isMultiModelSelection) {
+      const res = calculateDiscountedUnitPrice(
+        singleModelPrimarySku.salePrice,
+        'wholesale',
+      );
+      setUnitPrice(res.unitPrice.toFixed(2));
+    }
   };
 
   const handleToggleCustomDiscount = () => {
-    if (!activeSku) return;
+    if (selectedEntries.length === 0) return;
     setFeedback(null);
     const isDiscountActive =
       pricingMode === 'discount_pct' || pricingMode === 'discount_usd';
     if (isDiscountActive) {
       setPricingMode('normal');
       setDiscountAmountInput('');
-      setUnitPrice(activeSku.salePrice.toFixed(2));
+      if (singleModelPrimarySku && !isMultiModelSelection) {
+        setUnitPrice(singleModelPrimarySku.salePrice.toFixed(2));
+      }
       return;
     }
     const nextMode: PricingAdjustMode =
@@ -774,12 +902,14 @@ export function SalesView({
       discountAmountInput || (discountType === 'pct' ? '10' : '2');
     setPricingMode(nextMode);
     setDiscountAmountInput(defaultVal);
-    const res = calculateDiscountedUnitPrice(
-      activeSku.salePrice,
-      nextMode,
-      Number(defaultVal) || 0,
-    );
-    setUnitPrice(res.unitPrice.toFixed(2));
+    if (singleModelPrimarySku && !isMultiModelSelection) {
+      const res = calculateDiscountedUnitPrice(
+        singleModelPrimarySku.salePrice,
+        nextMode,
+        Number(defaultVal) || 0,
+      );
+      setUnitPrice(res.unitPrice.toFixed(2));
+    }
   };
 
   const handleDiscountAmountChange = (
@@ -788,37 +918,128 @@ export function SalesView({
   ) => {
     setDiscountAmountInput(rawVal);
     setFeedback(null);
-    if (!activeSku) return;
+    if (selectedEntries.length === 0) return;
     const mode: PricingAdjustMode =
       nextType === 'pct' ? 'discount_pct' : 'discount_usd';
     setPricingMode(mode);
-    const res = calculateDiscountedUnitPrice(
-      activeSku.salePrice,
-      mode,
-      Number(rawVal) || 0,
-    );
-    setUnitPrice(res.unitPrice.toFixed(2));
+    if (singleModelPrimarySku && !isMultiModelSelection) {
+      const res = calculateDiscountedUnitPrice(
+        singleModelPrimarySku.salePrice,
+        mode,
+        Number(rawVal) || 0,
+      );
+      setUnitPrice(res.unitPrice.toFixed(2));
+    }
+  };
+
+  const resolveEntryPricing = (
+    sku: InventoryItem,
+  ): { unitPrice: number; discountLabel?: string } => {
+    if (!isMultiModelSelection && singleModelPrimarySku) {
+      const parsedManual = round2(Number(unitPrice) || 0);
+      if (pricingMode === 'wholesale') {
+        const res = calculateDiscountedUnitPrice(
+          sku.salePrice,
+          'wholesale',
+        );
+        return {
+          unitPrice:
+            parsedManual > 0 && sku.salePrice === singleModelPrimarySku.salePrice
+              ? parsedManual
+              : res.unitPrice,
+          discountLabel: `Al Mayor (-${WHOLESALE_DISCOUNT_PCT}%)`,
+        };
+      }
+      if (pricingMode === 'discount_pct' || pricingMode === 'discount_usd') {
+        const res = calculateDiscountedUnitPrice(
+          sku.salePrice,
+          pricingMode,
+          Number(discountAmountInput) || 0,
+        );
+        return {
+          unitPrice:
+            parsedManual > 0 && sku.salePrice === singleModelPrimarySku.salePrice
+              ? parsedManual
+              : res.unitPrice,
+          discountLabel: res.discountLabel,
+        };
+      }
+      if (pricingMode === 'manual') {
+        const effectivePrice =
+          parsedManual > 0 ? parsedManual : sku.salePrice;
+        const diff = round2(sku.salePrice - effectivePrice);
+        return {
+          unitPrice: effectivePrice,
+          discountLabel:
+            diff > 0 ? `Precio especial (-${formatUSD(diff)})` : undefined,
+        };
+      }
+      return {
+        unitPrice: parsedManual > 0 ? parsedManual : sku.salePrice,
+      };
+    }
+
+    // Selección simultánea de 2 o más modelos: cada modelo mantiene su precio lista base
+    if (pricingMode === 'wholesale') {
+      const res = calculateDiscountedUnitPrice(sku.salePrice, 'wholesale');
+      return {
+        unitPrice: res.unitPrice,
+        discountLabel: `Al Mayor (-${WHOLESALE_DISCOUNT_PCT}%)`,
+      };
+    }
+    if (pricingMode === 'discount_pct' || pricingMode === 'discount_usd') {
+      const res = calculateDiscountedUnitPrice(
+        sku.salePrice,
+        pricingMode,
+        Number(discountAmountInput) || 0,
+      );
+      return {
+        unitPrice: res.unitPrice,
+        discountLabel: res.discountLabel,
+      };
+    }
+    return { unitPrice: round2(sku.salePrice) };
   };
 
   const currentDiscountLabel = useMemo(() => {
-    if (!activeSku) return undefined;
-    const parsedPrice = round2(Number(unitPrice) || 0);
+    if (selectedEntries.length === 0) return undefined;
     if (pricingMode === 'wholesale') {
       return `Al Mayor (-${WHOLESALE_DISCOUNT_PCT}%)`;
     }
     if (pricingMode === 'discount_pct' || pricingMode === 'discount_usd') {
-      return calculateDiscountedUnitPrice(
-        activeSku.salePrice,
-        pricingMode,
-        Number(discountAmountInput) || 0,
-      ).discountLabel;
+      const val = Number(discountAmountInput) || 0;
+      if (singleModelPrimarySku && !isMultiModelSelection) {
+        return calculateDiscountedUnitPrice(
+          singleModelPrimarySku.salePrice,
+          pricingMode,
+          val,
+        ).discountLabel;
+      }
+      if (val <= 0) return undefined;
+      return pricingMode === 'discount_pct'
+        ? `Descuento (-${val}%)`
+        : `Descuento (-${formatUSD(val)})`;
     }
-    if (pricingMode === 'manual' && parsedPrice < activeSku.salePrice) {
-      const diff = round2(activeSku.salePrice - parsedPrice);
-      return `Precio especial (-${formatUSD(diff)})`;
+    if (
+      !isMultiModelSelection &&
+      singleModelPrimarySku &&
+      pricingMode === 'manual'
+    ) {
+      const parsedPrice = round2(Number(unitPrice) || 0);
+      if (parsedPrice < singleModelPrimarySku.salePrice) {
+        const diff = round2(singleModelPrimarySku.salePrice - parsedPrice);
+        return `Precio especial (-${formatUSD(diff)})`;
+      }
     }
     return undefined;
-  }, [activeSku, discountAmountInput, pricingMode, unitPrice]);
+  }, [
+    discountAmountInput,
+    isMultiModelSelection,
+    pricingMode,
+    selectedEntries.length,
+    singleModelPrimarySku,
+    unitPrice,
+  ]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -851,81 +1072,141 @@ export function SalesView({
   const handleAddToCart = (e?: React.FormEvent) => {
     e?.preventDefault();
     setFeedback(null);
+    setStockAdjustNotice(null);
 
-    if (!activeSku) {
+    const rawSelections = Object.entries(selectedQtyBySku)
+      .map(([skuId, rawVal]) => ({
+        skuId,
+        requestedQty: Math.floor(Number(rawVal) || 0),
+      }))
+      .filter((item) => item.requestedQty > 0);
+
+    if (rawSelections.length === 0) {
       setFeedback({
         type: 'error',
-        text: 'Selecciona una franela disponible para agregar.',
+        text: 'Selecciona al menos una franela y talla disponible para agregar.',
       });
       return;
     }
 
-    const parsedQty = Math.floor(Number(quantity) || 0);
-    if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
-      setFeedback({
-        type: 'error',
-        text: 'La cantidad debe ser un número entero mayor a 0.',
+    const linesToInsert: Array<{
+      sku: InventoryItem;
+      quantity: number;
+      unitPrice: number;
+      discountLabel?: string;
+    }> = [];
+    const liveAdjustNotices: string[] = [];
+
+    for (const sel of rawSelections) {
+      const invSku = state.inventory.find((item) => item.id === sel.skuId);
+      const liveAvailableStock = invSku
+        ? Math.max(0, invSku.stock - (qtyInCartBySku.get(invSku.id) ?? 0))
+        : 0;
+
+      if (!invSku || liveAvailableStock <= 0) {
+        const label = invSku
+          ? `${invSku.model} (${normalizeVersionDisplay(invSku.version)} · ${invSku.size})`
+          : 'Variante seleccionada';
+        liveAdjustNotices.push(`${label}: sin stock disponible (omitida)`);
+        continue;
+      }
+
+      let finalQty = sel.requestedQty;
+      if (finalQty > liveAvailableStock) {
+        finalQty = liveAvailableStock;
+        liveAdjustNotices.push(
+          `${invSku.model} (${normalizeVersionDisplay(invSku.version)} · ${invSku.size}): ajustado de ${sel.requestedQty} a ${finalQty} ud(s) disponible(s)`,
+        );
+      }
+
+      const priced = resolveEntryPricing(invSku);
+      if (!Number.isFinite(priced.unitPrice) || priced.unitPrice <= 0) {
+        setFeedback({
+          type: 'error',
+          text: 'El precio unitario debe ser mayor a $0.00.',
+        });
+        return;
+      }
+      linesToInsert.push({
+        sku: invSku,
+        quantity: finalQty,
+        unitPrice: priced.unitPrice,
+        discountLabel: priced.discountLabel,
       });
-      return;
     }
 
-    if (parsedQty > remainingForActiveSku) {
+    if (linesToInsert.length === 0) {
+      const msg =
+        liveAdjustNotices.length > 0
+          ? `Stock actualizado en vivo: ${liveAdjustNotices.join(' · ')}.`
+          : 'Las variantes seleccionadas ya no cuentan con stock disponible.';
+      setSelectedQtyBySku({});
+      setEditingSkuId(null);
+      setUnitPrice('0.00');
+      setPricingMode('normal');
+      setDiscountAmountInput('');
+      setLastCreatedSale(null);
+      setStockAdjustNotice(msg);
       setFeedback({
         type: 'error',
-        text: `Stock insuficiente para ${activeSku.model} (${normalizeVersionDisplay(activeSku.version)} · ${activeSku.size}). Quedan ${remainingForActiveSku} unidad(es).`,
-      });
-      return;
-    }
-
-    const parsedUnitPrice = round2(Number(unitPrice) || 0);
-    if (!Number.isFinite(parsedUnitPrice) || parsedUnitPrice <= 0) {
-      setFeedback({
-        type: 'error',
-        text: 'El precio unitario debe ser mayor a $0.00.',
+        text: msg,
       });
       return;
     }
 
     setCart((prev) => {
-      const matchIdx = prev.findIndex(
-        (line) =>
-          line.skuId === activeSku.id &&
-          line.unitPrice === parsedUnitPrice &&
-          line.discountLabel === currentDiscountLabel,
-      );
-      if (matchIdx >= 0) {
-        return prev.map((line, idx) =>
-          idx === matchIdx
-            ? {
-                ...line,
-                quantity: line.quantity + parsedQty,
-                subtotal: round2((line.quantity + parsedQty) * line.unitPrice),
-              }
-            : line,
+      const nextCart = [...prev];
+      const baseStamp = Date.now();
+      linesToInsert.forEach((entry, idx) => {
+        const matchIdx = nextCart.findIndex(
+          (line) =>
+            line.skuId === entry.sku.id &&
+            line.unitPrice === entry.unitPrice &&
+            line.discountLabel === entry.discountLabel,
         );
-      }
+        if (matchIdx >= 0) {
+          const existing = nextCart[matchIdx];
+          const updatedQty = existing.quantity + entry.quantity;
+          nextCart[matchIdx] = {
+            ...existing,
+            quantity: updatedQty,
+            subtotal: round2(updatedQty * existing.unitPrice),
+          };
+          return;
+        }
 
-      return [
-        ...prev,
-        {
-          lineId: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          skuId: activeSku.id,
-          modelLabel: activeSku.model,
-          version: activeSku.version,
-          size: activeSku.size,
-          quantity: parsedQty,
-          baseUnitPrice: activeSku.salePrice,
-          discountLabel: currentDiscountLabel,
-          unitPrice: parsedUnitPrice,
-          subtotal: round2(parsedQty * parsedUnitPrice),
-        },
-      ];
+        nextCart.push({
+          lineId: `line-${baseStamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          skuId: entry.sku.id,
+          modelLabel: entry.sku.model,
+          version: entry.sku.version,
+          size: entry.sku.size,
+          quantity: entry.quantity,
+          baseUnitPrice: entry.sku.salePrice,
+          discountLabel: entry.discountLabel,
+          unitPrice: entry.unitPrice,
+          subtotal: round2(entry.quantity * entry.unitPrice),
+        });
+      });
+      return nextCart;
     });
 
     setDraftOpId(createDraftOpId());
-    setQuantity('1');
-    setSelectedSkuId('');
-    setEditingQtyGroupKey(null);
+    setSelectedQtyBySku({});
+    setEditingSkuId(null);
+    setUnitPrice('0.00');
+    setPricingMode('normal');
+    setDiscountAmountInput('');
+    setLastCreatedSale(null);
+
+    if (liveAdjustNotices.length > 0) {
+      const noticeText = `Stock actualizado en vivo: ${liveAdjustNotices.join(' · ')}.`;
+      setStockAdjustNotice(noticeText);
+      setFeedback({
+        type: 'success',
+        text: noticeText,
+      });
+    }
   };
 
   const handleRemoveCartLine = (lineId: string) => {
@@ -957,10 +1238,14 @@ export function SalesView({
   ) => {
     setGeneratingReceiptId(sale.id);
     try {
+      const linkedReceivable =
+        (state.receivables ?? []).find((r) => r.saleId === sale.id) ??
+        (state.settledReceivables ?? []).find((r) => r.saleId === sale.id);
       const dataUrl = await renderSaleReceiptJpgDataUrl(
         sale,
         state.exchangeRates.bcv,
         brandIdentity,
+        { linkedReceivable },
       );
       setReceiptPreview({ sale, dataUrl });
       if (autoDownload) {
@@ -1237,7 +1522,8 @@ export function SalesView({
       setCart([]);
       setOverrideNormalRetail(false);
       setAdminMarginOverrideConfirmed(false);
-      setQuantity('1');
+      setSelectedQtyBySku({});
+      setEditingSkuId(null);
       setPaidAmountInput('0.00');
       setCustomerName('');
       setCustomerCity('');
@@ -1249,6 +1535,7 @@ export function SalesView({
       setCustomerDropdownOpen(false);
       setMixedSplits(INITIAL_MIXED_SPLITS);
       setDraftOpId(createDraftOpId());
+      setStockAdjustNotice(null);
 
       const invoiceTag = res.createdSale?.invoiceNumber
         ? `Factura ${res.createdSale.invoiceNumber} · `
@@ -1395,22 +1682,14 @@ export function SalesView({
     }
   };
 
-  const linePreviewSubtotal = activeSku
-    ? round2(
-        Math.max(0, Math.floor(Number(quantity) || 0)) *
-          Math.max(0, Number(unitPrice) || 0),
-      )
-    : 0;
+  const linePreviewSubtotal = round2(
+    selectedEntries.reduce((sum, entry) => {
+      const priced = resolveEntryPricing(entry.sku);
+      return sum + round2(entry.quantity * Math.max(0, priced.unitPrice));
+    }, 0),
+  );
 
-  const floatingAddBadgeCount = activeSku
-    ? Math.max(
-        1,
-        Math.min(
-          Math.max(1, remainingForActiveSku),
-          Math.floor(Number(quantity) || 1),
-        ),
-      )
-    : 0;
+  const floatingAddBadgeCount = totalSelectedUnits;
 
   const bcvTotalEquivalent = round2(
     cartTotals.totalAmount * state.exchangeRates.bcv,
@@ -1578,7 +1857,7 @@ export function SalesView({
   return (
     <div className="space-y-6">
       {activeSection === 'registrar' ? (
-        <div className="space-y-5 pb-16 sm:pb-6">
+        <div className="space-y-5 pb-32 sm:pb-8">
           <div>
             <h1 className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
               Registrar Venta
@@ -1591,7 +1870,7 @@ export function SalesView({
           {/* Barra compacta flotante sticky exclusiva de Registrar Venta */}
           <div
             data-testid="sales-floating-summary-bar"
-            className="w-full sticky top-[60px] sm:top-[68px] z-20 flex items-center justify-between gap-2 rounded-xl border border-sky-400/65 bg-slate-800 dark:bg-[#17253f] px-3.5 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_14px_30px_rgba(0,0,0,0.92)]"
+            className="w-full sticky top-[var(--app-header-offset,60px)] sm:top-[68px] transition-[top] duration-300 z-20 flex items-center justify-between gap-2 rounded-xl border border-sky-400/65 bg-slate-800 dark:bg-[#17253f] px-3.5 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_14px_30px_rgba(0,0,0,0.92)]"
           >
             <div className="flex items-center gap-3 min-w-0">
               <span
@@ -1755,32 +2034,63 @@ export function SalesView({
                     ) : (
                       <div
                         data-testid="model-cards-grid"
-                        className="grid max-h-[360px] grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2"
+                        className="grid max-h-[400px] grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2"
                       >
                         {groupedModelCards.map((group) => {
-                          const matchedInGroup = effectiveSkuId
-                            ? group.sizeItems.find(
-                                (si) => si.item.id === effectiveSkuId,
-                              )
-                            : undefined;
-                          const selectedInGroup =
-                            matchedInGroup ?? group.sizeItems[0];
-                          const isGroupActive = Boolean(matchedInGroup);
-                          const isEditingInlineQty =
-                            isGroupActive && editingQtyGroupKey === group.groupKey;
-                          const maxStockForGroup = Math.max(
-                            1,
-                            selectedInGroup.availableStock,
+                          const totalGroupStock = group.sizeItems.reduce(
+                            (sum, si) => sum + si.availableStock,
+                            0,
                           );
-                          const inlineCollapsedQty = isGroupActive
-                            ? Math.max(
-                                1,
-                                Math.min(
-                                  maxStockForGroup,
-                                  Math.floor(Number(quantity) || 1),
-                                ),
+                          let groupSelectedTotal = 0;
+                          const activeSizeEntries: Array<{
+                            item: InventoryItem;
+                            availableStock: number;
+                            qty: number;
+                          }> = [];
+                          let editingSizeEntry: {
+                            item: InventoryItem;
+                            availableStock: number;
+                          } | null = null;
+
+                          for (const si of group.sizeItems) {
+                            if (editingSkuId === si.item.id) {
+                              editingSizeEntry = si;
+                            }
+                            if (
+                              Object.prototype.hasOwnProperty.call(
+                                selectedQtyBySku,
+                                si.item.id,
                               )
-                            : 1;
+                            ) {
+                              const parsed = Math.floor(
+                                Number(selectedQtyBySku[si.item.id]) || 0,
+                              );
+                              if (parsed > 0) {
+                                const clamped = Math.min(
+                                  parsed,
+                                  si.availableStock,
+                                );
+                                groupSelectedTotal += clamped;
+                                activeSizeEntries.push({
+                                  item: si.item,
+                                  availableStock: si.availableStock,
+                                  qty: clamped,
+                                });
+                              }
+                            }
+                          }
+
+                          const isGroupActive =
+                            groupSelectedTotal > 0 || Boolean(editingSizeEntry);
+                          const displayStockText = editingSizeEntry
+                            ? `${editingSizeEntry.item.size}: ${editingSizeEntry.availableStock} disp.`
+                            : activeSizeEntries.length === 1
+                              ? `${activeSizeEntries[0].item.size}: ${activeSizeEntries[0].availableStock} disp.`
+                              : `${totalGroupStock} disp.`;
+                          const displayPrice =
+                            editingSizeEntry?.item.salePrice ??
+                            activeSizeEntries[0]?.item.salePrice ??
+                            group.sizeItems[0].item.salePrice;
 
                           return (
                             <article
@@ -1789,10 +2099,9 @@ export function SalesView({
                               className={`flex flex-col justify-between rounded-xl border p-4 transition-colors ${
                                 isGroupActive
                                   ? 'border-blue-500 bg-blue-600/10'
-                                  : 'border-slate-800 bg-[#080E1C] hover:border-slate-700'
+                                  : 'border-slate-800 bg-[#080E1C]'
                               }`}
                             >
-                              {/* Dato 1: Nombre del modelo (y versión) + tallas clicables + control inline de cantidad */}
                               <div>
                                 <div className="flex items-start justify-between gap-2">
                                   <h3 className="text-sm font-semibold leading-snug text-white">
@@ -1803,126 +2112,189 @@ export function SalesView({
                                   </span>
                                 </div>
 
-                                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                                <div className="mt-3 flex items-start justify-between gap-2.5">
                                   <div
-                                    className="flex flex-wrap gap-1.5"
+                                    className="flex min-w-0 flex-1 flex-wrap gap-1.5"
                                     role="group"
-                                    aria-label={`Tallas disponibles para ${group.model} ${group.version}`}
+                                    aria-label={`Tallas y cantidades para ${group.model} ${group.version}`}
                                   >
-                                    {group.sizeItems.map(({ item }) => {
-                                      const isSizeSelected =
-                                        Boolean(effectiveSkuId) &&
-                                        item.id === effectiveSkuId;
-                                      return (
-                                        <button
-                                          key={item.id}
-                                          type="button"
-                                          data-testid={`model-card-${item.id}`}
-                                          aria-pressed={isSizeSelected}
-                                          onClick={() =>
-                                            handleSelectModelCard(item.id)
-                                          }
-                                          className={`font-mono-num min-h-[32px] min-w-[38px] rounded-md border px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-                                            isSizeSelected
-                                              ? 'border-blue-400 bg-blue-600 text-white'
-                                              : 'border-slate-700 bg-[#070D19] text-slate-200 hover:border-slate-500 hover:text-white'
-                                          }`}
-                                        >
-                                          {item.size}
-                                        </button>
-                                      );
-                                    })}
+                                    {group.sizeItems.map(
+                                      ({ item, availableStock }) => {
+                                        const isEditingThisSize =
+                                          editingSkuId === item.id;
+                                        const hasEntry =
+                                          Object.prototype.hasOwnProperty.call(
+                                            selectedQtyBySku,
+                                            item.id,
+                                          );
+                                        const rawValue = hasEntry
+                                          ? selectedQtyBySku[item.id]
+                                          : '';
+                                        const parsedQty = hasEntry
+                                          ? Math.floor(Number(rawValue) || 0)
+                                          : 0;
+                                        const isActiveSize =
+                                          hasEntry &&
+                                          (parsedQty > 0 || isEditingThisSize);
+                                        const displayQty = Math.min(
+                                          parsedQty,
+                                          availableStock,
+                                        );
+
+                                        return (
+                                          <div
+                                            key={item.id}
+                                            className="flex min-w-[48px] flex-col items-stretch gap-1"
+                                          >
+                                            <button
+                                              type="button"
+                                              data-testid={`model-card-${item.id}`}
+                                              aria-pressed={isActiveSize}
+                                              disabled={availableStock <= 0}
+                                              onClick={() =>
+                                                handleToggleSizeSelection(
+                                                  item.id,
+                                                  availableStock,
+                                                )
+                                              }
+                                              className={`font-mono-num min-h-[36px] w-full rounded-md border px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                                                isActiveSize
+                                                  ? 'border-blue-400 bg-blue-600 text-white shadow-sm'
+                                                  : 'border-slate-700 bg-[#070D19] text-slate-200 hover:border-slate-500 hover:text-white'
+                                              }`}
+                                            >
+                                              {item.size}
+                                            </button>
+
+                                            {isEditingThisSize ? (
+                                              <input
+                                                ref={inlineQtyInputRef}
+                                                type="text"
+                                                inputMode="numeric"
+                                                pattern="[0-9]*"
+                                                maxLength={2}
+                                                data-testid={`inline-qty-input-${item.id}`}
+                                                aria-label={`Cantidad para ${group.model} ${group.version} talla ${item.size} (Máx. ${availableStock})`}
+                                                value={rawValue}
+                                                onChange={(e) => {
+                                                  const digitsOnly =
+                                                    e.target.value
+                                                      .replace(/\D/g, '')
+                                                      .slice(0, 2);
+                                                  if (!digitsOnly) {
+                                                    setSelectedQtyBySku(
+                                                      (prev) => ({
+                                                        ...prev,
+                                                        [item.id]: '',
+                                                      }),
+                                                    );
+                                                    setFeedback(null);
+                                                    return;
+                                                  }
+                                                  const parsed = parseInt(
+                                                    digitsOnly,
+                                                    10,
+                                                  );
+                                                  const nextValue =
+                                                    parsed > availableStock
+                                                      ? String(availableStock)
+                                                      : parsed === 0
+                                                        ? '0'
+                                                        : String(parsed);
+                                                  setSelectedQtyBySku(
+                                                    (prev) => ({
+                                                      ...prev,
+                                                      [item.id]: nextValue,
+                                                    }),
+                                                  );
+                                                  setFeedback(null);
+                                                }}
+                                                onKeyDown={(e) => {
+                                                  if (e.key === 'Enter') {
+                                                    e.preventDefault();
+                                                    e.currentTarget.blur();
+                                                  }
+                                                }}
+                                                onBlur={() => {
+                                                  const parsed = Math.floor(
+                                                    Number(
+                                                      selectedQtyBySku[item.id],
+                                                    ) || 0,
+                                                  );
+                                                  if (parsed <= 0) {
+                                                    setSelectedQtyBySku(
+                                                      (prev) => {
+                                                        const next = { ...prev };
+                                                        delete next[item.id];
+                                                        return next;
+                                                      },
+                                                    );
+                                                  } else {
+                                                    const safeQty = Math.min(
+                                                      parsed,
+                                                      availableStock,
+                                                    );
+                                                    setSelectedQtyBySku(
+                                                      (prev) => ({
+                                                        ...prev,
+                                                        [item.id]:
+                                                          String(safeQty),
+                                                      }),
+                                                    );
+                                                  }
+                                                  setEditingSkuId((prev) =>
+                                                    prev === item.id
+                                                      ? null
+                                                      : prev,
+                                                  );
+                                                }}
+                                                className="font-mono-num min-h-[36px] w-12 rounded-md border border-blue-400 bg-[#070D19] px-1 py-0.5 text-center text-base font-bold text-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                                              />
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                data-testid={`inline-qty-btn-${item.id}`}
+                                                disabled={availableStock <= 0}
+                                                aria-label={
+                                                  isActiveSize
+                                                    ? `Editar cantidad para ${group.model} ${group.version} talla ${item.size}: ${displayQty}`
+                                                    : `Activar 1 unidad para ${group.model} ${group.version} talla ${item.size}`
+                                                }
+                                                onClick={() =>
+                                                  handleQtyControlTap(
+                                                    item.id,
+                                                    availableStock,
+                                                  )
+                                                }
+                                                className={`font-mono-num inline-flex min-h-[36px] w-full items-center justify-center rounded-md border px-1.5 py-1 text-xs font-bold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                                                  isActiveSize
+                                                    ? 'border-blue-400/80 bg-blue-600/25 text-white hover:bg-blue-600/40'
+                                                    : 'border-slate-800 bg-[#070D19]/80 text-slate-500 hover:border-slate-600 hover:text-slate-300'
+                                                }`}
+                                              >
+                                                {isActiveSize ? displayQty : '+'}
+                                              </button>
+                                            )}
+                                          </div>
+                                        );
+                                      },
+                                    )}
                                   </div>
 
-                                  <div className="ml-auto flex items-center gap-1.5 shrink-0">
-                                    {isEditingInlineQty ? (
-                                      <div className="inline-flex items-center gap-1.5">
-                                        <input
-                                          ref={inlineQtyInputRef}
-                                          type="text"
-                                          inputMode="numeric"
-                                          pattern="[0-9]*"
-                                          maxLength={2}
-                                          data-testid={`inline-qty-input-${group.groupKey}`}
-                                          aria-label={`Cantidad para ${group.model} ${group.version} (Máx. ${maxStockForGroup})`}
-                                          value={quantity}
-                                          onClick={(e) => e.stopPropagation()}
-                                          onChange={(e) => {
-                                            const digitsOnly = e.target.value
-                                              .replace(/\D/g, '')
-                                              .slice(0, 2);
-                                            if (!digitsOnly) {
-                                              setQuantity('');
-                                              setFeedback(null);
-                                              return;
-                                            }
-                                            const parsed = parseInt(
-                                              digitsOnly,
-                                              10,
-                                            );
-                                            if (parsed > maxStockForGroup) {
-                                              setQuantity(
-                                                String(maxStockForGroup),
-                                              );
-                                            } else {
-                                              setQuantity(digitsOnly);
-                                            }
-                                            setFeedback(null);
-                                          }}
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Enter') {
-                                              e.preventDefault();
-                                              e.currentTarget.blur();
-                                            }
-                                          }}
-                                          onBlur={() => {
-                                            const parsed = Math.floor(
-                                              Number(quantity) || 0,
-                                            );
-                                            const safeQty =
-                                              parsed <= 0
-                                                ? 1
-                                                : Math.min(
-                                                    parsed,
-                                                    maxStockForGroup,
-                                                  );
-                                            setQuantity(String(safeQty));
-                                            setEditingQtyGroupKey((prev) =>
-                                              prev === group.groupKey
-                                                ? null
-                                                : prev,
-                                            );
-                                          }}
-                                          className="font-mono-num w-14 min-h-[32px] rounded-md border border-blue-400 bg-[#070D19] px-1.5 py-0.5 text-center text-base font-bold text-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-                                        />
-                                        <span className="font-mono-num text-[10px] font-medium text-slate-400 whitespace-nowrap">
-                                          Máx. {maxStockForGroup}
-                                        </span>
-                                      </div>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        data-testid={`inline-qty-btn-${group.groupKey}`}
-                                        aria-label={`Cambiar cantidad de ${group.model} ${group.version}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          if (!isGroupActive) {
-                                            handleSelectModelCard(
-                                              group.sizeItems[0].item.id,
-                                              { keepInlineQtyOpen: true },
-                                            );
-                                          }
-                                          setEditingQtyGroupKey(group.groupKey);
-                                        }}
-                                        className={`font-mono-num inline-flex min-h-[32px] items-center rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-                                          isGroupActive
-                                            ? 'border-blue-400/70 bg-blue-600/20 text-blue-200 hover:bg-blue-600/35 hover:text-white'
-                                            : 'border-slate-700 bg-[#070D19] text-slate-300 hover:border-slate-500 hover:text-white'
-                                        }`}
-                                      >
-                                        Cant: {inlineCollapsedQty}
-                                      </button>
-                                    )}
+                                  <div className="shrink-0 pt-0.5">
+                                    <span
+                                      data-testid={`group-selected-total-${group.groupKey}`}
+                                      aria-label={`Total seleccionado de ${group.model} ${group.version}: ${groupSelectedTotal}`}
+                                      className={`font-mono-num inline-flex min-h-[36px] min-w-[50px] items-center justify-center rounded-lg border px-2 py-1 text-xs font-bold whitespace-nowrap transition-colors ${
+                                        groupSelectedTotal > 0
+                                          ? 'border-blue-400/75 bg-blue-600/20 text-blue-200'
+                                          : 'border-slate-800 bg-[#070D19] text-slate-500'
+                                      }`}
+                                    >
+                                      {groupSelectedTotal > 0
+                                        ? `${groupSelectedTotal} sel.`
+                                        : '0'}
+                                    </span>
                                   </div>
                                 </div>
                               </div>
@@ -1933,10 +2305,10 @@ export function SalesView({
                                   data-testid={`group-stock-${group.groupKey}`}
                                   className="font-mono-num text-xs text-slate-400"
                                 >
-                                  {selectedInGroup.availableStock} disp.
+                                  {displayStockText}
                                 </span>
                                 <span className="font-mono-num text-base font-bold text-blue-300">
-                                  {formatUSD(selectedInGroup.item.salePrice)}
+                                  {formatUSD(displayPrice)}
                                 </span>
                               </div>
                             </article>
@@ -1945,12 +2317,24 @@ export function SalesView({
                       </div>
                     )}
 
-                    {/* Controles de precio del ítem seleccionado */}
-                    {activeSku && (
+                    {/* Controles de precio y vista previa de la selección */}
+                    {selectedEntries.length === 0 ? (
+                      <div className="pt-1">
+                        <p className="text-xs text-slate-400">
+                          Subtotal de la selección:{' '}
+                          <strong className="font-mono-num text-sm text-white">
+                            {formatUSD(0)}
+                          </strong>
+                          <span className="ml-2 font-mono-num text-slate-400">
+                            · {formatVES(0)} BCV
+                          </span>
+                        </p>
+                      </div>
+                    ) : (
                       <>
                         <div className="pt-1">
                           <div>
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
                               <label
                                 htmlFor="sale-unit-price"
                                 className="block text-xs font-medium text-slate-300"
@@ -1958,30 +2342,53 @@ export function SalesView({
                                 Precio unitario (USDT) *
                               </label>
                               <span className="font-mono-num text-[11px] text-slate-400">
-                                {activeSku.model} ({activeSku.size}) · Lista:{' '}
-                                {formatUSD(activeSku.salePrice)}
-                                {currentDiscountLabel
-                                  ? ` · ${currentDiscountLabel}`
-                                  : ''}
+                                {isMultiModelSelection
+                                  ? `${distinctSelectedGroupKeys.length} modelos · ${totalSelectedUnits} uds · Precio lista individual${
+                                      currentDiscountLabel
+                                        ? ` · ${currentDiscountLabel}`
+                                        : ''
+                                    }`
+                                  : singleModelPrimarySku
+                                    ? `${singleModelPrimarySku.model} (${totalSelectedUnits} ${
+                                        totalSelectedUnits === 1 ? 'ud' : 'uds'
+                                      }) · Lista: ${formatUSD(singleModelPrimarySku.salePrice)}${
+                                        currentDiscountLabel
+                                          ? ` · ${currentDiscountLabel}`
+                                          : ''
+                                      }`
+                                    : ''}
                               </span>
                             </div>
 
                             <div className="mt-1.5 flex flex-wrap items-center gap-2 sm:flex-nowrap">
-                              <input
-                                id="sale-unit-price"
-                                data-testid="sale-unit-price"
-                                type="number"
-                                step="0.01"
-                                min="0.01"
-                                required
-                                value={unitPrice}
-                                onChange={(e) => {
-                                  setUnitPrice(e.target.value);
-                                  setPricingMode('manual');
-                                  setFeedback(null);
-                                }}
-                                className="font-mono-num min-h-[44px] w-full sm:w-32 rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                              />
+                              {isMultiModelSelection ? (
+                                <input
+                                  id="sale-unit-price"
+                                  data-testid="sale-unit-price"
+                                  type="text"
+                                  readOnly
+                                  disabled
+                                  value="Varios modelos (precio lista)"
+                                  aria-label="Varios modelos seleccionados con precio de lista individual"
+                                  className="min-h-[44px] w-full sm:w-56 rounded-lg border border-slate-700/80 bg-[#070D19]/70 px-3 py-2 text-xs font-medium text-slate-300 cursor-not-allowed"
+                                />
+                              ) : (
+                                <input
+                                  id="sale-unit-price"
+                                  data-testid="sale-unit-price"
+                                  type="number"
+                                  step="0.01"
+                                  min="0.01"
+                                  required
+                                  value={unitPrice}
+                                  onChange={(e) => {
+                                    setUnitPrice(e.target.value);
+                                    setPricingMode('manual');
+                                    setFeedback(null);
+                                  }}
+                                  className="font-mono-num min-h-[44px] w-full sm:w-32 rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                />
+                              )}
 
                               <button
                                 type="button"
@@ -2090,7 +2497,7 @@ export function SalesView({
 
                         <div className="pt-1">
                           <p className="text-xs text-slate-400">
-                            Subtotal del ítem:{' '}
+                            Subtotal de la selección:{' '}
                             <strong className="font-mono-num text-sm text-white">
                               {formatUSD(linePreviewSubtotal)}
                             </strong>
@@ -2103,6 +2510,20 @@ export function SalesView({
                       </>
                     )}
                   </form>
+                )}
+
+                {stockAdjustNotice && (
+                  <div
+                    role="status"
+                    data-testid="sales-stock-adjust-notice"
+                    className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-200"
+                  >
+                    <AlertTriangle
+                      className="mt-0.5 h-4 w-4 shrink-0 text-amber-400"
+                      aria-hidden="true"
+                    />
+                    <span>{stockAdjustNotice}</span>
+                  </div>
                 )}
               </section>
 

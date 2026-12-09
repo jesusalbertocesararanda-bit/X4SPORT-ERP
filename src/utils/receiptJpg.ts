@@ -1,4 +1,8 @@
-import type { BrandIdentityConfig, SaleRecord } from '../types/erp';
+import type {
+  BrandIdentityConfig,
+  ReceivableItem,
+  SaleRecord,
+} from '../types/erp';
 import { DEFAULT_GENERAL_CONFIG, formatUSD, round2 } from './finance';
 import { convertGoogleDriveUrlToDirect } from './publicCatalog';
 import { resolveVoucherOperator } from './voucherBuilders';
@@ -85,10 +89,36 @@ function formatInvoiceSaleDate(sale: SaleRecord): string {
   });
 }
 
+export interface RenderSaleReceiptOptions {
+  linkedReceivable?: Pick<
+    ReceivableItem,
+    'installments' | 'paidAmount' | 'originalAmount' | 'amount'
+  > | null;
+  hasMultiplePayments?: boolean;
+}
+
+export function resolveCreditPaidLabel(
+  _sale: Pick<SaleRecord, 'paidAmount'>,
+  options?: RenderSaleReceiptOptions,
+): 'Total abonado' | 'Abono inicial' {
+  if (options?.hasMultiplePayments) {
+    return 'Total abonado';
+  }
+  const insts = options?.linkedReceivable?.installments ?? [];
+  if (insts.length > 1) {
+    return 'Total abonado';
+  }
+  if (insts.some((inst) => !inst.id.startsWith('inst-init-'))) {
+    return 'Total abonado';
+  }
+  return 'Abono inicial';
+}
+
 export async function renderSaleReceiptJpgDataUrl(
   sale: SaleRecord,
   _bcvRate?: number,
   brandConfig?: BrandIdentityConfig,
+  options?: RenderSaleReceiptOptions,
 ): Promise<string> {
   const brand = brandConfig ?? DEFAULT_GENERAL_CONFIG.brandIdentity;
   const resolvedLogoSrc = brand.logoUrl?.trim()
@@ -489,10 +519,16 @@ export async function renderSaleReceiptJpgDataUrl(
     ctx.lineTo(width - pad - 26, nextSummaryY);
     ctx.stroke();
 
+    const creditPaidLabel =
+      paidAmount > 0 ? resolveCreditPaidLabel(sale, options) : 'Abono inicial';
     ctx.textAlign = 'left';
     ctx.fillStyle = '#047857';
     ctx.font = '700 15px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`Abono inicial: ${formatUSD(paidAmount)}`, pad + 26, nextSummaryY + 32);
+    ctx.fillText(
+      `${creditPaidLabel}: ${formatUSD(paidAmount)}`,
+      pad + 26,
+      nextSummaryY + 32,
+    );
 
     ctx.textAlign = 'right';
     ctx.fillStyle = '#B45309';

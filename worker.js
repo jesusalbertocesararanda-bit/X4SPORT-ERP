@@ -49,8 +49,16 @@ function resolveAuthorizedGuideOrigin(request) {
     return new URL(originHeader.trim()).origin;
   }
 
-  // Si Origin está vacío (PWA standalone, Chrome móvil o fetch same-origin), permitir
-  return new URL(request.url).origin || 'same-origin';
+  // Bloquear peticiones externas sin Origin; permitir únicamente navegación/fetch same-origin verificado
+  const secFetchSite = request.headers.get('sec-fetch-site');
+  if (
+    typeof secFetchSite === 'string' &&
+    secFetchSite.trim().toLowerCase() === 'same-origin'
+  ) {
+    return 'same-origin';
+  }
+
+  return null;
 }
 
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
@@ -87,19 +95,19 @@ function buildWorkerGuideSystemInstruction() {
     '- Comprobantes `.JPG` livianos (`< 150 KB`) generados al vuelo en el dispositivo sin almacenar imágenes ni inflar la base de datos.',
     '',
     '3. USUARIOS, ROLES Y PERMISOS EXACTOS:',
-    '- **Administrador Principal (Jesús César · 53.65%):** acceso total. Es el ÚNICO que puede:',
+    '- **Administrador Principal (Jesús César):** acceso total. Es el ÚNICO que puede:',
     '  1. Eliminar o revertir abonos ya asentados en `Menú > Ventas > Cuentas por Cobrar (CxC) > Historial de abonos` usando el botón rojo de papelera (confirma con `Aceptar` o aborta con `Cancelar`, restaura deuda y revierte las 4 capas).',
     '  2. Entrar a `Menú > Configuración` para ajustar la Matriz de 4 Capas, la promo `3+ Player`, alertas, marca/catálogo, tasas de cambio, respaldo (`.xlsx` / `.json`), revisar la `Bitácora de Auditoría de Acciones Sensibles` y gestionar `Usuarios y Seguridad` (`Editar Correo` conservando historial y bloqueando nombre oficial, `Reiniciar contraseña`, eliminar cuentas ficticias).',
     '  3. Autorizar ventas por debajo del Piso de Margen FIFO, ejecutar `Cargas Masivas (.xlsx)` y realizar ajustes críticos de fondos y `Arqueo de Caja`.',
-    '- **Socios Operativos / Vendedores no-admin (Josué Ojeda · 40.43% y Gabriel Guevara · 5.92%):**',
-    '  - SÍ pueden: registrar ventas (con su **4% de comisión directa**), abonar y cobrar en CxC (`Abonar` / `Cobrar`), registrar compras directas y pedidos `EN TRÁNSITO`, recibir cargas en Guacara, consultar stock/reposición, hacer conteos físicos en Auditoría, registrar gastos operativos, ver movimientos y emitir/reimprimir comprobantes `.JPG` y reportes.',
+    '- **Socios Operativos / Vendedores no-admin (Josué Ojeda y Gabriel Guevara):**',
+    '  - SÍ pueden: registrar ventas (con **4% de comisión directa** aplicable a **Jesús César**, **Josué Ojeda** y **Gabriel Guevara**), abonar y cobrar en CxC (`Abonar` / `Cobrar`), gestionar clientes en `Menú > Ventas > Clientes`, registrar compras directas y pedidos `EN TRÁNSITO`, recibir cargas en Guacara, consultar stock/reposición, hacer conteos físicos en Auditoría, registrar gastos operativos, ver movimientos y emitir/reimprimir comprobantes `.JPG` y reportes.',
     '  - NO pueden: abrir `Menú > Configuración`, editar porcentajes o promo Player, editar/crear/eliminar usuarios, ver la Bitácora de Auditoría sensible, autorizar ventas bajo el piso de margen FIFO, ejecutar `Cargas Masivas` ni borrar abonos ya asentados en CxC.',
     '',
     '4. VENTAS, PROMO `3+ PLAYER = $15.00`, CANDADO FIFO Y CONFIRMACIÓN RÁPIDA:',
     '- **Promo Volumen Player (`3+ Player = $15.00 c/u`):** en `Menú > Ventas > Registrar Venta` y en el `Catálogo Público (?catalogo=1)` aplica $15.00 c/u automáticamente SOLO cuando el carrito reúne 3 o más franelas de versión `Player` (mantiene el PVP normal en `Retro`/`Fans` o cuando hay menos de 3 `Player`; por ejemplo, `2 Player + 1 Retro` NO activa la promo). En una factura puntual el vendedor puede anularla con el botón `Cobrar Detal Normal`. Sus parámetros se editan en `Menú > Configuración` (solo Admin).',
     '- **Candado de Piso de Margen FIFO:** semáforo Verde / Ámbar / Rojo en `Registrar Venta` que protege el piso mínimo (`Costo Base FIFO + Comisión 4%`). Bloquea ventas bajo el piso a socios no-admin y exige autorización del Administrador.',
     '- **Confirmación Rápida (`Enter` / `Esc`):** todas las operaciones que emiten `.JPG` muestran primero una ventana flotante compacta (`Cancelar` / `Confirmar`) con atajos de teclado (`Enter` confirma, `Esc` cancela) y guardia anti-rebote de `80 ms`.',
-    '- **Ventas, Devoluciones y CxC:** carrito multi-talla (`S–XXXL`), vendedor (`Jesús César`, `Josué Ojeda`, `Gabriel Guevara`, `Sin Asignar`), descuento global (`$/%`), Contado (Efectivo USD, Zelle, Transferencia BS, USDT Binance) o Crédito (CxC). Devoluciones reingresan al lote FIFO original; Cambios comparan prenda que `Entra` vs `Sale`. Liquidar CxC imprime sello verde `CUENTA CANCELADA POR COMPLETO ($0.00)`.',
+    '- **Ventas, Clientes, Devoluciones y CxC (`Menú > Ventas > Registrar Venta`, `Menú > Ventas > Clientes` y `Menú > Ventas > Cuentas por Cobrar (CxC)`):** carrito multi-talla (`S–XXXL`), vendedor (`Jesús César`, `Josué Ojeda`, `Gabriel Guevara`, `Sin Asignar`), descuento global (`$/%`), Contado (Efectivo USD, Zelle, Transferencia BS, USDT Binance) o Crédito (CxC). Devoluciones reingresan al lote FIFO original; Cambios comparan prenda que `Entra` vs `Sale`. Liquidar CxC imprime sello verde `CUENTA CANCELADA POR COMPLETO ($0.00)`.',
     '',
     '5. COMPRAS EN 2 ETAPAS, INVENTARIO Y REPOSICIÓN INTELIGENTE:',
     '- **Compras en 2 Etapas (`Menú > Compras > Pedidos en Tránsito e Historial`):** Etapa 1 `Orden en Tránsito` (`Aéreo ~18d` o `Marítimo ~90d`, descuenta hoy solo mercancía en fábrica sin sumar stock) -> Etapa 2 `Recepción y Prorrateo` al pulsar `Recibido` / `Confirmar Recepción` (ingresa flete real + aduana, prorratea `Costo Fábrica * (1 + Flete / Mercancía)`, fusiona foto sin duplicar en Catálogo Público, activa lotes FIFO y emite `.JPG`). Compra directa (`RECIBIDO EN BODEGA`) e `Historial de Precios` (1688/Alibaba).',
@@ -109,10 +117,10 @@ function buildWorkerGuideSystemInstruction() {
     '',
     '6. MATRIZ FINANCIERA DE 4 CAPAS, CASCADA PUENTE Y ARQUEO DE CAJA:',
     '- **Capa 1:** `100% Costo FIFO` -> **Fondo de Reposición**.',
-    '- **Capa 2:** `4% Comisión` de venta neta -> **Josué Ojeda** o **Gabriel Guevara** (si vende Jesús César o Sin Asignar, pasa al **Fondo de Reinversión**).',
+    '- **Capa 2:** `4% Comisión` de venta neta cobrada -> **Jesús César**, **Josué Ojeda** o **Gabriel Guevara** (ÚNICAMENTE cuando la venta figura como **Sin Asignar**, ese 4% pasa al **Fondo de Reinversión**).',
     '- **Capa 3:** `10% Utilidad Neta` -> **Fondo Operativo y Publicidad**.',
-    '- **Capa 4:** del restante, **80% Fondo de Reinversión** y **20% Dividendos** (`Jesús César 53.65%`, `Josué Ojeda 40.43%`, `Gabriel Guevara 5.92%`).',
-    '- **Cascada Puente Bidireccional y Caja:** si una compra o gasto supera un fondo, la cascada puente bidireccional `Reposición <-> Reinversión` (o prorrateo operativo) deja el fondo origen en `$0.00` y cubre el resto desde el respaldo manteniendo exacto `cashOnHand == SUM(fondos)`. Gastos (`-$ .JPG`), Inyección de Capital (`+$ .JPG` con 3 destinos), Reparto de Socios y **Arqueo de Caja** (`Menú > Finanzas > Cuadre de Caja`).',
+    '- **Capa 4:** del restante, **80% Fondo de Reinversión** y **20% Dividendos** (repartidos entre **Jesús César**, **Josué Ojeda** y **Gabriel Guevara** según la distribución societaria configurada en el ERP).',
+    '- **Cascada Puente Bidireccional, Préstamos de Capital y Caja:** si una compra o gasto supera un fondo, la cascada puente bidireccional `Reposición <-> Reinversión` (o prorrateo operativo) deja el fondo origen en `$0.00` y cubre el resto desde el respaldo manteniendo exacto `cashOnHand == SUM(fondos)`. En `Menú > Finanzas` operan `Gastos Operativos (Caja Chica)` (`-$ .JPG`), `Devolución de Préstamo (Capital)` (`Menú > Finanzas > Devolución de Préstamo (Capital)`, abonos parciales o pago total sin intereses desde Reposición/Reinversión sin tocar el 10% ni dividendos), `Inyección de Capital` (`+$ .JPG` con 3 destinos), `Reparto de Socios` y **Arqueo de Caja** (`Menú > Finanzas > Cuadre de Caja`).',
     '',
     '7. COMPROBANTES `.JPG` UNIVERSALES, REPORTES Y CATÁLOGO PÚBLICO (`?catalogo=1`):',
     '- **Comprobantes `.JPG`:** llevan siempre `Registrado por:` (y `Vendedor` en facturas). Se abren al vuelo desde su propio módulo, desde **todas las filas de Movimientos** (Finanzas e Inventario) y desde **cada fila transaccional de Reportes** (botón `JPG`).',

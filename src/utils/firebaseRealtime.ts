@@ -634,46 +634,6 @@ export async function writeExchangeRatesOnly(
   await updateErpState({ exchangeRates: rates });
 }
 
-function inspectRtdbCollectionKeys(
-  rawCollection: unknown,
-): {
-  idToKey: Map<string, string>;
-  nextNumericIndex: number;
-  hasNonNumericKeys: boolean;
-} {
-  const idToKey = new Map<string, string>();
-  let maxNumeric = -1;
-  let hasNonNumericKeys = false;
-
-  if (!rawCollection || typeof rawCollection !== 'object') {
-    return { idToKey, nextNumericIndex: 0, hasNonNumericKeys };
-  }
-
-  const entries = Array.isArray(rawCollection)
-    ? rawCollection.map((val, idx) => [String(idx), val] as const)
-    : Object.entries(rawCollection as Record<string, unknown>);
-
-  for (const [key, val] of entries) {
-    if (/^\d+$/.test(key)) {
-      maxNumeric = Math.max(maxNumeric, Number(key));
-    } else {
-      hasNonNumericKeys = true;
-    }
-    if (val && typeof val === 'object' && 'id' in val) {
-      const id = (val as { id?: unknown }).id;
-      if (typeof id === 'string' && id.trim()) {
-        idToKey.set(id, key);
-      }
-    }
-  }
-
-  return {
-    idToKey,
-    nextNumericIndex: maxNumeric + 1,
-    hasNonNumericKeys,
-  };
-}
-
 export interface TargetedReceptionOutcome {
   ok: boolean;
   error?: string;
@@ -685,173 +645,51 @@ export interface TargetedReceptionOutcome {
 
 /**
  * Persiste la recepción de un lote en tránsito en Firebase RTDB mediante
- * actualizaciones puntuales multi-ruta (`update()`) sin llamar nunca `.set()`
- * sobre `x4sport/erpState` ni sobrescribir ventas, clientes, CxC o compras cerradas.
+ * una transacción atómica (`transactErpState` / `.transaction()` sobre `x4sport/erpState`),
+ * evaluando `receiveImportBatch` / `mutator` sobre el estado vivo del servidor para evitar
+ * condiciones de carrera con operaciones concurrentes de otros socios.
  */
 export async function commitImportBatchReceptionToFirebase(params: {
   batchId: string;
   mutator: (current: AppState) => ActionResult;
   fallbackState: AppState;
 }): Promise<TargetedReceptionOutcome> {
-  let db: { ref: (path: string) => FirebaseDatabaseRef };
-  try {
-    await ensureSilentFirebaseAuth();
-    db = getFirebaseDatabase();
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: formatFirebaseError(err),
-      source: 'unavailable',
-    };
-  }
-
-  try {
-    const rootRef = db.ref(RTDB_ERP_PATH);
-    let rawRemote: Record<string, unknown> | null = null;
-    if (typeof rootRef.once === 'function') {
-      const snap = await rootRef.once('value');
-      if (snap.exists() && snap.val() && typeof snap.val() === 'object') {
-        rawRemote = snap.val() as Record<string, unknown>;
-      }
-    }
-
-    const baseState =
-      rawRemote !== null ? normalizeAppState(rawRemote) : params.fallbackState;
-
-    const res = params.mutator(baseState);
-    if (!res.ok) {
+  const outcome = await transactErpState((current) => {
+    const targetBatch = (current.purchaseBatches ?? []).find(
+      (b) => b.id === params.batchId,
+    );
+    if (!targetBatch) {
       return {
         ok: false,
-        error: res.error ?? 'Operación rechazada por validación.',
-        source: 'rejected',
+        error: 'Orden de importación no encontrada.',
+        state: current,
       };
     }
-
-    const patch: Record<string, unknown> = {};
-
-    // 1. Lote puntual bajo purchaseBatches/<key>
-    const batchKeys = inspectRtdbCollectionKeys(rawRemote?.purchaseBatches);
-    const matchedBatchKey = batchKeys.idToKey.get(params.batchId);
-    if (matchedBatchKey !== undefined && res.createdBatch) {
-      patch[`purchaseBatches/${matchedBatchKey}`] = sanitizeForFirebase(
-        res.createdBatch,
-      );
-    } else if (rawRemote !== null && res.createdBatch) {
-      const safeBatchKey = batchKeys.hasNonNumericKeys
-        ? params.batchId.replace(/[.#$/[\]]/g, '_')
-        : String(batchKeys.nextNumericIndex);
-      patch[`purchaseBatches/${safeBatchKey}`] = sanitizeForFirebase(
-        res.createdBatch,
-      );
-    } else {
-      patch.purchaseBatches = sanitizeForFirebase(res.state.purchaseBatches);
+    if (targetBatch.status !== 'EN TRÁNSITO') {
+      return {
+        ok: false,
+        error: 'Este lote ya fue recibido y auditado en bodega.',
+        state: current,
+      };
     }
+    return params.mutator(current);
+  }, params.fallbackState);
 
-    // 2. Únicamente SKUs tocados o creados bajo inventory/<key>
-    const baseInvById = new Map(baseState.inventory.map((it) => [it.id, it]));
-    const touchedInventory = res.state.inventory.filter((nextItem) => {
-      const prevItem = baseInvById.get(nextItem.id);
-      if (!prevItem) return true;
-      return (
-        prevItem.stock !== nextItem.stock ||
-        prevItem.cogs !== nextItem.cogs ||
-        prevItem.salePrice !== nextItem.salePrice ||
-        (prevItem.fifoBatches?.length ?? 0) !== (nextItem.fifoBatches?.length ?? 0)
-      );
-    });
-
-    if (touchedInventory.length > 0) {
-      if (rawRemote !== null) {
-        const invKeys = inspectRtdbCollectionKeys(rawRemote.inventory);
-        let nextInvIdx = invKeys.nextNumericIndex;
-        for (const sku of touchedInventory) {
-          const existingKey = invKeys.idToKey.get(sku.id);
-          if (existingKey !== undefined) {
-            patch[`inventory/${existingKey}`] = sanitizeForFirebase(sku);
-          } else {
-            const newKey = invKeys.hasNonNumericKeys
-              ? sku.id.replace(/[.#$/[\]]/g, '_')
-              : String(nextInvIdx++);
-            patch[`inventory/${newKey}`] = sanitizeForFirebase(sku);
-          }
-        }
-      } else {
-        patch.inventory = sanitizeForFirebase(res.state.inventory);
-      }
-    }
-
-    // 3. Únicamente nuevas entradas de historial plano en purchases/<key>
-    const basePurchaseIds = new Set(baseState.purchases.map((p) => p.id));
-    const addedPurchases = res.state.purchases.filter(
-      (p) => !basePurchaseIds.has(p.id),
-    );
-    if (addedPurchases.length > 0) {
-      if (rawRemote !== null) {
-        const purKeys = inspectRtdbCollectionKeys(rawRemote.purchases);
-        let nextPurIdx = purKeys.nextNumericIndex;
-        for (const pur of addedPurchases) {
-          const newKey = purKeys.hasNonNumericKeys
-            ? pur.id.replace(/[.#$/[\]]/g, '_')
-            : String(nextPurIdx++);
-          patch[`purchases/${newKey}`] = sanitizeForFirebase(pur);
-        }
-      } else {
-        patch.purchases = sanitizeForFirebase(res.state.purchases);
-      }
-    }
-
-    // 4. Movimientos de auditoría
-    patch.movements = sanitizeForFirebase(res.state.movements);
-
-    // 5. Caja y fondos SOLO si hubo diferencia de flete real vs estimado
-    const cashChanged = res.state.cashOnHand !== baseState.cashOnHand;
-    const fundsChanged =
-      JSON.stringify(res.state.funds) !== JSON.stringify(baseState.funds);
-    if (cashChanged || fundsChanged) {
-      patch.cashOnHand = res.state.cashOnHand;
-      patch.funds = sanitizeForFirebase(res.state.funds);
-    }
-
-    // 6. Fotos de catálogo SOLO si cambió algún modelo
-    const prevPhotos = baseState.catalogPhotos ?? {};
-    const nextPhotos = res.state.catalogPhotos ?? {};
-    for (const [photoKey, photoVal] of Object.entries(nextPhotos)) {
-      if (prevPhotos[photoKey] !== photoVal) {
-        const safePhotoKey = photoKey.replace(/[.#$/[\]]/g, '_');
-        if (safePhotoKey) {
-          patch[`catalogPhotos/${safePhotoKey}`] = photoVal;
-        }
-      }
-    }
-
-    // 7. Bitácora sensible SOLO si se agregó entrada en recepción
-    const prevAuditLen = baseState.sensitiveAuditLogs?.length ?? 0;
-    const nextAuditLen = res.state.sensitiveAuditLogs?.length ?? 0;
-    if (
-      res.state.sensitiveAuditLogs &&
-      (nextAuditLen !== prevAuditLen ||
-        res.state.sensitiveAuditLogs[0]?.id !== baseState.sensitiveAuditLogs?.[0]?.id)
-    ) {
-      patch.sensitiveAuditLogs = sanitizeForFirebase(res.state.sensitiveAuditLogs);
-    }
-
-    await rootRef.update(patch);
-    saveLocalStateBackup(res.state, { allowOverwriteEmpty: true });
-
+  if (outcome.ok && outcome.state) {
     return {
       ok: true,
-      state: res.state,
-      createdBatch: res.createdBatch,
-      updatedPaths: Object.keys(patch),
-      source: 'firebase',
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: formatFirebaseError(err),
-      source: 'unavailable',
+      state: outcome.state,
+      createdBatch: outcome.createdBatch,
+      updatedPaths: [RTDB_ERP_PATH],
+      source: outcome.source,
     };
   }
+
+  return {
+    ok: false,
+    error: outcome.error,
+    source: outcome.source,
+  };
 }
 
 export interface TargetedLoanRepaymentOutcome {
@@ -864,10 +702,10 @@ export interface TargetedLoanRepaymentOutcome {
 }
 
 /**
- * Registra puntualmente una devolución de préstamo de capital en Firebase RTDB
- * mediante `.update()` multi-ruta sobre `x4sport/erpState` sin llamar `.set()`
- * y sin tocar ventas, clientes, inventario, lotes FIFO, gastos operativos,
- * Fondo Operativo 10%, dividendos, comisiones ni `configuracion/general`.
+ * Registra de forma atómica una devolución de préstamo de capital en Firebase RTDB
+ * mediante `transactErpState` (`.transaction()` sobre `x4sport/erpState`), aplicando
+ * `registerLoanRepayment` sobre el estado vivo normalizado del servidor sin sobrescribir
+ * operaciones concurrentes de otros socios ni tocar `configuracion/general`.
  */
 export async function commitLoanRepaymentToFirebase(params: {
   input: RegisterLoanRepaymentInput;
@@ -875,56 +713,33 @@ export async function commitLoanRepaymentToFirebase(params: {
   actorName?: string;
   actorRole?: 'admin' | 'partner' | 'system';
 }): Promise<TargetedLoanRepaymentOutcome> {
-  let db: { ref: (path: string) => FirebaseDatabaseRef };
-  try {
-    await ensureSilentFirebaseAuth();
-    db = getFirebaseDatabase();
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: formatFirebaseError(err),
-      source: 'unavailable',
-    };
-  }
+  let resolvedRepayment: LoanRepaymentRecord | undefined;
+  let wasDuplicateIdempotent = false;
 
-  try {
-    const rootRef = db.ref(RTDB_ERP_PATH);
-    let rawRemote: Record<string, unknown> | null = null;
-    if (typeof rootRef.once === 'function') {
-      const snap = await rootRef.once('value');
-      if (snap.exists() && snap.val() && typeof snap.val() === 'object') {
-        rawRemote = snap.val() as Record<string, unknown>;
-      }
-    }
-
-    const baseState =
-      rawRemote !== null ? normalizeAppState(rawRemote) : params.fallbackState;
+  const outcome = await transactErpState((current) => {
+    resolvedRepayment = undefined;
+    wasDuplicateIdempotent = false;
 
     const existingDuplicate = params.input.clientOperationId
-      ? (baseState.loanRepayments ?? []).find(
+      ? (current.loanRepayments ?? []).find(
           (item) => item.clientOperationId === params.input.clientOperationId,
         )
       : undefined;
     if (existingDuplicate) {
+      resolvedRepayment = existingDuplicate;
+      wasDuplicateIdempotent = true;
       return {
         ok: true,
-        state: baseState,
-        createdRepayment: existingDuplicate,
-        updatedPaths: [],
-        source: 'firebase',
+        state: current,
       };
     }
 
-    const res = registerLoanRepayment(baseState, {
+    const res = registerLoanRepayment(current, {
       ...params.input,
       actorName: params.actorName ?? params.input.actorName,
     });
     if (!res.ok) {
-      return {
-        ok: false,
-        error: res.error ?? 'Operación rechazada por validación.',
-        source: 'rejected',
-      };
+      return res;
     }
 
     const created = res.state.loanRepayments?.[0];
@@ -932,7 +747,7 @@ export async function commitLoanRepaymentToFirebase(params: {
       return {
         ok: false,
         error: 'No se pudo generar el registro de devolución de préstamo.',
-        source: 'rejected',
+        state: current,
       };
     }
 
@@ -941,52 +756,44 @@ export async function commitLoanRepaymentToFirebase(params: {
       actorName: params.actorName,
       actorRole: params.actorRole,
       summary: `Devolución Préstamo Capital (${created.modality}): ${created.concept}`,
-      details: `Monto: ${formatUSD(created.amount)} · Vía: ${created.paymentMethod} · Reposición: -${formatUSD(created.montoReposicion)} · Reinversión: -${formatUSD(created.montoReinversion)} · Caja: ${formatUSD(baseState.cashOnHand)} -> ${formatUSD(res.state.cashOnHand)}${created.note ? ` · Nota: ${created.note}` : ''}`,
+      details: `Monto: ${formatUSD(created.amount)} · Vía: ${created.paymentMethod} · Reposición: -${formatUSD(created.montoReposicion)} · Reinversión: -${formatUSD(created.montoReinversion)} · Caja: ${formatUSD(current.cashOnHand)} -> ${formatUSD(res.state.cashOnHand)}${created.note ? ` · Nota: ${created.note}` : ''}`,
       amountUsd: created.amount,
     });
     const nextAuditLogs = appendSensitiveAuditLog(
       res.state.sensitiveAuditLogs,
       auditEntry,
     );
-    const nextState: AppState = {
-      ...res.state,
-      sensitiveAuditLogs: nextAuditLogs,
+
+    resolvedRepayment = created;
+    return {
+      ...res,
+      state: {
+        ...res.state,
+        sensitiveAuditLogs: nextAuditLogs,
+      },
     };
+  }, params.fallbackState);
 
-    const loanKeys = inspectRtdbCollectionKeys(rawRemote?.loanRepayments);
-    const targetLoanKey =
-      rawRemote !== null &&
-      !loanKeys.hasNonNumericKeys &&
-      loanKeys.nextNumericIndex > 0
-        ? String(loanKeys.nextNumericIndex)
-        : created.id.replace(/[.#$/[\]]/g, '_');
-
-    const patch: Record<string, unknown> = {
-      [`loanRepayments/${targetLoanKey}`]: sanitizeForFirebase(created),
-      cashOnHand: nextState.cashOnHand,
-      'funds/replacement': nextState.funds.replacement,
-      'funds/growthReinvestment': nextState.funds.growthReinvestment,
-      movements: sanitizeForFirebase(nextState.movements),
-      sensitiveAuditLogs: sanitizeForFirebase(nextAuditLogs),
-    };
-
-    await rootRef.update(patch);
-    saveLocalStateBackup(nextState, { allowOverwriteEmpty: true });
-
+  if (outcome.ok && outcome.state) {
+    const matchedCreated =
+      resolvedRepayment &&
+      (outcome.state.loanRepayments ?? []).find(
+        (item) => item.id === resolvedRepayment!.id,
+      );
     return {
       ok: true,
-      state: nextState,
-      createdRepayment: created,
-      updatedPaths: Object.keys(patch),
-      source: 'firebase',
-    };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      error: formatFirebaseError(err),
-      source: 'unavailable',
+      state: outcome.state,
+      createdRepayment: matchedCreated ?? resolvedRepayment,
+      updatedPaths: wasDuplicateIdempotent ? [] : [RTDB_ERP_PATH],
+      source: outcome.source,
     };
   }
+
+  return {
+    ok: false,
+    error: outcome.error,
+    source: outcome.source,
+  };
 }
 
 function findCustomerTargetKeyInRemoteMap(

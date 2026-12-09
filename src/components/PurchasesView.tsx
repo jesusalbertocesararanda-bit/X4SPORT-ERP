@@ -146,6 +146,7 @@ interface AddedReceiveLineDraft {
   version: 'Player' | 'Retro' | 'Fans';
   size: string;
   receivedQty: string;
+  factoryUnitCost: string;
   salePrice: string;
   teamManuallyEdited: boolean;
   salePriceTouched: boolean;
@@ -1120,6 +1121,7 @@ export function PurchasesView({
         version: 'Fans',
         size: 'M',
         receivedQty: '1',
+        factoryUnitCost: '0.00',
         salePrice: getDefaultSalePrice('Fans', '').toFixed(2),
         teamManuallyEdited: false,
         salePriceTouched: false,
@@ -1140,12 +1142,17 @@ export function PurchasesView({
     const addedQuantities = addedReceiveLines.map((line) =>
       Math.max(0, Math.floor(Number(line.receivedQty) || 0)),
     );
+    const addedFactoryUnitCosts = addedReceiveLines.map((line) => {
+      const parsed = round2(Number(line.factoryUnitCost) || 0);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    });
 
     const allocation = calculateReceptionAllocation({
       batch: receivingBatch,
       actualFreightCost: parsedActualFreight,
       existingQuantities,
       addedQuantities,
+      addedFactoryUnitCosts,
     });
 
     const elapsedDays = calculateElapsedTransitDays(
@@ -1283,6 +1290,15 @@ export function PurchasesView({
           error: `Completa equipo, versión, modelo/jugador y talla en la franela agregada #${j + 1}.`,
         };
       }
+      const rawFactoryInput = draft.factoryUnitCost.trim();
+      const parsedAddedFactoryCost =
+        rawFactoryInput === '' ? 0 : round2(Number(rawFactoryInput));
+      if (!Number.isFinite(parsedAddedFactoryCost) || parsedAddedFactoryCost < 0) {
+        return {
+          ok: false,
+          error: `El costo de fábrica opcional de la franela agregada #${j + 1} debe ser mayor o igual a $0.00.`,
+        };
+      }
       const rowSalePrice =
         stage2PricingMode === 'uniform'
           ? uniformPrice
@@ -1308,6 +1324,9 @@ export function PurchasesView({
         size: cleanSize,
         receivedQuantity: qty,
         salePrice: rowSalePrice,
+        ...(parsedAddedFactoryCost > 0
+          ? { factoryUnitCost: parsedAddedFactoryCost }
+          : {}),
       });
     }
 
@@ -4040,16 +4059,26 @@ export function PurchasesView({
                       0,
                       Math.floor(Number(added.receivedQty) || 0),
                     );
+                    const explicitAddedCost = Math.max(
+                      0,
+                      round2(Number(added.factoryUnitCost) || 0),
+                    );
+                    const baseFactoryCostExact =
+                      explicitAddedCost > 0
+                        ? explicitAddedCost
+                        : (modalAuditPreview.addedLineFactoryUnitCostsExact[aIdx] ??
+                          modalAuditPreview.addedFactoryUnitCostExact);
+                    const baseFactoryCostDisplay = round2(baseFactoryCostExact);
                     const realAddedLanded =
                       modalAuditPreview.totalReceivedUnits > 0
                         ? round2(
                             round4(
-                              modalAuditPreview.addedFactoryUnitCostExact +
+                              baseFactoryCostExact +
                                 modalAuditPreview.shortagePerUnitExact +
                                 modalAuditPreview.freightPerUnitExact,
                             ),
                           )
-                        : modalAuditPreview.addedFactoryUnitCostDisplay;
+                        : baseFactoryCostDisplay;
 
                     return (
                       <div
@@ -4063,7 +4092,8 @@ export function PurchasesView({
                               Franela agregada en recepción #{aIdx + 1}
                             </span>
                             <span className="font-mono-num text-[11px] text-slate-400">
-                              Costo base lote: {formatUSD(modalAuditPreview.addedFactoryUnitCostDisplay)}/ud → Landed{' '}
+                              Costo base:{' '}
+                              {formatUSD(baseFactoryCostDisplay)}/ud → Landed{' '}
                               <strong className="text-emerald-300">
                                 {addedQty > 0 ? `${formatUSD(realAddedLanded)}/ud` : '—'}
                               </strong>
@@ -4087,7 +4117,7 @@ export function PurchasesView({
                           </button>
                         </div>
 
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-7">
                           <div className="sm:col-span-2 lg:col-span-2">
                             <label
                               htmlFor={`receive-added-model-${aIdx}`}
@@ -4283,7 +4313,36 @@ export function PurchasesView({
                             )}
                           </div>
 
-                          <div className="flex items-end gap-2">
+                          <div className="sm:col-span-2 lg:col-span-2 flex items-end gap-2">
+                            <div className="flex-1">
+                              <label
+                                htmlFor={`receive-added-factory-cost-${aIdx}`}
+                                className="block text-[10px] text-slate-400"
+                              >
+                                Costo fáb. ($ opc.)
+                              </label>
+                              <input
+                                id={`receive-added-factory-cost-${aIdx}`}
+                                data-testid={`receive-added-factory-cost-${aIdx}`}
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={added.factoryUnitCost}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setAddedReceiveLines((prev) =>
+                                    prev.map((row) =>
+                                      row.tempId === added.tempId
+                                        ? { ...row, factoryUnitCost: val }
+                                        : row,
+                                    ),
+                                  );
+                                  setReceiveError(null);
+                                }}
+                                className="font-mono-num mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#070D19] px-2 py-1 text-right text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
+                              />
+                            </div>
                             {stage2PricingMode === 'per-item' && (
                               <div className="flex-1">
                                 <label

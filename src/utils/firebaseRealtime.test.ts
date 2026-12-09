@@ -830,10 +830,12 @@ test('saveSingleCustomerProfileToFirebase actualiza únicamente el nodo del clie
   }
 });
 
-test('commitImportBatchReceptionToFirebase ejecuta .update() multi-ruta puntual sin llamar .set() ni tocar ventas/clientes/lotes cerrados', async () => {
+test('commitImportBatchReceptionToFirebase ejecuta .transaction() atómica sobre estado vivo del servidor sin llamar .set()/.once()/.update() y preserva ventas/clientes/lotes cerrados concurrentes', async () => {
   const originalWindow = (globalThis as { window?: unknown }).window;
   let setCalls = 0;
-  const updateCalls: Array<{ path: string; patch: Record<string, unknown> }> = [];
+  let onceCalls = 0;
+  let updateCalls = 0;
+  const transactionPaths: string[] = [];
 
   const base = createInitialState();
   const seedWithStock = {
@@ -900,8 +902,52 @@ test('commitImportBatchReceptionToFirebase ejecuta .update() multi-ruta puntual 
     ],
   });
   assert.equal(orderRes.ok, true);
-  const remoteSnapshot = orderRes.state;
-  const transitBatchId = orderRes.createdBatch!.id; // index 0 in purchaseBatches
+  const staleLocalSnapshot = orderRes.state;
+  const transitBatchId = orderRes.createdBatch!.id;
+
+  // Simula operaciones concurrentes de otro socio ocurridas en RTDB después del snapshot local
+  const authoritativeRemote = {
+    ...staleLocalSnapshot,
+    cashOnHand: staleLocalSnapshot.cashOnHand + 35,
+    funds: {
+      ...staleLocalSnapshot.funds,
+      replacement: staleLocalSnapshot.funds.replacement + 10,
+    },
+    sales: [
+      {
+        id: 'sale-concurrent-0999',
+        receiptNumber: '#0999',
+        date: '2026-12-02',
+        createdAt: '2026-12-02T11:30:00.000Z',
+        customerName: 'Cliente Concurrente',
+        seller: 'Josué' as const,
+        paymentType: 'Contado' as const,
+        paymentMethod: 'Efectivo ($)',
+        items: [],
+        subtotal: 35,
+        discountPercent: 0,
+        discountAmount: 0,
+        total: 35,
+        totalCogs: 10,
+        commission: 1.4,
+        netProfit: 23.6,
+        operatingAndAdsAllocation: 2.36,
+        growthReinvestmentAllocation: 17.0,
+        dividendsAllocation: 4.24,
+        paidAmount: 35,
+        pendingAmount: 0,
+      },
+    ],
+    customers: [
+      {
+        id: 'cust-concurrent-1',
+        name: 'Cliente Concurrente',
+        phone: '04140000000',
+        createdAt: '2026-12-02T11:30:00.000Z',
+        updatedAt: '2026-12-02T11:30:00.000Z',
+      },
+    ],
+  };
 
   (globalThis as { window?: unknown }).window = {
     firebase: {
@@ -913,15 +959,27 @@ test('commitImportBatchReceptionToFirebase ejecuta .update() multi-ruta puntual 
       }),
       database: () => ({
         ref: (path: string) => ({
-          once: async () => ({
-            exists: () => true,
-            val: () => remoteSnapshot,
-          }),
+          once: async () => {
+            onceCalls += 1;
+            return { exists: () => true, val: () => authoritativeRemote };
+          },
           set: async () => {
             setCalls += 1;
           },
-          update: async (patch: Record<string, unknown>) => {
-            updateCalls.push({ path, patch });
+          update: async () => {
+            updateCalls += 1;
+          },
+          transaction: async (updater: (current: unknown) => unknown) => {
+            transactionPaths.push(path);
+            const nextVal = updater(authoritativeRemote);
+            assert.notEqual(nextVal, undefined);
+            return {
+              committed: true,
+              snapshot: {
+                exists: () => true,
+                val: () => nextVal,
+              },
+            };
           },
         }),
       }),
@@ -931,12 +989,12 @@ test('commitImportBatchReceptionToFirebase ejecuta .update() multi-ruta puntual 
   try {
     const outcome = await commitImportBatchReceptionToFirebase({
       batchId: transitBatchId,
-      fallbackState: remoteSnapshot,
+      fallbackState: staleLocalSnapshot,
       mutator: (current) => {
         const res = receiveImportBatch(current, {
           batchId: transitBatchId,
           receivedDate: '2026-12-02',
-          actualFreightCost: 4, // same as estimated -> cashOnHand & funds MUST NOT be touched
+          actualFreightCost: 4, // igual al estimado -> caja/fondos concurrentes no deben alterarse
           receivedItems: [
             {
               itemIndex: 0,
@@ -984,37 +1042,132 @@ test('commitImportBatchReceptionToFirebase ejecuta .update() multi-ruta puntual 
 
     assert.equal(outcome.ok, true);
     assert.equal(outcome.source, 'firebase');
+    assert.deepEqual(outcome.updatedPaths, [RTDB_ERP_PATH]);
     assert.equal(setCalls, 0);
-    assert.equal(updateCalls.length, 1);
-    assert.equal(updateCalls[0].path, RTDB_ERP_PATH);
+    assert.equal(onceCalls, 0);
+    assert.equal(updateCalls, 0);
+    assert.deepEqual(transactionPaths, [RTDB_ERP_PATH]);
 
-    const patch = updateCalls[0].patch;
-    const patchKeys = Object.keys(patch);
+    // Debe haber evaluado sobre authoritativeRemote preservando venta, cliente, caja y lote cerrado
+    assert.equal(outcome.state?.cashOnHand, authoritativeRemote.cashOnHand);
+    assert.equal(
+      outcome.state?.funds.replacement,
+      authoritativeRemote.funds.replacement,
+    );
+    assert.equal(outcome.state?.sales.length, 1);
+    assert.equal(outcome.state?.sales[0]?.id, 'sale-concurrent-0999');
+    assert.equal(outcome.state?.customers?.length, 1);
+    assert.equal(outcome.state?.customers?.[0]?.id, 'cust-concurrent-1');
+    assert.ok(
+      outcome.state?.purchaseBatches.some((b) => b.id === 'closed-batch-0'),
+    );
 
-    // Must target ONLY the transit batch at index 0, never closed-batch-0 (index 1) or whole purchaseBatches
-    assert.ok(patchKeys.includes('purchaseBatches/0'));
-    assert.equal(patchKeys.includes('purchaseBatches'), false);
-    assert.equal(patchKeys.includes('purchaseBatches/1'), false);
+    const receivedBatch = outcome.state?.purchaseBatches.find(
+      (b) => b.id === transitBatchId,
+    );
+    assert.equal(receivedBatch?.status, 'RECIBIDO EN BODEGA');
+    assert.equal(receivedBatch?.totalUnits, 3);
 
-    // Must add ONLY new SKUs under inventory/1 and inventory/2 without touching inventory/0 ('sku-existing-untouched')
-    assert.equal(patchKeys.includes('inventory'), false);
-    assert.equal(patchKeys.includes('inventory/0'), false);
-    assert.ok(patchKeys.includes('inventory/1'));
-    assert.ok(patchKeys.includes('inventory/2'));
+    // Inventario conserva SKU previo + ingresa los 2 SKUs recibidos/agregados
+    assert.equal(outcome.state?.inventory.length, 3);
+    assert.ok(
+      outcome.state?.inventory.some((s) => s.id === 'sku-existing-untouched'),
+    );
+    assert.ok(
+      outcome.state?.inventory.some(
+        (s) => s.model === 'Barcelona Local 25/26 - Pedri' && s.size === 'L' && s.stock === 2,
+      ),
+    );
+    assert.ok(
+      outcome.state?.inventory.some(
+        (s) => s.model === 'Venezuela Vinotinto 2026' && s.size === 'M' && s.stock === 1,
+      ),
+    );
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
 
-    // Must append purchases entries punctually
-    assert.ok(patchKeys.includes('purchases/0'));
-    assert.ok(patchKeys.includes('purchases/1'));
-    assert.equal(patchKeys.includes('purchases'), false);
+test('commitImportBatchReceptionToFirebase rechaza atómicamente si el lote ya fue recibido en el servidor por otro socio', async () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let mutatorCalled = false;
 
-    // Must update movements & sensitiveAuditLogs, and OMIT cashOnHand, funds, sales, customers, receivables
-    assert.ok(patchKeys.includes('movements'));
-    assert.ok(patchKeys.includes('sensitiveAuditLogs'));
-    assert.equal('cashOnHand' in patch, false);
-    assert.equal('funds' in patch, false);
-    assert.equal('sales' in patch, false);
-    assert.equal('customers' in patch, false);
-    assert.equal('receivables' in patch, false);
+  const base = createInitialState();
+  const orderRes = createImportOrder(base, {
+    entryDate: '2026-11-28',
+    referenceName: 'Lote En Tránsito #2',
+    shippingType: 'Aéreo',
+    totalFreightCost: 4,
+    items: [
+      {
+        team: 'Barcelona',
+        model: 'Barcelona Local 25/26',
+        version: 'Player',
+        size: 'M',
+        quantity: 1,
+        factoryUnitCost: 8,
+        salePrice: 35,
+      },
+    ],
+  });
+  assert.equal(orderRes.ok, true);
+  const staleLocal = orderRes.state;
+  const transitBatchId = orderRes.createdBatch!.id;
+  const alreadyReceivedRes = receiveImportBatch(staleLocal, {
+    batchId: transitBatchId,
+    receivedDate: '2026-12-01',
+    actualFreightCost: 4,
+    receivedItems: [{ itemIndex: 0, receivedQuantity: 1 }],
+  });
+  assert.equal(alreadyReceivedRes.ok, true);
+  const authoritativeRemote = alreadyReceivedRes.state;
+
+  (globalThis as { window?: unknown }).window = {
+    firebase: {
+      apps: [{}],
+      initializeApp: () => ({}),
+      app: () => ({}),
+      auth: () => ({
+        currentUser: { uid: 'uid-admin', isAnonymous: false },
+      }),
+      database: () => ({
+        ref: () => ({
+          transaction: async (updater: (current: unknown) => unknown) => {
+            const nextVal = updater(authoritativeRemote);
+            assert.equal(nextVal, undefined);
+            return {
+              committed: false,
+              snapshot: { exists: () => true, val: () => authoritativeRemote },
+            };
+          },
+        }),
+      }),
+    },
+  };
+
+  try {
+    const outcome = await commitImportBatchReceptionToFirebase({
+      batchId: transitBatchId,
+      fallbackState: staleLocal,
+      mutator: (current) => {
+        mutatorCalled = true;
+        return receiveImportBatch(current, {
+          batchId: transitBatchId,
+          receivedDate: '2026-12-02',
+          actualFreightCost: 4,
+          receivedItems: [{ itemIndex: 0, receivedQuantity: 1 }],
+        });
+      },
+    });
+
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.source, 'rejected');
+    assert.match(outcome.error ?? '', /ya fue recibido/i);
+    assert.equal(mutatorCalled, false);
   } finally {
     if (originalWindow === undefined) {
       delete (globalThis as { window?: unknown }).window;
@@ -1291,13 +1444,15 @@ test('deleteSingleAuthorizedUserFromFirebase elimina únicamente el nodo objetiv
   }
 });
 
-test('commitLoanRepaymentToFirebase ejecuta .update() puntual sin llamar .set() y sin tocar ventas, gastos, 10%, dividendos ni configuracion/general', async () => {
+test('commitLoanRepaymentToFirebase ejecuta .transaction() atómica sobre estado vivo del servidor sin llamar .set()/.once()/.update() y preserva datos concurrentes', async () => {
   const originalWindow = (globalThis as { window?: unknown }).window;
   let setCalls = 0;
+  let onceCalls = 0;
+  let updateCalls = 0;
   let touchedConfigPath = false;
-  const updateCalls: Array<{ path: string; patch: Record<string, unknown> }> = [];
+  const transactionPaths: string[] = [];
 
-  const remoteSnapshot = {
+  const staleLocalSnapshot = {
     ...createInitialState(),
     cashOnHand: 220,
     funds: {
@@ -1311,6 +1466,54 @@ test('commitLoanRepaymentToFirebase ejecuta .update() puntual sin llamar .set() 
     },
   };
 
+  // Estado autoritativo en servidor con venta y fondos concurrentes actualizados por otro socio
+  const authoritativeRemote = {
+    ...staleLocalSnapshot,
+    cashOnHand: 320,
+    funds: {
+      ...staleLocalSnapshot.funds,
+      replacement: 90,
+      growthReinvestment: 100,
+    },
+    sales: [
+      {
+        id: 'sale-concurrent-1',
+        receiptNumber: '#1005',
+        date: '2026-12-05',
+        createdAt: '2026-12-05T10:00:00.000Z',
+        customerName: 'Cliente Concurrente',
+        seller: 'Gabriel' as const,
+        paymentType: 'Contado' as const,
+        paymentMethod: 'Efectivo ($)',
+        items: [],
+        subtotal: 30,
+        discountPercent: 0,
+        discountAmount: 0,
+        total: 30,
+        totalCogs: 10,
+        commission: 1.2,
+        netProfit: 18.8,
+        operatingAndAdsAllocation: 1.88,
+        growthReinvestmentAllocation: 13.54,
+        dividendsAllocation: 3.38,
+        paidAmount: 30,
+        pendingAmount: 0,
+      },
+    ],
+    operatingExpenses: [
+      {
+        id: 'exp-concurrent-1',
+        date: '2026-12-05',
+        createdAt: '2026-12-05T09:00:00.000Z',
+        category: 'Publicidad / Ads',
+        description: 'Campaña IG',
+        amount: 15,
+        paymentMethod: 'Binance USDT',
+        recordedBy: 'Josué Ojeda',
+      },
+    ],
+  };
+
   (globalThis as { window?: unknown }).window = {
     firebase: {
       apps: [{}],
@@ -1321,16 +1524,29 @@ test('commitLoanRepaymentToFirebase ejecuta .update() puntual sin llamar .set() 
       }),
       database: () => ({
         ref: (path: string) => ({
-          once: async () => ({
-            exists: () => true,
-            val: () => remoteSnapshot,
-          }),
+          once: async () => {
+            onceCalls += 1;
+            return { exists: () => true, val: () => authoritativeRemote };
+          },
           set: async () => {
             setCalls += 1;
           },
-          update: async (patch: Record<string, unknown>) => {
+          update: async () => {
             if (path === RTDB_CONFIG_PATH) touchedConfigPath = true;
-            updateCalls.push({ path, patch });
+            updateCalls += 1;
+          },
+          transaction: async (updater: (current: unknown) => unknown) => {
+            if (path === RTDB_CONFIG_PATH) touchedConfigPath = true;
+            transactionPaths.push(path);
+            const nextVal = updater(authoritativeRemote);
+            assert.notEqual(nextVal, undefined);
+            return {
+              committed: true,
+              snapshot: {
+                exists: () => true,
+                val: () => nextVal,
+              },
+            };
           },
         }),
       }),
@@ -1339,13 +1555,13 @@ test('commitLoanRepaymentToFirebase ejecuta .update() puntual sin llamar .set() 
 
   try {
     const outcome = await commitLoanRepaymentToFirebase({
-      fallbackState: remoteSnapshot,
+      fallbackState: staleLocalSnapshot,
       actorName: 'Jesús César',
       actorRole: 'admin',
       input: {
         concept: 'Devolución capital inventario Q4',
         modality: 'Pago total',
-        amount: 100, // $70 de Reposición + $30 de Reinversión
+        amount: 100, // En authoritativeRemote debe tomar $90 de Reposición + $10 de Reinversión
         source: 'combined',
         paymentMethod: 'Binance USDT',
         note: 'Pago completo sin intereses',
@@ -1355,40 +1571,157 @@ test('commitLoanRepaymentToFirebase ejecuta .update() puntual sin llamar .set() 
 
     assert.equal(outcome.ok, true);
     assert.equal(outcome.source, 'firebase');
+    assert.deepEqual(outcome.updatedPaths, [RTDB_ERP_PATH]);
     assert.equal(setCalls, 0);
+    assert.equal(onceCalls, 0);
+    assert.equal(updateCalls, 0);
     assert.equal(touchedConfigPath, false);
-    assert.equal(updateCalls.length, 1);
-    assert.equal(updateCalls[0].path, RTDB_ERP_PATH);
+    assert.deepEqual(transactionPaths, [RTDB_ERP_PATH]);
 
-    const patch = updateCalls[0].patch;
-    const patchKeys = Object.keys(patch);
+    // Verifica que dedujo sobre el estado vivo del servidor ($320 -> $220; $90 -> $0; $100 -> $90)
+    assert.equal(outcome.state?.cashOnHand, 220);
+    assert.equal(outcome.state?.funds.replacement, 0);
+    assert.equal(outcome.state?.funds.growthReinvestment, 90);
+    assert.equal(outcome.createdRepayment?.montoReposicion, 90);
+    assert.equal(outcome.createdRepayment?.montoReinversion, 10);
 
-    assert.ok(patchKeys.some((k) => k.startsWith('loanRepayments/')));
-    assert.equal(patchKeys.includes('loanRepayments'), false);
-    assert.equal(patch.cashOnHand, 120);
-    assert.equal(patch['funds/replacement'], 0);
-    assert.equal(patch['funds/growthReinvestment'], 50);
-    assert.ok(patchKeys.includes('movements'));
-    assert.ok(patchKeys.includes('sensitiveAuditLogs'));
-
-    // Verifica que NO sobrescriba colecciones o nodos ajenos
-    assert.equal('funds' in patch, false);
-    assert.equal('funds/operatingAndAds' in patch, false);
-    assert.equal('funds/dividendsByPartner' in patch, false);
-    assert.equal('operatingExpenses' in patch, false);
-    assert.equal('sales' in patch, false);
-    assert.equal('customers' in patch, false);
-    assert.equal('receivables' in patch, false);
-    assert.equal('inventory' in patch, false);
-    assert.equal('purchaseBatches' in patch, false);
-    assert.equal('authorizedUsers' in patch, false);
-
-    assert.equal(outcome.createdRepayment?.montoReposicion, 70);
-    assert.equal(outcome.createdRepayment?.montoReinversion, 30);
+    // Verifica que NO altera gastos, 10%, dividendos, ventas ni gastos concurrentes
+    assert.equal(outcome.state?.funds.operatingAndAds, 25);
+    assert.deepEqual(outcome.state?.funds.dividendsByPartner, {
+      Jesús: 20,
+      Josué: 10,
+      Gabriel: 3,
+    });
+    assert.equal(outcome.state?.sales.length, 1);
+    assert.equal(outcome.state?.sales[0]?.id, 'sale-concurrent-1');
+    assert.equal(outcome.state?.operatingExpenses.length, 1);
+    assert.equal(outcome.state?.operatingExpenses[0]?.id, 'exp-concurrent-1');
     assert.equal(
       outcome.state?.sensitiveAuditLogs?.[0]?.actionType,
       'DEVOLUCION_PRESTAMO_CAPITAL',
     );
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  }
+});
+
+test('commitLoanRepaymentToFirebase respeta idempotencia por clientOperationId y rechaza si fondos vivos del servidor son insuficientes', async () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+
+  const base = {
+    ...createInitialState(),
+    cashOnHand: 200,
+    funds: {
+      replacement: 80,
+      commissions: 0,
+      commissionsBySeller: { Jesús: 0, Josué: 0, Gabriel: 0 },
+      operatingAndAds: 10,
+      growthReinvestment: 60,
+      dividendsByPartner: { Jesús: 0, Josué: 0, Gabriel: 0 },
+      reinvestedFromDividendsTotal: 0,
+    },
+    loanRepayments: [
+      {
+        id: 'loan-rep-existing',
+        date: '2026-12-05',
+        createdAt: '2026-12-05T08:00:00.000Z',
+        concept: 'Abono previo',
+        modality: 'Abono parcial' as const,
+        amount: 40,
+        source: 'combined' as const,
+        montoReposicion: 40,
+        montoReinversion: 0,
+        paymentMethod: 'Binance USDT' as const,
+        recordedBy: 'Jesús César',
+        clientOperationId: 'op-loan-dup-1',
+      },
+    ],
+  };
+
+  let remoteServerState = base;
+
+  (globalThis as { window?: unknown }).window = {
+    firebase: {
+      apps: [{}],
+      initializeApp: () => ({}),
+      app: () => ({}),
+      auth: () => ({
+        currentUser: { uid: 'uid-admin', isAnonymous: false },
+      }),
+      database: () => ({
+        ref: () => ({
+          transaction: async (updater: (current: unknown) => unknown) => {
+            const nextVal = updater(remoteServerState);
+            if (nextVal === undefined) {
+              return {
+                committed: false,
+                snapshot: { exists: () => true, val: () => remoteServerState },
+              };
+            }
+            return {
+              committed: true,
+              snapshot: { exists: () => true, val: () => nextVal },
+            };
+          },
+        }),
+      }),
+    },
+  };
+
+  try {
+    // 1. Idempotencia: operación ya registrada en el servidor no vuelve a descontar
+    const dupOutcome = await commitLoanRepaymentToFirebase({
+      fallbackState: createInitialState(),
+      actorName: 'Jesús César',
+      actorRole: 'admin',
+      input: {
+        concept: 'Abono previo',
+        modality: 'Abono parcial',
+        amount: 40,
+        source: 'combined',
+        paymentMethod: 'Binance USDT',
+        clientOperationId: 'op-loan-dup-1',
+      },
+    });
+
+    assert.equal(dupOutcome.ok, true);
+    assert.equal(dupOutcome.source, 'firebase');
+    assert.deepEqual(dupOutcome.updatedPaths, []);
+    assert.equal(dupOutcome.state?.cashOnHand, 200);
+    assert.equal(dupOutcome.createdRepayment?.id, 'loan-rep-existing');
+
+    // 2. Rechazo lógico cuando el servidor tiene fondos insuficientes
+    remoteServerState = {
+      ...base,
+      cashOnHand: 30,
+      funds: {
+        ...base.funds,
+        replacement: 10,
+        growthReinvestment: 10,
+      },
+    };
+
+    const rejectOutcome = await commitLoanRepaymentToFirebase({
+      fallbackState: base,
+      actorName: 'Jesús César',
+      actorRole: 'admin',
+      input: {
+        concept: 'Excede saldo del servidor',
+        modality: 'Pago total',
+        amount: 100,
+        source: 'combined',
+        paymentMethod: 'Binance USDT',
+        clientOperationId: 'op-loan-fail-1',
+      },
+    });
+
+    assert.equal(rejectOutcome.ok, false);
+    assert.equal(rejectOutcome.source, 'rejected');
+    assert.ok(rejectOutcome.error && rejectOutcome.error.length > 0);
   } finally {
     if (originalWindow === undefined) {
       delete (globalThis as { window?: unknown }).window;

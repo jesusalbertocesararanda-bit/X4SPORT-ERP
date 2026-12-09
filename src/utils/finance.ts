@@ -2495,6 +2495,7 @@ export interface AddReceiveBatchLineInput {
   size: JerseySize;
   receivedQuantity: number;
   salePrice?: number;
+  factoryUnitCost?: number;
 }
 
 export interface ReceiveImportBatchInput {
@@ -2514,6 +2515,7 @@ export interface ReceptionAllocationSummary {
   remainingFactoryPool: number;
   addedFactoryUnitCostExact: number;
   addedFactoryUnitCostDisplay: number;
+  addedLineFactoryUnitCostsExact: number[];
   arrivedFactoryCost: number;
   factoryShortageUsd: number;
   shortagePerUnitExact: number;
@@ -2532,8 +2534,15 @@ export function calculateReceptionAllocation(params: {
   actualFreightCost: number;
   existingQuantities: number[];
   addedQuantities?: number[];
+  addedFactoryUnitCosts?: Array<number | undefined>;
 }): ReceptionAllocationSummary {
-  const { batch, actualFreightCost, existingQuantities, addedQuantities = [] } = params;
+  const {
+    batch,
+    actualFreightCost,
+    existingQuantities,
+    addedQuantities = [],
+    addedFactoryUnitCosts = [],
+  } = params;
   let totalExistingUnits = 0;
   let existingArrivedFactoryCostRaw = 0;
 
@@ -2543,35 +2552,72 @@ export function calculateReceptionAllocation(params: {
     existingArrivedFactoryCostRaw += q * item.factoryUnitCost;
   });
 
-  let totalAddedUnits = 0;
-  for (const rawQ of addedQuantities) {
-    totalAddedUnits += Math.max(0, Math.floor(Number(rawQ) || 0));
+  let unpricedAddedUnits = 0;
+  let explicitAddedUnits = 0;
+  let explicitAddedFactoryCostRaw = 0;
+  const addedQtyList: number[] = [];
+  const addedExplicitCostList: number[] = [];
+
+  for (let j = 0; j < addedQuantities.length; j++) {
+    const q = Math.max(0, Math.floor(Number(addedQuantities[j]) || 0));
+    const rawExplicit = Number(addedFactoryUnitCosts[j]);
+    const explicitCost =
+      Number.isFinite(rawExplicit) && rawExplicit > 0
+        ? round2(rawExplicit)
+        : 0;
+    addedQtyList.push(q);
+    addedExplicitCostList.push(explicitCost);
+    if (explicitCost > 0) {
+      explicitAddedUnits += q;
+      explicitAddedFactoryCostRaw += q * explicitCost;
+    } else {
+      unpricedAddedUnits += q;
+    }
   }
 
+  const totalAddedUnits = unpricedAddedUnits + explicitAddedUnits;
   const totalReceivedUnits = totalExistingUnits + totalAddedUnits;
   const existingArrivedFactoryCost = round2(existingArrivedFactoryCostRaw);
   const remainingFactoryPool = round2(
     Math.max(0, batch.totalFactoryCost - existingArrivedFactoryCostRaw),
+  );
+  const poolForUnpriced = round2(
+    Math.max(0, remainingFactoryPool - explicitAddedFactoryCostRaw),
   );
   const batchAvgFactoryCost =
     batch.orderedTotalUnits > 0
       ? batch.totalFactoryCost / batch.orderedTotalUnits
       : 0;
 
-  let addedFactoryUnitCostExact = 0;
-  if (totalAddedUnits > 0 && remainingFactoryPool > 0) {
+  let unpricedAddedFactoryUnitCostExact = 0;
+  if (unpricedAddedUnits > 0 && poolForUnpriced > 0) {
     if (totalReceivedUnits === batch.orderedTotalUnits) {
-      addedFactoryUnitCostExact = round4(remainingFactoryPool / totalAddedUnits);
+      unpricedAddedFactoryUnitCostExact = round4(
+        poolForUnpriced / unpricedAddedUnits,
+      );
     } else {
-      addedFactoryUnitCostExact = round4(
-        Math.min(batchAvgFactoryCost, remainingFactoryPool / totalAddedUnits),
+      unpricedAddedFactoryUnitCostExact = round4(
+        Math.min(batchAvgFactoryCost, poolForUnpriced / unpricedAddedUnits),
       );
     }
   }
+
+  const addedLineFactoryUnitCostsExact = addedQtyList.map((_, j) =>
+    addedExplicitCostList[j] > 0
+      ? addedExplicitCostList[j]
+      : unpricedAddedFactoryUnitCostExact,
+  );
+
+  const addedFactoryUnitCostExact =
+    unpricedAddedUnits === 0 && explicitAddedUnits > 0
+      ? round4(explicitAddedFactoryCostRaw / explicitAddedUnits)
+      : unpricedAddedFactoryUnitCostExact;
   const addedFactoryUnitCostDisplay = round2(addedFactoryUnitCostExact);
 
   const arrivedFactoryCost = round2(
-    existingArrivedFactoryCostRaw + totalAddedUnits * addedFactoryUnitCostExact,
+    existingArrivedFactoryCostRaw +
+      unpricedAddedUnits * unpricedAddedFactoryUnitCostExact +
+      explicitAddedFactoryCostRaw,
   );
   const factoryShortageUsd = round2(
     Math.max(0, batch.totalFactoryCost - arrivedFactoryCost),
@@ -2590,6 +2636,7 @@ export function calculateReceptionAllocation(params: {
     remainingFactoryPool,
     addedFactoryUnitCostExact,
     addedFactoryUnitCostDisplay,
+    addedLineFactoryUnitCostsExact,
     arrivedFactoryCost,
     factoryShortageUsd,
     shortagePerUnitExact,
@@ -3033,6 +3080,7 @@ export function receiveImportBatch(
     size: JerseySize;
     receivedQty: number;
     salePrice?: number;
+    factoryUnitCost?: number;
   }
 
   const resolvedAddedLines: ResolvedAddedReceptionLine[] = [];
@@ -3062,6 +3110,21 @@ export function receiveImportBatch(
       };
     }
 
+    let explicitFactoryCost: number | undefined;
+    if (added.factoryUnitCost !== undefined) {
+      const parsedFactoryCost = round2(Number(added.factoryUnitCost));
+      if (!Number.isFinite(parsedFactoryCost) || parsedFactoryCost < 0) {
+        return {
+          ok: false,
+          error: `El costo de fábrica de la franela agregada #${j + 1} debe ser mayor o igual a $0.00.`,
+          state,
+        };
+      }
+      if (parsedFactoryCost > 0) {
+        explicitFactoryCost = parsedFactoryCost;
+      }
+    }
+
     const effectiveSalePrice =
       typeof added.salePrice === 'number' &&
       Number.isFinite(added.salePrice) &&
@@ -3076,6 +3139,9 @@ export function receiveImportBatch(
       size: cleanSize,
       receivedQty: qty,
       salePrice: effectiveSalePrice,
+      ...(explicitFactoryCost !== undefined
+        ? { factoryUnitCost: explicitFactoryCost }
+        : {}),
     });
   }
 
@@ -3084,6 +3150,7 @@ export function receiveImportBatch(
     actualFreightCost,
     existingQuantities: resolvedExistingLines.map((l) => l.receivedQty),
     addedQuantities: resolvedAddedLines.map((l) => l.receivedQty),
+    addedFactoryUnitCosts: resolvedAddedLines.map((l) => l.factoryUnitCost),
   });
 
   if (allocation.totalReceivedUnits <= 0) {
@@ -3097,7 +3164,7 @@ export function receiveImportBatch(
   const {
     totalReceivedUnits,
     addedFactoryUnitCostExact,
-    addedFactoryUnitCostDisplay,
+    addedLineFactoryUnitCostsExact,
     factoryShortageUsd,
     shortagePerUnitExact,
     freightPerUnitExact,
@@ -3149,10 +3216,12 @@ export function receiveImportBatch(
       effectiveSalePrice,
     } = params;
 
+    const normalizedTeam = team.trim().toLowerCase();
     const normalizedModel = model.trim().toLowerCase();
     const targetCanonicalVer = normalizeVersionDisplay(version);
     const existingIdx = nextInventory.findIndex(
       (item) =>
+        item.team.trim().toLowerCase() === normalizedTeam &&
         item.model.trim().toLowerCase() === normalizedModel &&
         normalizeVersionDisplay(item.version) === targetCanonicalVer &&
         item.size === size,
@@ -3294,11 +3363,14 @@ export function receiveImportBatch(
   for (let j = 0; j < resolvedAddedLines.length; j++) {
     const added = resolvedAddedLines[j];
     const lineIdx = resolvedExistingLines.length + j;
+    const lineFactoryUnitCostExact =
+      addedLineFactoryUnitCostsExact[j] ?? addedFactoryUnitCostExact;
+    const lineFactoryUnitCostDisplay = round2(lineFactoryUnitCostExact);
     const exactLandedUnitCost = round4(
-      addedFactoryUnitCostExact + shortagePerUnitExact + freightPerUnitExact,
+      lineFactoryUnitCostExact + shortagePerUnitExact + freightPerUnitExact,
     );
     const landedUnitCostDisplay = round2(exactLandedUnitCost);
-    const lineFactoryTotal = round2(added.receivedQty * addedFactoryUnitCostExact);
+    const lineFactoryTotal = round2(added.receivedQty * lineFactoryUnitCostExact);
     const lineLandedTotal = round2(added.receivedQty * exactLandedUnitCost);
 
     const skuId = ingestLineIntoInventory({
@@ -3328,7 +3400,7 @@ export function receiveImportBatch(
       quantity: added.receivedQty,
       receivedQuantity: added.receivedQty,
       ...(added.salePrice ? { salePrice: added.salePrice } : {}),
-      factoryUnitCost: addedFactoryUnitCostDisplay,
+      factoryUnitCost: lineFactoryUnitCostDisplay,
       proratedFreightPerUnit: freightPerUnitDisplay,
       landedUnitCost: landedUnitCostDisplay,
       lineFactoryTotal,

@@ -321,7 +321,7 @@ export function VoucherReceiptModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto bg-[#060B16] p-3 sm:p-5 flex justify-center items-start">
+        <div className="flex-1 overflow-y-auto overflow-x-auto bg-[#060B16] p-3 sm:p-5 flex items-start">
           {/* Ticket DOM de exactamente 400px con estilos inline hex puros para html2canvas */}
           <div
             ref={ticketRef}
@@ -330,6 +330,8 @@ export function VoucherReceiptModal({
               width: '400px',
               minWidth: '400px',
               maxWidth: '400px',
+              margin: '0 auto',
+              flexShrink: 0,
               boxSizing: 'border-box',
               backgroundColor: '#ffffff',
               color: '#0f172a',
