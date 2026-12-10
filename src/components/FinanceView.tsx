@@ -265,7 +265,7 @@ export function FinanceView({
     const sectionHeadingMap: Record<NonNullable<FinanceViewProps['activeSection']>, string> = {
       matriz: 'funds-heading',
       gastos: 'petty-cash-heading',
-      socios: 'dividends-heading',
+      socios: 'commissions-payable-heading',
       capital: 'capital-injections-heading',
       caja: 'cash-reconciliation-heading',
       cxc: 'receivables-heading',
@@ -427,6 +427,12 @@ export function FinanceView({
     state.funds.dividendsByPartner.Jesús +
       state.funds.dividendsByPartner.Josué +
       state.funds.dividendsByPartner.Gabriel,
+  );
+
+  const totalPendingCommissions = round2(
+    Math.max(0, state.funds.commissionsBySeller.Jesús ?? 0) +
+      Math.max(0, state.funds.commissionsBySeller.Josué ?? 0) +
+      Math.max(0, state.funds.commissionsBySeller.Gabriel ?? 0),
   );
 
   const selectedFundAvailable = useMemo(() => {
@@ -734,6 +740,7 @@ export function FinanceView({
   };
 
   const openCommissionWithdrawModal = (seller: PartnerName) => {
+    if (!isAdmin) return;
     const available = round2(
       Math.max(0, state.funds.commissionsBySeller[seller] ?? 0),
     );
@@ -750,6 +757,7 @@ export function FinanceView({
 
   const handleCommissionWithdrawSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) return;
     if (!commissionModalSeller || isSavingCommissionWithdraw) return;
     setCommissionModalError(null);
 
@@ -1497,17 +1505,19 @@ export function FinanceView({
                         {formatUSD(sellerCommission)}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      data-testid={`btn-withdraw-commission-${seller}`}
-                      disabled={!canWithdrawCommission}
-                      onClick={() => openCommissionWithdrawModal(seller)}
-                      aria-label={`Retirar comisión de ${seller}`}
-                      className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-600/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-800/60 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-                    >
-                      <Banknote className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      Retirar
-                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        data-testid={`btn-withdraw-commission-${seller}`}
+                        disabled={!canWithdrawCommission}
+                        onClick={() => openCommissionWithdrawModal(seller)}
+                        aria-label={`Retirar comisión de ${seller}`}
+                        className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-600/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-800/60 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                      >
+                        <Banknote className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        Retirar
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -1659,11 +1669,103 @@ export function FinanceView({
       {(showSociosSection || showCxcSection) && (
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {showSociosSection && (
-        <section
-          aria-labelledby="dividends-heading"
-          className={`rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6 ${
+        <div
+          className={`space-y-6 ${
             showCxcSection ? 'lg:col-span-6' : 'lg:col-span-12'
           }`}
+        >
+        <section
+          aria-labelledby="commissions-payable-heading"
+          data-testid="socios-commissions-payable-card"
+          className="rounded-xl border border-amber-500/30 bg-[#0D1526] p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  id="commissions-payable-heading"
+                  className="font-display text-lg font-semibold text-white"
+                >
+                  Comisiones por Pagar ({effectiveMatrixParams.commissionPct}%) · Capa 2
+                </h2>
+                {!isAdmin && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                    Solo Admin
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Acumulado pendiente por ventas cobradas. Cada pago total o parcial descuenta del total pendiente y de caja física.
+              </p>
+            </div>
+            <div className="rounded-xl border border-amber-500/30 bg-[#080E1C] px-4 py-2.5 sm:text-right shrink-0">
+              <span className="block text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                Total acumulado pendiente
+              </span>
+              <span
+                data-testid="socios-commissions-payable-total"
+                className="font-mono-num text-2xl sm:text-3xl font-bold text-amber-300"
+              >
+                {formatUSD(totalPendingCommissions)}
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {PARTNERS.map((seller) => {
+              const sellerCommission = round2(
+                Math.max(0, state.funds.commissionsBySeller[seller] ?? 0),
+              );
+              const canPayCommission =
+                isAdmin &&
+                sellerCommission > 0 &&
+                Boolean(onWithdrawSellerCommission);
+              return (
+                <div
+                  key={`socios-pay-${seller}`}
+                  data-testid={`socios-commission-row-${seller}`}
+                  className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-800 bg-[#080E1C] px-3.5 py-2.5"
+                >
+                  <div className="min-w-0 flex items-center gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-white">{seller}</p>
+                      <p className="text-[11px] text-slate-400">
+                        Comisión {effectiveMatrixParams.commissionPct}% acumulada
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <span
+                      data-testid={`socios-commission-payable-${seller}`}
+                      className="font-mono-num text-base font-bold text-white"
+                    >
+                      {formatUSD(sellerCommission)}
+                    </span>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        data-testid={`btn-pay-commission-${seller}`}
+                        disabled={!canPayCommission}
+                        onClick={() => openCommissionWithdrawModal(seller)}
+                        aria-label={`Pagar comisión de ${seller}`}
+                        className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                      >
+                        <Banknote className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        Pagar Comisión
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section
+          aria-labelledby="dividends-heading"
+          className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6"
         >
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -1767,6 +1869,26 @@ export function FinanceView({
                             <RefreshCcw className="h-3.5 w-3.5" aria-hidden="true" />
                             Reinvertir
                           </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              data-testid={`btn-socios-table-withdraw-commission-${partner}`}
+                              disabled={
+                                round2(
+                                  Math.max(
+                                    0,
+                                    state.funds.commissionsBySeller[partner] ?? 0,
+                                  ),
+                                ) <= 0 || !onWithdrawSellerCommission
+                              }
+                              onClick={() => openCommissionWithdrawModal(partner)}
+                              aria-label={`Retirar comisión de ${partner}`}
+                              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500 hover:text-slate-950 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-800/60 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                            >
+                              <Banknote className="h-3.5 w-3.5" aria-hidden="true" />
+                              Retirar Comisión
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1785,7 +1907,9 @@ export function FinanceView({
                 Total disponible a cobrar por socio (Comisión {effectiveMatrixParams.commissionPct}% + Dividendo {effectiveMatrixParams.dividendsPct}%)
               </p>
               <span className="text-[11px] text-slate-400">
-                Comisiones se retiran en Capa 2 · Dividendos aquí arriba
+                {isAdmin
+                  ? 'Retira Comisiones (Capa 2) directamente o Dividendos (Capa 4b) arriba'
+                  : 'Comisión 4% (Capa 2) y Dividendo 20% (Capa 4b) separados'}
               </span>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -1797,11 +1921,15 @@ export function FinanceView({
                   Math.max(0, state.funds.dividendsByPartner[partner] ?? 0),
                 );
                 const combinedTotal = round2(commBalance + divBalance);
+                const canWithdrawComm =
+                  isAdmin &&
+                  commBalance > 0 &&
+                  Boolean(onWithdrawSellerCommission);
                 return (
                   <div
                     key={`combined-${partner}`}
                     data-testid={`partner-combined-card-${partner}`}
-                    className="rounded-xl border border-slate-800 bg-[#080E1C] p-3 space-y-1.5"
+                    className="rounded-xl border border-slate-800 bg-[#080E1C] p-3 space-y-2"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-white">
@@ -1817,6 +1945,19 @@ export function FinanceView({
                     <p className="font-mono-num text-[11px] text-slate-400 leading-snug">
                       Com. {effectiveMatrixParams.commissionPct}%: {formatUSD(commBalance)} · Div. {effectiveMatrixParams.dividendsPct}%: {formatUSD(divBalance)}
                     </p>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        data-testid={`btn-combined-withdraw-commission-${partner}`}
+                        disabled={!canWithdrawComm}
+                        onClick={() => openCommissionWithdrawModal(partner)}
+                        aria-label={`Retirar comisión de ${partner}`}
+                        className="w-full inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-800/60 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                      >
+                        <Banknote className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        Retirar Comisión
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -1915,6 +2056,7 @@ export function FinanceView({
             </div>
           )}
         </section>
+        </div>
         )}
 
         {showCxcSection && (
@@ -3466,7 +3608,7 @@ export function FinanceView({
       )}
 
       {/* Modal Retiro de Comisiones Venta 4% (Capa 2) */}
-      {commissionModalSeller && (
+      {isAdmin && commissionModalSeller && (
         <div
           role="dialog"
           aria-modal="true"
