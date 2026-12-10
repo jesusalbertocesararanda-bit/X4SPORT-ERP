@@ -2777,38 +2777,101 @@ export function SalesView({
                 >
                   3. Cierre y Facturación
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  Campos con <span className="text-blue-300">*</span> son obligatorios. Datos del cliente son opcionales.
+                <p className="mt-0.5 truncate text-xs text-slate-400">
+                  <span className="text-blue-300">*</span> Obligatorio · Datos del cliente son opcionales.
                 </p>
 
-                <div className="mt-4 space-y-4">
-                  {/* Fecha de Venta (Obligatorio, editable) & Vendedor (Obligatorio) */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="mt-4 space-y-3.5">
+                  {/* Fila 1: Fecha * (botón calendario compacto) & Vendedor * */}
+                  <div className="grid grid-cols-[auto_1fr] gap-3 items-end">
                     <div>
                       <label
                         htmlFor="sale-date"
-                        className="block text-xs font-medium text-slate-300"
+                        className="block text-xs font-medium text-slate-300 mb-1.5"
                       >
-                        Fecha de la venta *
+                        Fecha *
                       </label>
-                      <input
-                        id="sale-date"
-                        data-testid="sale-date"
-                        type="date"
-                        required
-                        value={saleDate}
-                        onChange={(e) => {
-                          setSaleDate(e.target.value);
-                          setFeedback(null);
-                        }}
-                        className="font-mono-num mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                      />
+                      {(() => {
+                        const [, monthPart = '', dayPart = ''] = (
+                          saleDate || ''
+                        ).split('-');
+                        const monthIndex = Number(monthPart) - 1;
+                        const monthLabel =
+                          monthIndex >= 0 && monthIndex < 12
+                            ? [
+                                'ENE',
+                                'FEB',
+                                'MAR',
+                                'ABR',
+                                'MAY',
+                                'JUN',
+                                'JUL',
+                                'AGO',
+                                'SEP',
+                                'OCT',
+                                'NOV',
+                                'DIC',
+                              ][monthIndex]
+                            : '---';
+                        const dayLabel = dayPart
+                          ? dayPart.padStart(2, '0')
+                          : '--';
+                        return (
+                          <div className="relative group w-16 h-[46px]">
+                            <div className="w-full h-full rounded-xl overflow-hidden border border-slate-700/80 bg-[#080E1C] flex flex-col items-center justify-between shadow-sm transition-all group-hover:border-slate-600 group-active:scale-95 group-focus-within:border-blue-500/80">
+                              <div
+                                aria-hidden="true"
+                                className="w-full h-3 bg-blue-600/25 border-b border-slate-700/80 flex items-center justify-center gap-2.5 shrink-0"
+                              >
+                                <span className="w-1 h-1 rounded-full bg-blue-300/70" />
+                                <span className="w-1 h-1 rounded-full bg-blue-300/70" />
+                              </div>
+                              <span
+                                aria-hidden="true"
+                                className="text-[15px] font-bold font-mono-num leading-none text-white mt-0.5"
+                              >
+                                {dayLabel}
+                              </span>
+                              <span
+                                aria-hidden="true"
+                                className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 leading-none mb-1"
+                              >
+                                {monthLabel}
+                              </span>
+                            </div>
+                            <input
+                              id="sale-date"
+                              data-testid="sale-date"
+                              type="date"
+                              required
+                              aria-label="Fecha de la venta"
+                              value={saleDate}
+                              onChange={(e) => {
+                                setSaleDate(e.target.value);
+                                setFeedback(null);
+                              }}
+                              onClick={(e) => {
+                                try {
+                                  (
+                                    e.currentTarget as HTMLInputElement & {
+                                      showPicker?: () => void;
+                                    }
+                                  ).showPicker?.();
+                                } catch {
+                                  // Fallback nativo en navegadores móviles
+                                }
+                              }}
+                              className="absolute inset-0 z-10 w-full h-full opacity-0 cursor-pointer"
+                            />
+                          </div>
+                        );
+                      })()}
                     </div>
 
-                    <div>
+                    <div className="min-w-0">
                       <label
                         htmlFor="sale-seller"
-                        className="block text-xs font-medium text-slate-300"
+                        className="block truncate text-xs font-medium text-slate-300 mb-1.5"
                       >
                         Vendedor *
                       </label>
@@ -2820,7 +2883,7 @@ export function SalesView({
                           setSeller(e.target.value as SellerName);
                           setFeedback(null);
                         }}
-                        className="mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        className="h-[46px] w-full min-w-0 truncate rounded-lg border border-slate-700 bg-[#070D19] pl-2.5 pr-7 py-2 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
                       >
                         {SELLERS.map((s) => (
                           <option key={s} value={s}>
@@ -2831,12 +2894,12 @@ export function SalesView({
                     </div>
                   </div>
 
-                  {/* Condición de Pago & Monto Pagado */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
+                  {/* Fila 2 (50% / 50%): Condición de Pago * & Método de Pago * */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="min-w-0">
                       <label
                         htmlFor="sale-status"
-                        className="block text-xs font-medium text-slate-300"
+                        className="block truncate text-xs font-medium text-slate-300"
                       >
                         Condición de Pago *
                       </label>
@@ -2859,55 +2922,84 @@ export function SalesView({
                           }
                           setFeedback(null);
                         }}
-                        className="mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        className="mt-1.5 min-h-[42px] w-full min-w-0 truncate rounded-lg border border-slate-700 bg-[#070D19] pl-2.5 pr-7 py-2 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
                       >
                         <option value="Cobrado">Contado</option>
                         <option value="Pendiente">Crédito (CxC)</option>
                       </select>
                     </div>
 
-                    <div>
-                      <div className="flex items-center justify-between gap-1">
-                        <label
-                          htmlFor="sale-paid-amount"
-                          className="block text-xs font-medium text-slate-300"
-                        >
-                          Monto pagado (USDT) *
-                        </label>
-                        <span className="font-mono-num text-[11px] text-slate-400">
-                          {paymentStatus === 'Cobrado'
-                            ? '100% Contado'
-                            : 'Abono inicial'}
-                        </span>
-                      </div>
-                      <input
-                        id="sale-paid-amount"
-                        data-testid="sale-paid-amount"
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        max={
-                          paymentStatus === 'Pendiente'
-                            ? Math.max(0, cartTotals.totalAmount - 0.01)
-                            : undefined
-                        }
-                        readOnly={paymentStatus === 'Cobrado'}
-                        value={
-                          paymentStatus === 'Cobrado'
-                            ? cartTotals.totalAmount.toFixed(2)
-                            : paidAmountInput
-                        }
+                    <div className="min-w-0">
+                      <label
+                        htmlFor="sale-payment-method"
+                        className="block truncate text-xs font-medium text-slate-300"
+                      >
+                        Método de Pago *
+                      </label>
+                      <select
+                        id="sale-payment-method"
+                        data-testid="sale-payment-method"
+                        value={paymentMethod}
                         onChange={(e) => {
-                          setPaidAmountInput(e.target.value);
+                          setPaymentMethod(e.target.value as PaymentMethod);
                           setFeedback(null);
                         }}
-                        className={`font-mono-num mt-1.5 w-full min-h-[44px] rounded-lg border px-3 py-2 text-sm focus:outline-none ${
-                          paymentStatus === 'Cobrado'
-                            ? 'border-slate-800 bg-[#080E1C] text-emerald-300 cursor-not-allowed'
-                            : 'border-slate-700 bg-[#070D19] text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500'
-                        }`}
-                      />
+                        className="mt-1.5 min-h-[42px] w-full min-w-0 truncate rounded-lg border border-slate-700 bg-[#070D19] pl-2.5 pr-7 py-2 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      >
+                        {(paymentStatus === 'Pendiente'
+                          ? SINGLE_PAYMENT_METHODS
+                          : ALL_PAYMENT_METHODS
+                        ).map((pm) => (
+                          <option key={pm} value={pm}>
+                            {pm}
+                          </option>
+                        ))}
+                      </select>
                     </div>
+                  </div>
+
+                  {/* Monto pagado (USDT) * a ancho completo */}
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="sale-paid-amount"
+                        className="block truncate text-xs font-medium text-slate-300"
+                      >
+                        Monto pagado (USDT) *
+                      </label>
+                      <span className="shrink-0 font-mono-num text-[11px] text-slate-400">
+                        {paymentStatus === 'Cobrado'
+                          ? '100% Contado'
+                          : 'Abono inicial'}
+                      </span>
+                    </div>
+                    <input
+                      id="sale-paid-amount"
+                      data-testid="sale-paid-amount"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max={
+                        paymentStatus === 'Pendiente'
+                          ? Math.max(0, cartTotals.totalAmount - 0.01)
+                          : undefined
+                      }
+                      readOnly={paymentStatus === 'Cobrado'}
+                      value={
+                        paymentStatus === 'Cobrado'
+                          ? cartTotals.totalAmount.toFixed(2)
+                          : paidAmountInput
+                      }
+                      onChange={(e) => {
+                        setPaidAmountInput(e.target.value);
+                        setFeedback(null);
+                      }}
+                      className={`font-mono-num mt-1.5 w-full min-h-[44px] rounded-lg border px-3 py-2 text-sm focus:outline-none ${
+                        paymentStatus === 'Cobrado'
+                          ? 'border-slate-800 bg-[#080E1C] text-emerald-300 cursor-not-allowed'
+                          : 'border-slate-700 bg-[#070D19] text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500'
+                      }`}
+                    />
                   </div>
 
                   {/* Resumen de Monto Total vs Saldo CxC si es Crédito */}
@@ -2931,35 +3023,6 @@ export function SalesView({
                         </strong>
                       </div>
                     )}
-                  </div>
-
-                  {/* Método de Pago */}
-                  <div>
-                    <label
-                      htmlFor="sale-payment-method"
-                      className="block text-xs font-medium text-slate-300"
-                    >
-                      Método de Pago *
-                    </label>
-                    <select
-                      id="sale-payment-method"
-                      data-testid="sale-payment-method"
-                      value={paymentMethod}
-                      onChange={(e) => {
-                        setPaymentMethod(e.target.value as PaymentMethod);
-                        setFeedback(null);
-                      }}
-                      className="mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                    >
-                      {(paymentStatus === 'Pendiente'
-                        ? SINGLE_PAYMENT_METHODS
-                        : ALL_PAYMENT_METHODS
-                      ).map((pm) => (
-                        <option key={pm} value={pm}>
-                          {pm}
-                        </option>
-                      ))}
-                    </select>
                   </div>
 
                   {paymentMethod === 'Pago Móvil / Bs' && (
