@@ -1923,18 +1923,12 @@ export function SalesView({
                 aria-labelledby="add-item-heading"
                 className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6"
               >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h2
-                    id="add-item-heading"
-                    className="font-display text-lg font-semibold text-white"
-                  >
-                    1. Seleccionar Franela Disponible
-                  </h2>
-                  <span className="font-mono-num text-xs text-slate-400">
-                    {groupedModelCards.length}{' '}
-                    {groupedModelCards.length === 1 ? 'modelo' : 'modelos'}
-                  </span>
-                </div>
+                <h2
+                  id="add-item-heading"
+                  className="font-display text-lg font-semibold text-white"
+                >
+                  1. Seleccionar Franela Disponible
+                </h2>
 
                 {availableSkus.length === 0 ? (
                   <div className="mt-4 rounded-lg border border-slate-800 bg-[#080E1C] p-5 text-sm text-slate-300">
@@ -1966,28 +1960,37 @@ export function SalesView({
                       </div>
                     </div>
 
-                    {/* Botón desplegable compacto "Equipos" (oculto por defecto) */}
+                    {/* Botón desplegable compacto "Equipos" + contador dinámico en la misma fila */}
                     <div className="space-y-2">
-                      <button
-                        type="button"
-                        data-testid="btn-toggle-teams-filter"
-                        aria-expanded={teamsDropdownOpen}
-                        aria-controls="sales-team-filter-panel"
-                        onClick={() => setTeamsDropdownOpen((prev) => !prev)}
-                        className={`inline-flex min-h-[38px] items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-                          selectedTeamFilter !== 'Todos' || teamsDropdownOpen
-                            ? 'border-blue-500/60 bg-blue-600/15 text-blue-200 hover:bg-blue-600/25'
-                            : 'border-slate-700/80 bg-[#080E1C] text-slate-200 hover:border-slate-600 hover:text-white'
-                        }`}
-                      >
-                        <span>Equipos: {selectedTeamFilter}</span>
-                        <ChevronDown
-                          className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
-                            teamsDropdownOpen ? 'rotate-180' : ''
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          data-testid="btn-toggle-teams-filter"
+                          aria-expanded={teamsDropdownOpen}
+                          aria-controls="sales-team-filter-panel"
+                          onClick={() => setTeamsDropdownOpen((prev) => !prev)}
+                          className={`inline-flex min-h-[38px] min-w-0 max-w-full items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                            selectedTeamFilter !== 'Todos' || teamsDropdownOpen
+                              ? 'border-blue-500/60 bg-blue-600/15 text-blue-200 hover:bg-blue-600/25'
+                              : 'border-slate-700/80 bg-[#080E1C] text-slate-200 hover:border-slate-600 hover:text-white'
                           }`}
-                          aria-hidden="true"
-                        />
-                      </button>
+                        >
+                          <span className="truncate">
+                            Equipos: {selectedTeamFilter}
+                          </span>
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+                              teamsDropdownOpen ? 'rotate-180' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                        </button>
+
+                        <span className="shrink-0 whitespace-nowrap font-mono font-mono-num text-xs text-slate-400 tabular-nums">
+                          {groupedModelCards.length}{' '}
+                          {groupedModelCards.length === 1 ? 'modelo' : 'modelos'}
+                        </span>
+                      </div>
 
                       {teamsDropdownOpen && (
                         <div
@@ -2532,22 +2535,12 @@ export function SalesView({
                 aria-labelledby="cart-items-heading"
                 className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6"
               >
-                <div className="flex items-center justify-between gap-4">
-                  <h2
-                    id="cart-items-heading"
-                    className="font-display text-lg font-semibold text-white"
-                  >
-                    2. Ítems de la Venta
-                  </h2>
-                  <span
-                    data-testid="cart-count"
-                    className="font-mono-num text-xs text-slate-300"
-                  >
-                    {cart.length} {cart.length === 1 ? 'línea' : 'líneas'} ·{' '}
-                    {cartTotals.totalUnits}{' '}
-                    {cartTotals.totalUnits === 1 ? 'unidad' : 'unidades'}
-                  </span>
-                </div>
+                <h2
+                  id="cart-items-heading"
+                  className="font-display text-lg font-semibold text-white whitespace-nowrap"
+                >
+                  2. Ítems de la Venta
+                </h2>
 
                 {cart.length === 0 ? (
                   <div className="mt-4 rounded-lg border border-dashed border-slate-700/80 bg-[#080E1C] p-6 text-center">
@@ -2746,11 +2739,14 @@ export function SalesView({
                       ))}
                     </div>
 
-                    <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3.5">
-                      <span className="text-xs font-medium text-slate-400">
-                        Total de la venta ({cartTotals.totalUnits} uds)
+                    <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-800 pt-3.5">
+                      <span className="min-w-0 text-xs font-medium text-slate-400 leading-snug">
+                        Total de la venta ({cart.length}{' '}
+                        {cart.length === 1 ? 'modelo' : 'modelos'} ·{' '}
+                        {cartTotals.totalUnits}{' '}
+                        {cartTotals.totalUnits === 1 ? 'ud' : 'uds'})
                       </span>
-                      <div className="flex items-baseline gap-2">
+                      <div className="flex shrink-0 items-baseline gap-2 tabular-nums">
                         {cartTotals.isComboActive && cartTotals.totalSavingsUsd > 0 && (
                           <span className="font-mono-num text-xs text-slate-500 line-through">
                             {formatUSD(cartTotals.subtotalOriginalUsd)}
@@ -2758,7 +2754,7 @@ export function SalesView({
                         )}
                         <span
                           data-testid="cart-total-amount"
-                          className="font-mono-num text-xl font-bold text-white"
+                          className="font-mono-num text-xl font-bold text-white tabular-nums"
                         >
                           {formatUSD(cartTotals.totalAmount)}
                         </span>

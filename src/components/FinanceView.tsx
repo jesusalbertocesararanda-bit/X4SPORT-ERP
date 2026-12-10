@@ -6,7 +6,6 @@ import {
   Banknote,
   CheckCircle2,
   CreditCard,
-  Download,
   Landmark,
   Lock,
   Plane,
@@ -236,7 +235,6 @@ export function FinanceView({
   onRegisterLoanRepayment,
   onRegisterCapitalInjection,
   onReconcileCash,
-  onResetDemoData,
 }: FinanceViewProps) {
   const isAdmin = isAdminUser(currentUser);
   const operatorName = currentUser?.name?.trim() || 'Jesús César';
@@ -392,8 +390,6 @@ export function FinanceView({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
-  const [confirmReset, setConfirmReset] = useState(false);
-  const [downloadingHtml, setDownloadingHtml] = useState(false);
 
   const totalReceivables = getTotalReceivables(state);
   const totalPendingReceivables = totalReceivables;
@@ -468,54 +464,6 @@ export function FinanceView({
       calculateLoanRepaymentSplit(state.funds, loanSource, parsedLoanAmount),
     [state.funds, loanSource, parsedLoanAmount],
   );
-
-  const handleDownloadStandaloneHtml = async () => {
-    setFeedback(null);
-    if (window.location.protocol === 'file:') {
-      setFeedback({
-        type: 'success',
-        text: 'Ya estás ejecutando el archivo HTML portátil completo de X4SPORT.',
-      });
-      return;
-    }
-
-    setDownloadingHtml(true);
-    try {
-      const response = await fetch('/x4sport-standalone.html', {
-        cache: 'no-store',
-      });
-      if (!response.ok) {
-        throw new Error('No se encontró el paquete HTML autocontenido.');
-      }
-      const htmlText = await response.text();
-      if (!htmlText.toLowerCase().includes('<!doctype html>')) {
-        throw new Error('El archivo generado no tiene formato HTML válido.');
-      }
-      const blob = new Blob([htmlText], { type: 'text/html;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = 'index.html';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setFeedback({
-        type: 'success',
-        text: 'Archivo autocontenido index.html descargado con Firebase Realtime Database integrado, listo para arrastrar a Netlify Drop.',
-      });
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'No se pudo descargar el archivo index.html completo.',
-      });
-    } finally {
-      setDownloadingHtml(false);
-    }
-  };
 
   const formatExpenseSourceLabel = (source: ExpenseSource): string => {
     if (source === 'operatingFund') {
@@ -1211,54 +1159,6 @@ export function FinanceView({
             Fondos acumulados por capa contable, reparto de dividendos entre socios y gestión de cuentas por cobrar.
           </p>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="btn-download-html"
-            disabled={downloadingHtml}
-            onClick={handleDownloadStandaloneHtml}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/15 px-3.5 py-2 text-xs font-semibold text-blue-200 transition-colors hover:bg-blue-600/25 hover:text-white disabled:opacity-60"
-          >
-            <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            {downloadingHtml ? 'Generando index.html...' : 'Descargar index.html (Netlify Drop)'}
-          </button>
-
-          {isAdmin &&
-            (!confirmReset ? (
-              <button
-                type="button"
-                onClick={() => setConfirmReset(true)}
-                className="min-h-[40px] rounded-lg border border-slate-700 bg-[#0D1526] px-3.5 py-2 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white"
-              >
-                Restablecer Datos Iniciales
-              </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onResetDemoData();
-                    setConfirmReset(false);
-                    setFeedback({
-                      type: 'success',
-                      text: 'Saldos oficiales X4SPORT ($135.19 caja, $263.50 CxC, sin ítems de prueba) restablecidos.',
-                    });
-                  }}
-                  className="min-h-[40px] rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-500"
-                >
-                  Confirmar Restablecimiento
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="min-h-[40px] rounded-lg border border-slate-700 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
-                >
-                  Cancelar
-                </button>
-              </div>
-            ))}
-        </div>
       </div>
 
       {feedback && (
@@ -1677,7 +1577,7 @@ export function FinanceView({
         <section
           aria-labelledby="commissions-payable-heading"
           data-testid="socios-commissions-payable-card"
-          className="rounded-xl border border-amber-500/30 bg-[#0D1526] p-5 sm:p-6 space-y-4"
+          className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6 space-y-4"
         >
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
@@ -1699,13 +1599,13 @@ export function FinanceView({
                 Acumulado pendiente por ventas cobradas. Cada pago total o parcial descuenta del total pendiente y de caja física.
               </p>
             </div>
-            <div className="rounded-xl border border-amber-500/30 bg-[#080E1C] px-4 py-2.5 sm:text-right shrink-0">
+            <div className="rounded-xl border border-slate-800 bg-[#080E1C] px-4 py-2.5 sm:text-right shrink-0">
               <span className="block text-[11px] font-medium uppercase tracking-wider text-slate-400">
                 Total acumulado pendiente
               </span>
               <span
                 data-testid="socios-commissions-payable-total"
-                className="font-mono-num text-2xl sm:text-3xl font-bold text-amber-300"
+                className="font-mono-num text-2xl sm:text-3xl font-bold text-emerald-400"
               >
                 {formatUSD(totalPendingCommissions)}
               </span>
@@ -1869,26 +1769,6 @@ export function FinanceView({
                             <RefreshCcw className="h-3.5 w-3.5" aria-hidden="true" />
                             Reinvertir
                           </button>
-                          {isAdmin && (
-                            <button
-                              type="button"
-                              data-testid={`btn-socios-table-withdraw-commission-${partner}`}
-                              disabled={
-                                round2(
-                                  Math.max(
-                                    0,
-                                    state.funds.commissionsBySeller[partner] ?? 0,
-                                  ),
-                                ) <= 0 || !onWithdrawSellerCommission
-                              }
-                              onClick={() => openCommissionWithdrawModal(partner)}
-                              aria-label={`Retirar comisión de ${partner}`}
-                              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500 hover:text-slate-950 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-800/60 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-                            >
-                              <Banknote className="h-3.5 w-3.5" aria-hidden="true" />
-                              Retirar Comisión
-                            </button>
-                          )}
                         </div>
                       </td>
                     </tr>
@@ -1907,9 +1787,7 @@ export function FinanceView({
                 Total disponible a cobrar por socio (Comisión {effectiveMatrixParams.commissionPct}% + Dividendo {effectiveMatrixParams.dividendsPct}%)
               </p>
               <span className="text-[11px] text-slate-400">
-                {isAdmin
-                  ? 'Retira Comisiones (Capa 2) directamente o Dividendos (Capa 4b) arriba'
-                  : 'Comisión 4% (Capa 2) y Dividendo 20% (Capa 4b) separados'}
+                Resumen informativo · Las comisiones se pagan arriba en Comisiones por Pagar ({effectiveMatrixParams.commissionPct}%) y los dividendos en Capa 4b
               </span>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -1921,15 +1799,11 @@ export function FinanceView({
                   Math.max(0, state.funds.dividendsByPartner[partner] ?? 0),
                 );
                 const combinedTotal = round2(commBalance + divBalance);
-                const canWithdrawComm =
-                  isAdmin &&
-                  commBalance > 0 &&
-                  Boolean(onWithdrawSellerCommission);
                 return (
                   <div
                     key={`combined-${partner}`}
                     data-testid={`partner-combined-card-${partner}`}
-                    className="rounded-xl border border-slate-800 bg-[#080E1C] p-3 space-y-2"
+                    className="rounded-xl border border-slate-800 bg-[#080E1C] p-3 space-y-1.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-white">
@@ -1945,19 +1819,6 @@ export function FinanceView({
                     <p className="font-mono-num text-[11px] text-slate-400 leading-snug">
                       Com. {effectiveMatrixParams.commissionPct}%: {formatUSD(commBalance)} · Div. {effectiveMatrixParams.dividendsPct}%: {formatUSD(divBalance)}
                     </p>
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        data-testid={`btn-combined-withdraw-commission-${partner}`}
-                        disabled={!canWithdrawComm}
-                        onClick={() => openCommissionWithdrawModal(partner)}
-                        aria-label={`Retirar comisión de ${partner}`}
-                        className="w-full inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-600 hover:text-white disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-800/60 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-                      >
-                        <Banknote className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        Retirar Comisión
-                      </button>
-                    )}
                   </div>
                 );
               })}
