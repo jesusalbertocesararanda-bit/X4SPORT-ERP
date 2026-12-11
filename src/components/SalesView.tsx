@@ -367,6 +367,248 @@ export function SalesView({
       }
     },
   );
+  const cartSentinelRef = useRef<HTMLDivElement | null>(null);
+  const stickyCartRef = useRef<HTMLDivElement | null>(null);
+  const [isAtTop, setIsAtTop] = useState(true);
+  const [isFloatingExpanded, setIsFloatingExpanded] = useState(false);
+
+  useEffect(() => {
+    if (activeSection !== 'registrar') {
+      setIsAtTop(true);
+      setIsFloatingExpanded(false);
+      return;
+    }
+    if (typeof window === 'undefined') return;
+
+    const hasAncestorScroll = (el: HTMLElement | null): boolean => {
+      let cur = el?.parentElement ?? null;
+      while (cur) {
+        if (cur.scrollTop > 0) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
+    const evaluateStickyPosition = () => {
+      const hasRealScroll =
+        window.scrollY > 0 || hasAncestorScroll(cartSentinelRef.current);
+      if (!hasRealScroll) {
+        setIsAtTop(true);
+        return;
+      }
+
+      const stickyTop = stickyCartRef.current
+        ? parseFloat(window.getComputedStyle(stickyCartRef.current).top) || 0
+        : 0;
+      const sentinelTop =
+        cartSentinelRef.current?.getBoundingClientRect().top ?? 0;
+
+      setIsAtTop((prev) => {
+        if (prev) {
+          return sentinelTop <= stickyTop + 2 ? false : true;
+        }
+        return sentinelTop > stickyTop + 12 ? true : false;
+      });
+    };
+
+    evaluateStickyPosition();
+    window.addEventListener('scroll', evaluateStickyPosition, {
+      passive: true,
+      capture: true,
+    });
+    window.addEventListener('resize', evaluateStickyPosition, {
+      passive: true,
+    });
+
+    return () => {
+      window.removeEventListener('scroll', evaluateStickyPosition, true);
+      window.removeEventListener('resize', evaluateStickyPosition);
+    };
+  }, [activeSection]);
+
+  const dragStartYRef = useRef<number | null>(null);
+  const lastDragDeltaYRef = useRef<number>(0);
+  const [dragOffsetY, setDragOffsetY] = useState<number>(0);
+  const [isDraggingHandle, setIsDraggingHandle] = useState<boolean>(false);
+  const mouseDragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (isAtTop || cart.length === 0) {
+      setIsFloatingExpanded(false);
+    }
+  }, [isAtTop, cart.length]);
+
+  useEffect(() => {
+    if (!isFloatingExpanded) {
+      dragStartYRef.current = null;
+      lastDragDeltaYRef.current = 0;
+      setDragOffsetY(0);
+      setIsDraggingHandle(false);
+      mouseDragCleanupRef.current?.();
+      mouseDragCleanupRef.current = null;
+    }
+  }, [isFloatingExpanded]);
+
+  useEffect(() => {
+    return () => {
+      mouseDragCleanupRef.current?.();
+      mouseDragCleanupRef.current = null;
+    };
+  }, []);
+
+  const startHandleSwipe = (clientY: number) => {
+    dragStartYRef.current = clientY;
+    lastDragDeltaYRef.current = 0;
+    setDragOffsetY(0);
+    setIsDraggingHandle(true);
+  };
+
+  const moveHandleSwipe = (clientY: number) => {
+    if (dragStartYRef.current === null) return;
+    const deltaY = clientY - dragStartYRef.current;
+    lastDragDeltaYRef.current = deltaY;
+
+    if (deltaY <= -24) {
+      dragStartYRef.current = null;
+      lastDragDeltaYRef.current = 0;
+      setIsDraggingHandle(false);
+      setDragOffsetY(0);
+      setIsFloatingExpanded(false);
+      mouseDragCleanupRef.current?.();
+      mouseDragCleanupRef.current = null;
+      return;
+    }
+
+    const clampedOffset = Math.max(-20, Math.min(0, deltaY));
+    setDragOffsetY(clampedOffset);
+  };
+
+  const endHandleSwipe = () => {
+    if (dragStartYRef.current === null) {
+      setIsDraggingHandle(false);
+      setDragOffsetY(0);
+      return;
+    }
+    const finalDeltaY = lastDragDeltaYRef.current;
+    dragStartYRef.current = null;
+    lastDragDeltaYRef.current = 0;
+    setIsDraggingHandle(false);
+    setDragOffsetY(0);
+    if (finalDeltaY < -18) {
+      setIsFloatingExpanded(false);
+    }
+  };
+
+  const cancelHandleSwipe = () => {
+    dragStartYRef.current = null;
+    lastDragDeltaYRef.current = 0;
+    setIsDraggingHandle(false);
+    setDragOffsetY(0);
+  };
+
+  const startMouseHandleSwipe = (startY: number) => {
+    mouseDragCleanupRef.current?.();
+    startHandleSwipe(startY);
+
+    const handleMouseMove = (ev: MouseEvent) => {
+      moveHandleSwipe(ev.clientY);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+      if (mouseDragCleanupRef.current === cleanup) {
+        mouseDragCleanupRef.current = null;
+      }
+    };
+
+    const handleMouseUp = () => {
+      endHandleSwipe();
+      cleanup();
+    };
+
+    mouseDragCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+  };
+
+  const shouldShowCartItems =
+    cart.length > 0 && (isAtTop || isFloatingExpanded);
+  const canToggleFloatingCart = cart.length > 0 && !isAtTop;
+
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const [editingCartLineId, setEditingCartLineId] = useState<string | null>(
+    null,
+  );
+  const [editQtyInput, setEditQtyInput] = useState<string>('1');
+  const [isConfirmingDelete, setIsConfirmingDelete] = useState<boolean>(false);
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchStartPosRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const openCartLineEditModal = (line: CartLine) => {
+    setEditingCartLineId(line.lineId);
+    setEditQtyInput(String(line.quantity));
+    setIsConfirmingDelete(false);
+  };
+
+  const startCartRowLongPress = (
+    line: CartLine,
+    clientX: number,
+    clientY: number,
+  ) => {
+    clearLongPressTimer();
+    touchStartPosRef.current = { x: clientX, y: clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      touchStartPosRef.current = null;
+      openCartLineEditModal(line);
+    }, 520);
+  };
+
+  const editingCartLine = useMemo(
+    () =>
+      editingCartLineId
+        ? cart.find((line) => line.lineId === editingCartLineId) ?? null
+        : null,
+    [cart, editingCartLineId],
+  );
+
+  const editingLineMaxAvailable = useMemo(() => {
+    if (!editingCartLine) return 1;
+    const invItem = state.inventory.find(
+      (item) => item.id === editingCartLine.skuId,
+    );
+    const otherLinesQty = cart.reduce(
+      (sum, l) =>
+        l.skuId === editingCartLine.skuId &&
+        l.lineId !== editingCartLine.lineId
+          ? sum + l.quantity
+          : sum,
+      0,
+    );
+    const rawAvailable = Math.max(
+      0,
+      (invItem?.stock ?? editingCartLine.quantity) - otherLinesQty,
+    );
+    return Math.max(1, rawAvailable);
+  }, [cart, editingCartLine, state.inventory]);
+
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -1236,6 +1478,31 @@ export function SalesView({
     setFeedback(null);
   };
 
+  const handleUpdateCartLineQuantity = (
+    lineId: string,
+    nextQuantity: number,
+  ) => {
+    const clampedQty = Math.max(
+      1,
+      Math.min(editingLineMaxAvailable, Math.floor(nextQuantity)),
+    );
+    setCart((prev) =>
+      prev.map((line) =>
+        line.lineId === lineId
+          ? {
+              ...line,
+              quantity: clampedQty,
+              subtotal: round2(clampedQty * line.unitPrice),
+            }
+          : line,
+      ),
+    );
+    setDraftOpId(createDraftOpId());
+    setFeedback(null);
+    setEditingCartLineId(null);
+    setIsConfirmingDelete(false);
+  };
+
   const mixedAllocatedTotal = useMemo(() => {
     return round2(
       SINGLE_PAYMENT_METHODS.reduce(
@@ -1871,7 +2138,7 @@ export function SalesView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" style={{ overflowAnchor: 'none' }}>
       {activeSection === 'registrar' ? (
         <div className="space-y-5 pb-32 sm:pb-8">
           <div>
@@ -1883,41 +2150,442 @@ export function SalesView({
             </p>
           </div>
 
-          {/* Barra compacta flotante sticky exclusiva de Registrar Venta */}
+          {/* Centinela y barra unificada flotante sticky de Registrar Venta */}
           <div
+            ref={cartSentinelRef}
+            aria-hidden="true"
+            className="h-px w-full pointer-events-none"
+          />
+          <div
+            ref={stickyCartRef}
             data-testid="sales-floating-summary-bar"
-            className="w-full sticky top-[var(--app-header-offset,60px)] sm:top-[68px] transition-[top] duration-300 z-20 flex items-center justify-between gap-2 rounded-xl border border-sky-400/65 bg-slate-800 dark:bg-[#17253f] px-3.5 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_14px_30px_rgba(0,0,0,0.92)]"
+            style={{ overflowAnchor: 'none' }}
+            className={`w-full sticky top-[var(--app-header-offset,60px)] sm:top-[68px] transition-[top] duration-300 z-20 rounded-xl border border-sky-400/65 bg-slate-800 dark:bg-[#17253f] shadow-md dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_14px_30px_rgba(0,0,0,0.92)] ${
+              isAtTop ? 'overflow-hidden' : 'overflow-visible'
+            }`}
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <span
-                data-testid="sales-floating-total"
-                className="font-mono-num text-sm sm:text-base font-extrabold text-white whitespace-nowrap"
-              >
-                {formatUSD(cartTotals.totalAmount)}
-              </span>
-              <span
-                aria-hidden="true"
-                className="h-4 border-l border-slate-500/70"
-              />
-              <span
-                data-testid="sales-floating-units"
-                className="font-mono-num text-xs sm:text-sm font-medium text-slate-200 whitespace-nowrap"
-              >
-                {cartTotals.totalUnits}{' '}
-                {cartTotals.totalUnits === 1 ? 'ud' : 'uds'}
-              </span>
-            </div>
-
-            <span
-              data-testid="sales-floating-payment-badge"
-              className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono-num text-[11px] font-semibold tracking-wide whitespace-nowrap shrink-0 ${
-                paymentStatus === 'Pendiente'
-                  ? 'border-amber-400/70 bg-amber-500/20 text-amber-300'
-                  : 'border-emerald-400/70 bg-emerald-500/20 text-emerald-300'
+            <div
+              role={canToggleFloatingCart ? 'button' : undefined}
+              tabIndex={canToggleFloatingCart ? 0 : undefined}
+              aria-expanded={
+                canToggleFloatingCart ? isFloatingExpanded : undefined
+              }
+              onClick={() => {
+                if (canToggleFloatingCart) {
+                  setIsFloatingExpanded((prev) => !prev);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (
+                  canToggleFloatingCart &&
+                  (e.key === 'Enter' || e.key === ' ')
+                ) {
+                  e.preventDefault();
+                  setIsFloatingExpanded((prev) => !prev);
+                }
+              }}
+              className={`flex items-center justify-between gap-2 px-3 py-2 ${
+                canToggleFloatingCart ? 'cursor-pointer select-none' : ''
               }`}
             >
-              {paymentStatus === 'Pendiente' ? 'CXC' : 'CTD (CONTADO)'}
-            </span>
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  data-testid="sales-floating-total"
+                  className="font-bold font-mono-num text-sm text-white shrink-0 whitespace-nowrap"
+                >
+                  {formatUSD(cartTotals.totalAmount)}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="text-slate-400 text-xs shrink-0 select-none"
+                >
+                  |
+                </span>
+                <span
+                  data-testid="sales-floating-units"
+                  className="text-xs font-mono-num text-slate-200 truncate min-w-0"
+                >
+                  {cart.length} {cart.length === 1 ? 'modelo' : 'modelos'} ·{' '}
+                  {cartTotals.totalUnits}{' '}
+                  {cartTotals.totalUnits === 1 ? 'ud' : 'uds'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span
+                  data-testid="sales-floating-payment-badge"
+                  className={`text-[11px] font-semibold whitespace-nowrap shrink-0 px-2 py-0.5 rounded-full border ${
+                    paymentStatus === 'Pendiente'
+                      ? 'border-amber-400/70 bg-amber-500/20 text-amber-300'
+                      : 'border-emerald-400/70 bg-emerald-500/20 text-emerald-300'
+                  }`}
+                >
+                  {paymentStatus === 'Pendiente' ? 'CxC' : 'Contado'}
+                </span>
+              </div>
+            </div>
+
+            {shouldShowCartItems && (
+              <div
+                data-testid="sales-cart-items-panel"
+                style={
+                  !isAtTop && dragOffsetY < 0
+                    ? { transform: `translateY(${dragOffsetY}px)` }
+                    : undefined
+                }
+                className={
+                  isAtTop
+                    ? 'border-t border-slate-700/80 bg-[#0D1526]'
+                    : `absolute left-0 right-0 top-full mt-1.5 z-30 rounded-xl border border-sky-400/65 bg-[#0D1526] shadow-2xl flex flex-col max-h-[55vh] overflow-hidden ${
+                        isDraggingHandle ? '' : 'transition-transform duration-150'
+                      }`
+                }
+              >
+                <div
+                  className={
+                    isAtTop
+                      ? 'px-3.5 py-3 space-y-3'
+                      : 'flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 space-y-3'
+                  }
+                >
+                {effectiveComboSettings.enabled &&
+                  rawComboEligibility.isComboActive && (
+                    <div
+                      data-testid="sales-player-combo-banner"
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                        overrideNormalRetail
+                          ? 'border-slate-700 bg-[#080E1C] text-slate-300'
+                          : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Sparkles
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            overrideNormalRetail
+                              ? 'text-slate-400'
+                              : 'text-emerald-300'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        {overrideNormalRetail ? (
+                          <span>
+                            Promo {effectiveComboSettings.minPlayerQty}+ Player
+                            pausada (cobrando detal normal)
+                          </span>
+                        ) : (
+                          <span>
+                            <strong className="font-semibold text-emerald-100">
+                              Promo {effectiveComboSettings.minPlayerQty}+
+                              Player (
+                              {formatUSD(
+                                effectiveComboSettings.promoUnitPriceUsd,
+                              )}{' '}
+                              c/u)
+                            </strong>
+                            {cartTotals.totalSavingsUsd > 0 && (
+                              <span className="font-mono-num ml-1.5 text-emerald-300">
+                                · Ahorro: -
+                                {formatUSD(cartTotals.totalSavingsUsd)}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="btn-toggle-player-retail"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOverrideNormalRetail((prev) => !prev);
+                        }}
+                        className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          overrideNormalRetail
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                            : 'border-slate-600 bg-[#070D19] text-slate-200 hover:border-slate-500 hover:text-white'
+                        }`}
+                      >
+                        {overrideNormalRetail
+                          ? 'Aplicar Promo Player'
+                          : 'Cobrar Detal Normal'}
+                      </button>
+                    </div>
+                  )}
+
+                {effectiveComboSettings.enabled &&
+                  !rawComboEligibility.isComboActive &&
+                  rawComboEligibility.totalPlayerUnits > 0 &&
+                  rawComboEligibility.missingForCombo > 0 && (
+                    <div
+                      data-testid="sales-player-combo-hint"
+                      className="flex items-center gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-[11px] text-blue-200"
+                    >
+                      <Sparkles
+                        className="h-3.5 w-3.5 shrink-0 text-blue-300"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Falta(n){' '}
+                        <strong className="font-mono-num text-white">
+                          {rawComboEligibility.missingForCombo}
+                        </strong>{' '}
+                        franela(s) Player para activar{' '}
+                        <strong className="font-mono-num text-blue-100">
+                          {effectiveComboSettings.minPlayerQty}+ Player a{' '}
+                          {formatUSD(effectiveComboSettings.promoUnitPriceUsd)}{' '}
+                          c/u
+                        </strong>
+                        .
+                      </span>
+                    </div>
+                  )}
+
+                <div className="hidden sm:block overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-slate-800 text-xs font-medium text-slate-400">
+                      <tr>
+                        <th scope="col" className="pb-2">
+                          Franela / Talla
+                        </th>
+                        <th scope="col" className="pb-2 text-right">
+                          Cant.
+                        </th>
+                        <th scope="col" className="pb-2 text-right">
+                          Precio Unit.
+                        </th>
+                        <th scope="col" className="pb-2 text-right">
+                          Subtotal
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {effectiveCartLines.map((line) => (
+                        <tr
+                          key={line.lineId}
+                          data-testid={`cart-line-row-${line.lineId}`}
+                          onClick={(e) => e.stopPropagation()}
+                          onContextMenu={(e) => e.preventDefault()}
+                          onTouchStart={(e) => {
+                            e.stopPropagation();
+                            const touch = e.touches[0];
+                            if (touch) {
+                              startCartRowLongPress(
+                                line,
+                                touch.clientX,
+                                touch.clientY,
+                              );
+                            }
+                          }}
+                          onTouchMove={(e) => {
+                            const start = touchStartPosRef.current;
+                            const touch = e.touches[0];
+                            if (!start || !touch) return;
+                            if (
+                              Math.abs(touch.clientX - start.x) > 10 ||
+                              Math.abs(touch.clientY - start.y) > 10
+                            ) {
+                              clearLongPressTimer();
+                            }
+                          }}
+                          onTouchEnd={(e) => {
+                            e.stopPropagation();
+                            clearLongPressTimer();
+                          }}
+                          onTouchCancel={() => clearLongPressTimer()}
+                          onMouseDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            startCartRowLongPress(line, e.clientX, e.clientY);
+                          }}
+                          onMouseUp={(e) => {
+                            e.stopPropagation();
+                            clearLongPressTimer();
+                          }}
+                          onMouseLeave={() => clearLongPressTimer()}
+                          title="Mantén presionado para editar cantidad o eliminar"
+                          className="select-none touch-pan-y active:scale-[0.99] transition-transform cursor-pointer hover:bg-slate-800/35"
+                        >
+                          <td className="py-2.5 pr-3">
+                            <p className="font-medium text-white line-clamp-2">
+                              {line.quantity}× {line.modelLabel}
+                            </p>
+                            <p className="text-xs text-slate-400">
+                              {normalizeVersionDisplay(line.version)} · Talla{' '}
+                              {line.size}
+                              {line.effectiveDiscountLabel ? (
+                                <span className="text-emerald-400">
+                                  {' '}
+                                  · {line.effectiveDiscountLabel}
+                                </span>
+                              ) : null}
+                            </p>
+                          </td>
+                          <td className="py-2.5 text-right font-mono-num font-semibold text-white">
+                            {line.quantity}
+                          </td>
+                          <td className="py-2.5 text-right font-mono-num text-slate-300">
+                            {line.promoApplied && line.lineSavingsUsd > 0 && (
+                              <span className="mr-1.5 text-[11px] text-slate-500 line-through">
+                                {formatUSD(line.originalUnitPrice)}
+                              </span>
+                            )}
+                            <span
+                              className={
+                                line.promoApplied
+                                  ? 'text-emerald-300 font-semibold'
+                                  : ''
+                              }
+                            >
+                              {formatUSD(line.effectiveUnitPrice)}
+                            </span>
+                          </td>
+                          <td className="py-2.5 text-right font-mono-num font-bold text-white">
+                            {formatUSD(line.lineFinalTotal)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="divide-y divide-slate-800/80 sm:hidden">
+                  {effectiveCartLines.map((line) => (
+                    <div
+                      key={line.lineId}
+                      data-testid={`cart-line-row-mobile-${line.lineId}`}
+                      onClick={(e) => e.stopPropagation()}
+                      onContextMenu={(e) => e.preventDefault()}
+                      onTouchStart={(e) => {
+                        e.stopPropagation();
+                        const touch = e.touches[0];
+                        if (touch) {
+                          startCartRowLongPress(
+                            line,
+                            touch.clientX,
+                            touch.clientY,
+                          );
+                        }
+                      }}
+                      onTouchMove={(e) => {
+                        const start = touchStartPosRef.current;
+                        const touch = e.touches[0];
+                        if (!start || !touch) return;
+                        if (
+                          Math.abs(touch.clientX - start.x) > 10 ||
+                          Math.abs(touch.clientY - start.y) > 10
+                        ) {
+                          clearLongPressTimer();
+                        }
+                      }}
+                      onTouchEnd={(e) => {
+                        e.stopPropagation();
+                        clearLongPressTimer();
+                      }}
+                      onTouchCancel={() => clearLongPressTimer()}
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        startCartRowLongPress(line, e.clientX, e.clientY);
+                      }}
+                      onMouseUp={(e) => {
+                        e.stopPropagation();
+                        clearLongPressTimer();
+                      }}
+                      onMouseLeave={() => clearLongPressTimer()}
+                      className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0 select-none touch-pan-y active:scale-[0.99] transition-transform cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-white leading-snug line-clamp-2">
+                          {line.quantity}× {line.modelLabel}
+                        </p>
+                        <p className="text-xs text-slate-400">
+                          {normalizeVersionDisplay(line.version)} · Talla{' '}
+                          {line.size} ·{' '}
+                          {line.promoApplied && line.lineSavingsUsd > 0 && (
+                            <span className="font-mono-num mr-1 text-slate-500 line-through">
+                              {formatUSD(line.originalUnitPrice)}
+                            </span>
+                          )}
+                          <span
+                            className={`font-mono-num ${
+                              line.promoApplied
+                                ? 'text-emerald-300 font-semibold'
+                                : ''
+                            }`}
+                          >
+                            {formatUSD(line.effectiveUnitPrice)} c/u
+                          </span>
+                        </p>
+                      </div>
+                      <span className="font-mono-num text-sm font-bold text-white shrink-0">
+                        {formatUSD(line.lineFinalTotal)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                </div>
+
+                {!isAtTop && isFloatingExpanded && (
+                  <div
+                    data-testid="floating-cart-swipe-handle"
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Desliza hacia arriba para cerrar el detalle del carrito"
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === 'Enter' ||
+                        e.key === ' ' ||
+                        e.key === 'Escape'
+                      ) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsFloatingExpanded(false);
+                        setDragOffsetY(0);
+                      }
+                    }}
+                    onTouchStart={(e) => {
+                      e.stopPropagation();
+                      const touch = e.touches[0];
+                      if (touch) {
+                        startHandleSwipe(touch.clientY);
+                      }
+                    }}
+                    onTouchMove={(e) => {
+                      e.stopPropagation();
+                      const touch = e.touches[0];
+                      if (touch) {
+                        moveHandleSwipe(touch.clientY);
+                      }
+                    }}
+                    onTouchEnd={(e) => {
+                      e.stopPropagation();
+                      endHandleSwipe();
+                    }}
+                    onTouchCancel={(e) => {
+                      e.stopPropagation();
+                      cancelHandleSwipe();
+                    }}
+                    onMouseDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      startMouseHandleSwipe(e.clientY);
+                    }}
+                    className="shrink-0 w-full py-3 flex items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing border-t border-slate-200/70 dark:border-slate-800/80"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`w-12 h-1.5 rounded-full transition-colors ${
+                        dragOffsetY < 0
+                          ? 'bg-blue-500'
+                          : 'bg-slate-400/75 dark:bg-slate-500/85 active:bg-blue-500'
+                      }`}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {calendarAuth &&
@@ -2623,240 +3291,6 @@ export function SalesView({
                   </div>
                 )}
               </section>
-
-              {/* Carrito limpio */}
-              <section
-                aria-labelledby="cart-items-heading"
-                className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6"
-              >
-                <h2
-                  id="cart-items-heading"
-                  className="font-display text-lg font-semibold text-white whitespace-nowrap"
-                >
-                  2. Ítems de la Venta
-                </h2>
-
-                {cart.length === 0 ? (
-                  <div className="mt-4 rounded-lg border border-dashed border-slate-700/80 bg-[#080E1C] p-6 text-center">
-                    <p className="text-sm font-medium text-slate-300">
-                      El carrito está vacío
-                    </p>
-                    <p className="mt-1 text-xs text-slate-400">
-                      Elige una franela y talla arriba, y presiona el botón flotante &ldquo;+ Agregar&rdquo;.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="mt-4 space-y-3">
-                    {effectiveComboSettings.enabled && rawComboEligibility.isComboActive && (
-                      <div
-                        data-testid="sales-player-combo-banner"
-                        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
-                          overrideNormalRetail
-                            ? 'border-slate-700 bg-[#080E1C] text-slate-300'
-                            : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Sparkles
-                            className={`h-3.5 w-3.5 shrink-0 ${
-                              overrideNormalRetail ? 'text-slate-400' : 'text-emerald-300'
-                            }`}
-                            aria-hidden="true"
-                          />
-                          {overrideNormalRetail ? (
-                            <span>
-                              Promo {effectiveComboSettings.minPlayerQty}+ Player pausada (cobrando detal normal)
-                            </span>
-                          ) : (
-                            <span>
-                              <strong className="font-semibold text-emerald-100">
-                                Promo {effectiveComboSettings.minPlayerQty}+ Player ({formatUSD(effectiveComboSettings.promoUnitPriceUsd)} c/u)
-                              </strong>
-                              {cartTotals.totalSavingsUsd > 0 && (
-                                <span className="font-mono-num ml-1.5 text-emerald-300">
-                                  · Ahorro: -{formatUSD(cartTotals.totalSavingsUsd)}
-                                </span>
-                              )}
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          data-testid="btn-toggle-player-retail"
-                          onClick={() => setOverrideNormalRetail((prev) => !prev)}
-                          className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                            overrideNormalRetail
-                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
-                              : 'border-slate-600 bg-[#070D19] text-slate-200 hover:border-slate-500 hover:text-white'
-                          }`}
-                        >
-                          {overrideNormalRetail
-                            ? 'Aplicar Promo Player'
-                            : 'Cobrar Detal Normal'}
-                        </button>
-                      </div>
-                    )}
-
-                    {effectiveComboSettings.enabled &&
-                      !rawComboEligibility.isComboActive &&
-                      rawComboEligibility.totalPlayerUnits > 0 &&
-                      rawComboEligibility.missingForCombo > 0 && (
-                        <div
-                          data-testid="sales-player-combo-hint"
-                          className="flex items-center gap-2 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-[11px] text-blue-200"
-                        >
-                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-blue-300" aria-hidden="true" />
-                          <span>
-                            Falta(n){' '}
-                            <strong className="font-mono-num text-white">
-                              {rawComboEligibility.missingForCombo}
-                            </strong>{' '}
-                            franela(s) Player para activar{' '}
-                            <strong className="font-mono-num text-blue-100">
-                              {effectiveComboSettings.minPlayerQty}+ Player a{' '}
-                              {formatUSD(effectiveComboSettings.promoUnitPriceUsd)} c/u
-                            </strong>
-                            .
-                          </span>
-                        </div>
-                      )}
-
-                    <div className="hidden sm:block overflow-x-auto">
-                      <table className="w-full text-left text-sm">
-                        <thead className="border-b border-slate-800 text-xs font-medium text-slate-400">
-                          <tr>
-                            <th scope="col" className="pb-2.5">
-                              Franela / Talla
-                            </th>
-                            <th scope="col" className="pb-2.5 text-right">
-                              Cant.
-                            </th>
-                            <th scope="col" className="pb-2.5 text-right">
-                              Precio Unit.
-                            </th>
-                            <th scope="col" className="pb-2.5 text-right">
-                              Subtotal
-                            </th>
-                            <th scope="col" className="pb-2.5 text-right">
-                              Acción
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800/70">
-                          {effectiveCartLines.map((line) => (
-                            <tr key={line.lineId}>
-                              <td className="py-3 pr-3">
-                                <p className="font-medium text-white">
-                                  {line.modelLabel}
-                                </p>
-                                <p className="text-xs text-slate-400">
-                                  {normalizeVersionDisplay(line.version)} · Talla{' '}
-                                  {line.size}
-                                  {line.effectiveDiscountLabel ? (
-                                    <span className="text-emerald-400">
-                                      {' '}
-                                      · {line.effectiveDiscountLabel}
-                                    </span>
-                                  ) : null}
-                                </p>
-                              </td>
-                              <td className="py-3 text-right font-mono-num font-semibold text-white">
-                                {line.quantity}
-                              </td>
-                              <td className="py-3 text-right font-mono-num text-slate-300">
-                                {line.promoApplied && line.lineSavingsUsd > 0 && (
-                                  <span className="mr-1.5 text-[11px] text-slate-500 line-through">
-                                    {formatUSD(line.originalUnitPrice)}
-                                  </span>
-                                )}
-                                <span className={line.promoApplied ? 'text-emerald-300 font-semibold' : ''}>
-                                  {formatUSD(line.effectiveUnitPrice)}
-                                </span>
-                              </td>
-                              <td className="py-3 text-right font-mono-num font-bold text-white">
-                                {formatUSD(line.lineFinalTotal)}
-                              </td>
-                              <td className="py-3 pl-3 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveCartLine(line.lineId)}
-                                  aria-label={`Eliminar ${line.modelLabel} ${line.version} talla ${line.size}`}
-                                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-300 transition-colors hover:bg-red-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                  Quitar
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="divide-y divide-slate-800/80 sm:hidden">
-                      {effectiveCartLines.map((line) => (
-                        <div
-                          key={line.lineId}
-                          className="flex items-center justify-between gap-3 py-3"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold text-white">
-                              {line.quantity}x {line.modelLabel}
-                            </p>
-                            <p className="text-xs text-slate-400">
-                              {normalizeVersionDisplay(line.version)} · Talla{' '}
-                              {line.size} ·{' '}
-                              {line.promoApplied && line.lineSavingsUsd > 0 && (
-                                <span className="font-mono-num mr-1 text-slate-500 line-through">
-                                  {formatUSD(line.originalUnitPrice)}
-                                </span>
-                              )}
-                              <span className={`font-mono-num ${line.promoApplied ? 'text-emerald-300 font-semibold' : ''}`}>
-                                {formatUSD(line.effectiveUnitPrice)} c/u
-                              </span>
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2.5 shrink-0">
-                            <span className="font-mono-num text-sm font-bold text-white">
-                              {formatUSD(line.lineFinalTotal)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveCartLine(line.lineId)}
-                              aria-label={`Eliminar ${line.modelLabel} ${line.version} talla ${line.size}`}
-                              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-red-500/30 bg-red-500/10 text-red-300 hover:bg-red-500/20"
-                            >
-                              <Trash2 className="h-4 w-4" aria-hidden="true" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-800 pt-3.5">
-                      <span className="min-w-0 text-xs font-medium text-slate-400 leading-snug">
-                        Total de la venta ({cart.length}{' '}
-                        {cart.length === 1 ? 'modelo' : 'modelos'} ·{' '}
-                        {cartTotals.totalUnits}{' '}
-                        {cartTotals.totalUnits === 1 ? 'ud' : 'uds'})
-                      </span>
-                      <div className="flex shrink-0 items-baseline gap-2 tabular-nums">
-                        {cartTotals.isComboActive && cartTotals.totalSavingsUsd > 0 && (
-                          <span className="font-mono-num text-xs text-slate-500 line-through">
-                            {formatUSD(cartTotals.subtotalOriginalUsd)}
-                          </span>
-                        )}
-                        <span
-                          data-testid="cart-total-amount"
-                          className="font-mono-num text-xl font-bold text-white tabular-nums"
-                        >
-                          {formatUSD(cartTotals.totalAmount)}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </section>
             </div>
 
             {/* Columna Derecha: Cierre de Venta con Campos Obligatorios y Opcionales */}
@@ -2869,7 +3303,7 @@ export function SalesView({
                   id="global-sale-heading"
                   className="font-display text-lg font-semibold text-white"
                 >
-                  3. Cierre y Facturación
+                  2. Cierre y Facturación
                 </h2>
                 <p className="mt-0.5 truncate text-xs text-slate-400">
                   <span className="text-blue-300">*</span> Obligatorio · Datos del cliente son opcionales.
@@ -4826,6 +5260,213 @@ export function SalesView({
         }}
         onCancel={() => setConfirmSaleRequest(null)}
       />
+
+      {/* Modal edición rápida de cantidad o eliminación (activado por long-press en carrito) */}
+      {editingCartLine &&
+        (() => {
+          const trimmedEditQty = editQtyInput.trim();
+          const parsedEditQty = /^\d+$/.test(trimmedEditQty)
+            ? Number(trimmedEditQty)
+            : NaN;
+          const isEditQtyValid =
+            Number.isInteger(parsedEditQty) &&
+            parsedEditQty >= 1 &&
+            parsedEditQty <= editingLineMaxAvailable;
+          const baseNumericQty = Number.isFinite(parsedEditQty)
+            ? parsedEditQty
+            : editingCartLine.quantity;
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="cart-line-edit-modal-title"
+              data-testid="modal-cart-line-edit"
+              onClick={() => {
+                setEditingCartLineId(null);
+                setIsConfirmingDelete(false);
+              }}
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-sm rounded-2xl border border-slate-700/80 bg-[#0D1526] p-5 shadow-2xl space-y-4"
+              >
+                <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                  <div className="min-w-0 space-y-1">
+                    <h3
+                      id="cart-line-edit-modal-title"
+                      className="font-display text-sm font-bold text-white leading-snug"
+                    >
+                      {editingCartLine.modelLabel}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                      <span>
+                        {normalizeVersionDisplay(editingCartLine.version)} ·
+                        Talla {editingCartLine.size}
+                      </span>
+                      <span className="font-mono-num rounded-md border border-slate-700 bg-[#080E1C] px-1.5 py-0.5 text-[11px] font-semibold text-blue-300">
+                        {editingLineMaxAvailable} disp.
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Cerrar"
+                    onClick={() => {
+                      setEditingCartLineId(null);
+                      setIsConfirmingDelete(false);
+                    }}
+                    className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="cart-line-edit-qty"
+                    className="block text-xs font-medium text-slate-300"
+                  >
+                    Cantidad en carrito
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="btn-cart-line-qty-dec"
+                      aria-label="Disminuir cantidad"
+                      disabled={baseNumericQty <= 1}
+                      onClick={() =>
+                        setEditQtyInput(
+                          String(
+                            Math.max(
+                              1,
+                              Math.min(
+                                editingLineMaxAvailable,
+                                baseNumericQty - 1,
+                              ),
+                            ),
+                          ),
+                        )
+                      }
+                      className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-[#080E1C] text-base font-bold text-white hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    >
+                      −
+                    </button>
+                    <input
+                      id="cart-line-edit-qty"
+                      data-testid="input-cart-line-edit-qty"
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={editingLineMaxAvailable}
+                      value={editQtyInput}
+                      onChange={(e) => setEditQtyInput(e.target.value)}
+                      onBlur={() => {
+                        if (!trimmedEditQty || !Number.isFinite(parsedEditQty)) {
+                          setEditQtyInput(String(editingCartLine.quantity));
+                        } else {
+                          setEditQtyInput(
+                            String(
+                              Math.max(
+                                1,
+                                Math.min(
+                                  editingLineMaxAvailable,
+                                  Math.floor(parsedEditQty),
+                                ),
+                              ),
+                            ),
+                          );
+                        }
+                      }}
+                      className="h-[44px] w-full min-w-0 rounded-xl border border-slate-700 bg-[#070D19] px-3 text-center font-mono-num text-base font-bold text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    />
+                    <button
+                      type="button"
+                      data-testid="btn-cart-line-qty-inc"
+                      aria-label="Aumentar cantidad"
+                      disabled={baseNumericQty >= editingLineMaxAvailable}
+                      onClick={() =>
+                        setEditQtyInput(
+                          String(
+                            Math.max(
+                              1,
+                              Math.min(
+                                editingLineMaxAvailable,
+                                baseNumericQty + 1,
+                              ),
+                            ),
+                          ),
+                        )
+                      }
+                      className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-[#080E1C] text-base font-bold text-white hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                {isConfirmingDelete ? (
+                  <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 space-y-3">
+                    <p className="text-xs font-medium text-red-200">
+                      ¿Eliminar este modelo y talla del carrito?
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="btn-cart-line-delete-cancel"
+                        onClick={() => setIsConfirmingDelete(false)}
+                        className="flex-1 min-h-[38px] rounded-lg border border-slate-700 bg-[#080E1C] px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="btn-cart-line-delete-confirm"
+                        onClick={() => {
+                          handleRemoveCartLine(editingCartLine.lineId);
+                          setEditingCartLineId(null);
+                          setIsConfirmingDelete(false);
+                        }}
+                        className="flex-1 min-h-[38px] rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500 transition-colors"
+                      >
+                        Confirmar eliminación
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      data-testid="btn-cart-line-delete-prompt"
+                      aria-label="Eliminar ítem"
+                      onClick={() => setIsConfirmingDelete(true)}
+                      className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-red-500/40 bg-red-500/10 text-red-400 hover:bg-red-500/20 transition-colors"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-cart-line-save-qty"
+                      disabled={!isEditQtyValid}
+                      onClick={() => {
+                        if (isEditQtyValid) {
+                          handleUpdateCartLineQuantity(
+                            editingCartLine.lineId,
+                            parsedEditQty,
+                          );
+                        }
+                      }}
+                      className="flex-1 min-h-[42px] rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    >
+                      Guardar cantidad
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 }
