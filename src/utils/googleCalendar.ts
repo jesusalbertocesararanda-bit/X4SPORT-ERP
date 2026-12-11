@@ -74,12 +74,144 @@ export interface CreateCalendarEventResult {
   error?: string;
 }
 
+export const GOOGLE_CALENDAR_LINKED_KEY = 'x4sport_gcal_linked';
+const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
+
+interface GisTokenResponse {
+  access_token?: string;
+  expires_in?: number | string;
+  error?: string;
+}
+
+interface GisOAuth2Namespace {
+  initTokenClient: (config: {
+    client_id: string;
+    scope: string;
+    hint?: string;
+    callback: (response: GisTokenResponse) => void;
+    error_callback?: (error: unknown) => void;
+  }) => {
+    requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+  };
+}
+
 // Strict in-memory token caching (never stored in localStorage or sessionStorage)
 let cachedAccessToken: string | null = null;
+let cachedTokenExpiresAt = 0;
 let isSigningIn = false;
 let workspaceAppInstance: FirebaseApp | null = null;
 let workspaceAuthInstance: Auth | null = null;
 let googleProviderInstance: GoogleAuthProvider | null = null;
+let silentRefreshPromise: Promise<{
+  accessToken: string;
+  userEmail?: string;
+  userName?: string;
+} | null> | null = null;
+let gisLoadPromise: Promise<GisOAuth2Namespace | null> | null = null;
+
+export function isGoogleCalendarLinked(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      Boolean(window.localStorage) &&
+      window.localStorage.getItem(GOOGLE_CALENDAR_LINKED_KEY) === '1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function markGoogleCalendarLinked(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(GOOGLE_CALENDAR_LINKED_KEY, '1');
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function clearGoogleCalendarLinked(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(GOOGLE_CALENDAR_LINKED_KEY);
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+export function hasValidCalendarAccessToken(): boolean {
+  if (!cachedAccessToken) return false;
+  if (cachedTokenExpiresAt > 0 && Date.now() >= cachedTokenExpiresAt) {
+    cachedAccessToken = null;
+    cachedTokenExpiresAt = 0;
+    return false;
+  }
+  return true;
+}
+
+function getLoadedGisOAuth2(): GisOAuth2Namespace | null {
+  if (typeof window === 'undefined') return null;
+  const g = (
+    window as unknown as {
+      google?: { accounts?: { oauth2?: GisOAuth2Namespace } };
+    }
+  ).google;
+  return g?.accounts?.oauth2 ?? null;
+}
+
+function waitForGisOAuth2(timeoutMs = 3500): Promise<GisOAuth2Namespace | null> {
+  const ready = getLoadedGisOAuth2();
+  if (ready) return Promise.resolve(ready);
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve(null);
+  }
+  if (gisLoadPromise) return gisLoadPromise;
+
+  gisLoadPromise = new Promise<GisOAuth2Namespace | null>((resolve) => {
+    const start = Date.now();
+    let settled = false;
+    let pollTimer = 0;
+
+    const finish = (oauth2: GisOAuth2Namespace | null) => {
+      if (settled) return;
+      settled = true;
+      if (pollTimer) window.clearInterval(pollTimer);
+      if (!oauth2) {
+        gisLoadPromise = null;
+      }
+      resolve(oauth2);
+    };
+
+    try {
+      const existingScript = document.querySelector<HTMLScriptElement>(
+        'script[src*="accounts.google.com/gsi/client"]',
+      );
+      if (!existingScript) {
+        const script = document.createElement('script');
+        script.src = GIS_SCRIPT_SRC;
+        script.async = true;
+        script.defer = true;
+        script.onerror = () => finish(null);
+        document.head?.appendChild(script);
+      }
+
+      pollTimer = window.setInterval(() => {
+        const loaded = getLoadedGisOAuth2();
+        if (loaded) {
+          finish(loaded);
+        } else if (Date.now() - start >= timeoutMs) {
+          finish(null);
+        }
+      }, 100);
+    } catch {
+      finish(null);
+    }
+  });
+
+  return gisLoadPromise;
+}
 
 function getWorkspaceAuth(): { auth: Auth; provider: GoogleAuthProvider } {
   if (!workspaceAppInstance) {
@@ -120,23 +252,27 @@ export function initGoogleCalendarAuth(
       (user: User | null) => {
         try {
           if (user) {
-            if (cachedAccessToken) {
+            if (hasValidCalendarAccessToken() && cachedAccessToken) {
               onAuthSuccess?.(user, cachedAccessToken);
             } else if (!isSigningIn) {
               cachedAccessToken = null;
+              cachedTokenExpiresAt = 0;
               onAuthFailure?.();
             }
           } else {
             cachedAccessToken = null;
+            cachedTokenExpiresAt = 0;
             onAuthFailure?.();
           }
         } catch {
           cachedAccessToken = null;
+          cachedTokenExpiresAt = 0;
           onAuthFailure?.();
         }
       },
       () => {
         cachedAccessToken = null;
+        cachedTokenExpiresAt = 0;
         onAuthFailure?.();
       },
     );
@@ -161,6 +297,8 @@ export async function signInWithGoogleCalendar(): Promise<{
       );
     }
     cachedAccessToken = credential.accessToken;
+    cachedTokenExpiresAt = Date.now() + 55 * 60 * 1000;
+    markGoogleCalendarLinked();
     return {
       user: result.user,
       accessToken: cachedAccessToken,
@@ -172,6 +310,8 @@ export async function signInWithGoogleCalendar(): Promise<{
 
 export async function signOutGoogleCalendar(): Promise<void> {
   cachedAccessToken = null;
+  cachedTokenExpiresAt = 0;
+  clearGoogleCalendarLinked();
   if (typeof window === 'undefined') return;
   try {
     const { auth } = getWorkspaceAuth();
@@ -181,12 +321,113 @@ export async function signOutGoogleCalendar(): Promise<void> {
   }
 }
 
+export async function trySilentGoogleCalendarRefresh(): Promise<{
+  accessToken: string;
+  userEmail?: string;
+  userName?: string;
+} | null> {
+  if (typeof window === 'undefined' || !isGoogleCalendarLinked()) {
+    return null;
+  }
+
+  if (hasValidCalendarAccessToken() && cachedAccessToken) {
+    const currentUser = workspaceAuthInstance?.currentUser;
+    return {
+      accessToken: cachedAccessToken,
+      userEmail: currentUser?.email ?? undefined,
+      userName: currentUser?.displayName ?? undefined,
+    };
+  }
+
+  if (silentRefreshPromise) {
+    return silentRefreshPromise;
+  }
+
+  silentRefreshPromise = (async () => {
+    try {
+      const clientId = (firebaseConfig as { oAuthClientId?: string })
+        .oAuthClientId;
+      if (!clientId) return null;
+
+      const oauth2 = await waitForGisOAuth2();
+      if (!oauth2?.initTokenClient) return null;
+
+      let loginHint: string | undefined;
+      try {
+        loginHint = getWorkspaceAuth().auth.currentUser?.email ?? undefined;
+      } catch {
+        loginHint = undefined;
+      }
+
+      const tokenResult = await new Promise<{
+        accessToken: string;
+        expiresIn: number;
+      } | null>((resolve) => {
+        let settled = false;
+        const finish = (
+          val: { accessToken: string; expiresIn: number } | null,
+        ) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timeoutId);
+          resolve(val);
+        };
+        const timeoutId = window.setTimeout(() => finish(null), 6000);
+
+        try {
+          const tokenClient = oauth2.initTokenClient({
+            client_id: clientId,
+            scope: GOOGLE_CALENDAR_SCOPES.join(' '),
+            ...(loginHint ? { hint: loginHint } : {}),
+            callback: (resp) => {
+              if (resp && !resp.error && resp.access_token) {
+                finish({
+                  accessToken: resp.access_token,
+                  expiresIn: Number(resp.expires_in) || 3600,
+                });
+              } else {
+                finish(null);
+              }
+            },
+            error_callback: () => {
+              finish(null);
+            },
+          });
+          tokenClient.requestAccessToken({ prompt: '' });
+        } catch {
+          finish(null);
+        }
+      });
+
+      if (!tokenResult) return null;
+
+      cachedAccessToken = tokenResult.accessToken;
+      cachedTokenExpiresAt =
+        Date.now() + Math.max(60, tokenResult.expiresIn - 120) * 1000;
+      const currentUser = workspaceAuthInstance?.currentUser;
+      return {
+        accessToken: cachedAccessToken,
+        userEmail: currentUser?.email ?? undefined,
+        userName: currentUser?.displayName ?? undefined,
+      };
+    } catch {
+      return null;
+    } finally {
+      silentRefreshPromise = null;
+    }
+  })();
+
+  return silentRefreshPromise;
+}
+
 export async function getCalendarAccessToken(): Promise<string | null> {
+  if (!hasValidCalendarAccessToken()) return null;
   return cachedAccessToken;
 }
 
 export function clearCachedCalendarAccessToken(): void {
   cachedAccessToken = null;
+  cachedTokenExpiresAt = 0;
 }
 
 export function isValidIsoDate(value?: string): boolean {

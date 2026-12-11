@@ -138,9 +138,12 @@ import {
 } from './utils/finance';
 import {
   clearCachedCalendarAccessToken,
+  hasValidCalendarAccessToken,
   initGoogleCalendarAuth,
+  isGoogleCalendarLinked,
   signInWithGoogleCalendar,
   signOutGoogleCalendar,
+  trySilentGoogleCalendarRefresh,
   type GoogleCalendarAuthState,
 } from './utils/googleCalendar';
 import type {
@@ -697,6 +700,33 @@ export default function App() {
   // Inicializar listener de autenticación de Google Calendar (token solo en memoria)
   useEffect(() => {
     if (isPublicCatalogModeFromLocation()) return;
+    let cancelled = false;
+    let lastSilentAttemptAt = 0;
+
+    const attemptSilentRenew = async () => {
+      if (
+        cancelled ||
+        !isGoogleCalendarLinked() ||
+        hasValidCalendarAccessToken()
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastSilentAttemptAt < 15000) return;
+      lastSilentAttemptAt = now;
+
+      const renewed = await trySilentGoogleCalendarRefresh();
+      if (!cancelled && renewed) {
+        setCalendarAuth({
+          isConnected: true,
+          needsAuth: false,
+          isConnecting: false,
+          userEmail: renewed.userEmail,
+          userName: renewed.userName,
+        });
+      }
+    };
+
     const unsubscribe = initGoogleCalendarAuth(
       (user) => {
         setCalendarAuth({
@@ -717,7 +747,18 @@ export default function App() {
       },
     );
 
+    void attemptSilentRenew();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void attemptSilentRenew();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubscribe();
     };
   }, []);

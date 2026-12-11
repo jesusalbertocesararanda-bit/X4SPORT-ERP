@@ -89,7 +89,6 @@ import {
   downloadJpgDataUrl,
   renderSaleReceiptJpgDataUrl,
 } from '../utils/receiptJpg';
-import { GoogleCalendarBanner } from './GoogleCalendarBanner';
 import { TransactionConfirmModal } from './TransactionConfirmModal';
 import {
   formatConfirmUsdt,
@@ -354,6 +353,19 @@ export function SalesView({
     useState<SaleRecord | null>(null);
   const [lastCreatedSale, setLastCreatedSale] = useState<SaleRecord | null>(
     null,
+  );
+  const [isCalendarBannerHidden, setIsCalendarBannerHidden] = useState<boolean>(
+    () => {
+      try {
+        return (
+          typeof window !== 'undefined' &&
+          Boolean(window.sessionStorage) &&
+          window.sessionStorage.getItem('x4sport_gcal_banner_hidden') === '1'
+        );
+      } catch {
+        return false;
+      }
+    },
   );
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
@@ -1910,15 +1922,93 @@ export function SalesView({
 
           {calendarAuth &&
             onConnectGoogleCalendar &&
-            onDisconnectGoogleCalendar && (
-              <GoogleCalendarBanner
-                variant="compact"
-                authState={calendarAuth}
-                onConnect={onConnectGoogleCalendar}
-                onDisconnect={onDisconnectGoogleCalendar}
-                contextText="Las ventas a crédito o con fecha de entrega se agendan como recordatorio automático en Google Calendar."
-              />
-            )}
+            onDisconnectGoogleCalendar &&
+            (calendarAuth.isConnected ? (
+              <div
+                data-testid="google-calendar-compact-banner"
+                className="flex items-center justify-between gap-2 px-3 py-1.5 min-h-[38px] max-h-[44px] rounded-xl border border-emerald-500/30 bg-emerald-500/10"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Calendar
+                    className="w-3.5 h-3.5 shrink-0 text-emerald-400"
+                    aria-hidden="true"
+                  />
+                  <span className="text-xs font-medium truncate text-slate-200">
+                    {`Google Calendar · ${calendarAuth.userEmail || calendarAuth.userName || 'Activo'}`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="btn-google-signout-compact"
+                  onClick={() => void onDisconnectGoogleCalendar()}
+                  className="shrink-0 text-xs font-medium px-2.5 py-1 rounded-lg border border-slate-700 bg-[#080E1C] text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                >
+                  Desconectar
+                </button>
+              </div>
+            ) : (
+              !isCalendarBannerHidden && (
+                <div className="space-y-1.5">
+                  <div
+                    data-testid="google-calendar-compact-banner"
+                    className="flex items-center justify-between gap-2 px-3 py-1.5 min-h-[38px] max-h-[44px] rounded-xl border border-blue-500/30 bg-blue-500/10"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Calendar
+                        className="w-3.5 h-3.5 shrink-0 text-blue-400"
+                        aria-hidden="true"
+                      />
+                      <span className="text-xs font-medium truncate text-slate-200">
+                        Google Calendar
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="btn-google-signin-compact"
+                        disabled={calendarAuth.isConnecting}
+                        onClick={() => void onConnectGoogleCalendar()}
+                        className="shrink-0 text-xs font-semibold px-2.5 py-1 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-60 transition-colors"
+                      >
+                        {calendarAuth.isConnecting ? 'Conectando...' : 'Conectar'}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Ocultar aviso de calendario"
+                        onClick={() => {
+                          setIsCalendarBannerHidden(true);
+                          try {
+                            if (
+                              typeof window !== 'undefined' &&
+                              window.sessionStorage
+                            ) {
+                              window.sessionStorage.setItem(
+                                'x4sport_gcal_banner_hidden',
+                                '1',
+                              );
+                            }
+                          } catch {
+                            // Ignore storage restrictions
+                          }
+                        }}
+                        className="shrink-0 p-1 rounded-md text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  {calendarAuth.error && (
+                    <p
+                      role="alert"
+                      className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-[11px] text-red-200"
+                    >
+                      {calendarAuth.error}
+                    </p>
+                  )}
+                </div>
+              )
+            ))}
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Columna Izquierda: Tarjetas Minimalistas + Carrito */}
