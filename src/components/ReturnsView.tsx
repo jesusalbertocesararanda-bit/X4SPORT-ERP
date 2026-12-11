@@ -66,6 +66,175 @@ const SINGLE_PAYMENT_METHODS: SinglePaymentMethod[] = [
   'Pago Móvil / Bs',
 ];
 
+const PAYMENT_METHOD_META: Record<
+  SinglePaymentMethod,
+  { badge: string; stripClass: string; subtitle: string }
+> = {
+  'Efectivo ($)': {
+    badge: 'USD',
+    stripClass: 'bg-emerald-500/25',
+    subtitle: 'Dólares en efectivo · Caja física',
+  },
+  'Binance USDT': {
+    badge: 'USDT',
+    stripClass: 'bg-amber-500/25',
+    subtitle: 'Transferencia digital en USDT',
+  },
+  Zelle: {
+    badge: 'ZELLE',
+    stripClass: 'bg-purple-500/25',
+    subtitle: 'Transferencia bancaria USD',
+  },
+  'Pago Móvil / Bs': {
+    badge: 'BS',
+    stripClass: 'bg-red-500/20',
+    subtitle: 'Bolívares calculados a tasa BCV',
+  },
+};
+
+function renderPaymentMethodIcon(method: SinglePaymentMethod) {
+  if (method === 'Efectivo ($)') {
+    return (
+      <svg
+        viewBox="0 0 24 18"
+        className="w-[22px] h-[17px]"
+        aria-hidden="true"
+      >
+        <rect
+          x="3.5"
+          y="1.8"
+          width="18.5"
+          height="11.5"
+          rx="2"
+          fill="#059669"
+        />
+        <rect
+          x="2"
+          y="4.2"
+          width="18.5"
+          height="11.8"
+          rx="2"
+          fill="#10B981"
+          stroke="#047857"
+          strokeWidth="1"
+        />
+        <rect
+          x="4"
+          y="6.2"
+          width="14.5"
+          height="7.8"
+          rx="1"
+          fill="none"
+          stroke="#ECFDF5"
+          strokeOpacity="0.78"
+          strokeWidth="0.9"
+        />
+        <text
+          x="11.25"
+          y="12.6"
+          textAnchor="middle"
+          fontSize="7.6"
+          fontWeight="800"
+          fill="#FFFFFF"
+          fontFamily="ui-sans-serif, system-ui, sans-serif"
+        >
+          $
+        </text>
+      </svg>
+    );
+  }
+  if (method === 'Binance USDT') {
+    return (
+      <svg
+        viewBox="0 0 24 18"
+        className="w-[22px] h-[17px]"
+        aria-hidden="true"
+      >
+        <rect
+          x="3"
+          y="1"
+          width="18"
+          height="16"
+          rx="3.5"
+          fill="#181A20"
+          stroke="#475569"
+          strokeOpacity="0.65"
+          strokeWidth="0.9"
+        />
+        <path
+          d="M12 3.2L15.1 6.3L13.7 7.7L12 6L10.3 7.7L8.9 6.3L12 3.2Z"
+          fill="#F3BA2F"
+        />
+        <path
+          d="M12 14.8L15.1 11.7L13.7 10.3L12 12L10.3 10.3L8.9 11.7L12 14.8Z"
+          fill="#F3BA2F"
+        />
+        <path
+          d="M12 7.3L13.7 9L12 10.7L10.3 9L12 7.3Z"
+          fill="#F3BA2F"
+        />
+        <path
+          d="M7.2 7.6L8.6 9L7.2 10.4L5.8 9L7.2 7.6Z"
+          fill="#F3BA2F"
+        />
+        <path
+          d="M16.8 7.6L18.2 9L16.8 10.4L15.4 9L16.8 7.6Z"
+          fill="#F3BA2F"
+        />
+      </svg>
+    );
+  }
+  if (method === 'Pago Móvil / Bs') {
+    return (
+      <svg
+        viewBox="0 0 24 18"
+        className="w-[22px] h-[17px]"
+        aria-hidden="true"
+      >
+        <rect
+          x="3"
+          y="1"
+          width="18"
+          height="16"
+          rx="3.5"
+          fill="#FFFFFF"
+          stroke="#CBD5E1"
+          strokeWidth="1"
+        />
+        <polygon
+          points="5.5,4.2 8.2,4.2 11.0,13.8 9.0,13.8"
+          fill="#FFCC00"
+        />
+        <polygon
+          points="9.0,4.2 11.7,4.2 12.6,13.8 11.1,13.8"
+          fill="#0055A5"
+        />
+        <polygon
+          points="15.8,4.2 18.5,4.2 14.1,13.8 12.4,13.8"
+          fill="#E30613"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      viewBox="0 0 24 18"
+      className="w-[22px] h-[17px]"
+      aria-hidden="true"
+    >
+      <rect x="3" y="1" width="18" height="16" rx="3.5" fill="#6D1ED4" />
+      <path
+        d="M12 3.3v1.4M12 13.3v1.4M8.6 5.6h6.8l-6.8 6.8h6.8"
+        fill="none"
+        stroke="#FFFFFF"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function createReturnOpId(): string {
   return `ret-op-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -169,6 +338,7 @@ export function ReturnsView({
 
   const [paymentMethod, setPaymentMethod] =
     useState<SinglePaymentMethod>('Efectivo ($)');
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [reason, setReason] = useState<string>('');
   const [customerName, setCustomerName] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -515,6 +685,17 @@ export function ReturnsView({
     }, 0);
     return () => window.clearTimeout(timer);
   }, [editingReplacementSkuId]);
+
+  useEffect(() => {
+    if (!isPaymentModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsPaymentModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isPaymentModalOpen]);
 
   const handleSelectSale = (saleId: string) => {
     setSelectedSaleId(saleId);
@@ -2130,45 +2311,64 @@ export function ReturnsView({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 sm:items-end">
-              <div className="sm:col-span-4">
-                <label
-                  htmlFor="return-payment-method"
-                  className="block text-xs font-medium text-slate-300"
-                >
-                  Vía de cobro / reembolso
-                </label>
-                <select
-                  id="return-payment-method"
-                  value={paymentMethod}
-                  onChange={(e) =>
-                    setPaymentMethod(e.target.value as SinglePaymentMethod)
-                  }
-                  className="mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                >
-                  {SINGLE_PAYMENT_METHODS.map((pm) => (
-                    <option key={pm} value={pm}>
-                      {pm}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-12 sm:items-end">
+              <div className="flex items-end gap-2.5 sm:col-span-9 min-w-0">
+                <div className="shrink-0">
+                  <label
+                    htmlFor="return-payment-method"
+                    className="block text-xs font-medium text-slate-300 mb-1.5"
+                  >
+                    Pago *
+                  </label>
+                  <button
+                    id="return-payment-method"
+                    data-testid="return-payment-method"
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-expanded={isPaymentModalOpen}
+                    aria-label={`Vía de cobro o reembolso: ${paymentMethod}`}
+                    onClick={() => setIsPaymentModalOpen(true)}
+                    className="group w-16 h-[46px] rounded-xl overflow-hidden border border-slate-700/80 bg-[#080E1C] flex flex-col items-center justify-between shadow-sm transition-all hover:border-slate-600 active:scale-95 focus-visible:outline-none focus-visible:border-blue-500/80 focus-visible:ring-1 focus-visible:ring-blue-500"
+                  >
+                    <div
+                      aria-hidden="true"
+                      className={`w-full h-3 border-b border-slate-700/80 flex items-center justify-center shrink-0 ${PAYMENT_METHOD_META[paymentMethod].stripClass}`}
+                    >
+                      <span className="w-4 h-0.5 rounded-full bg-slate-400/60" />
+                    </div>
 
-              <div className="sm:col-span-5">
-                <label
-                  htmlFor="return-reason"
-                  className="block text-xs font-medium text-slate-300"
-                >
-                  Motivo del cambio o devolución
-                </label>
-                <input
-                  id="return-reason"
-                  type="text"
-                  placeholder="Ej. Cambio de talla M a L / Cambio por modelo Player"
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  className="mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
+                    <div
+                      aria-hidden="true"
+                      className="flex items-center justify-center mt-0.5"
+                    >
+                      {renderPaymentMethodIcon(paymentMethod)}
+                    </div>
+
+                    <span
+                      aria-hidden="true"
+                      className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 leading-none mb-1"
+                    >
+                      {PAYMENT_METHOD_META[paymentMethod].badge}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <label
+                    htmlFor="return-reason"
+                    className="block text-xs font-medium text-slate-300 mb-1.5"
+                  >
+                    Motivo del cambio o devolución
+                  </label>
+                  <input
+                    id="return-reason"
+                    type="text"
+                    placeholder="Ej. Cambio de talla M a L / Cambio por modelo Player"
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    className="w-full h-[46px] rounded-xl border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                </div>
               </div>
 
               <div className="sm:col-span-3">
@@ -2176,7 +2376,7 @@ export function ReturnsView({
                   type="submit"
                   data-testid="btn-submit-return"
                   disabled={!isConfirmEnabled}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
                 >
                   {isSubmitting ? (
                     <>
@@ -2393,6 +2593,101 @@ export function ReturnsView({
         brandIdentity={brandIdentity}
         onClose={() => setActiveVoucher(null)}
       />
+
+      {isPaymentModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="return-payment-modal-title"
+          data-testid="modal-return-payment-method"
+          onClick={() => setIsPaymentModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0D1526] p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="min-w-0 space-y-0.5">
+                <h3
+                  id="return-payment-modal-title"
+                  className="font-display text-base font-bold text-slate-900 dark:text-white leading-snug"
+                >
+                  Vía de cobro / reembolso
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Selecciona el método para liquidar la diferencia o reembolso
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Cerrar"
+                onClick={() => setIsPaymentModalOpen(false)}
+                className="shrink-0 rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {SINGLE_PAYMENT_METHODS.map((pm) => {
+                const isSelected = paymentMethod === pm;
+                const meta = PAYMENT_METHOD_META[pm];
+                return (
+                  <button
+                    key={pm}
+                    type="button"
+                    data-testid={`btn-select-return-payment-${meta.badge.toLowerCase()}`}
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      setPaymentMethod(pm);
+                      setFeedback(null);
+                      setIsPaymentModalOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between gap-3 rounded-xl border p-3 text-left transition-all ${
+                      isSelected
+                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-600/15 ring-1 ring-blue-500/40'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#080E1C] hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-9 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0B1222] flex flex-col items-center justify-between shrink-0">
+                        <div
+                          aria-hidden="true"
+                          className={`w-full h-2 border-b border-slate-200 dark:border-slate-700/80 shrink-0 ${meta.stripClass}`}
+                        />
+                        <div className="flex-1 flex items-center justify-center">
+                          {renderPaymentMethodIcon(pm)}
+                        </div>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                          {pm}
+                        </p>
+                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          {meta.subtitle}
+                        </p>
+                      </div>
+                    </div>
+
+                    {isSelected ? (
+                      <CheckCircle2
+                        className="h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0 rounded-full border border-slate-300 dark:border-slate-600"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

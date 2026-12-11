@@ -141,6 +141,7 @@ import {
   hasValidCalendarAccessToken,
   initGoogleCalendarAuth,
   isGoogleCalendarLinked,
+  isPreviewOrSandboxOrigin,
   signInWithGoogleCalendar,
   signOutGoogleCalendar,
   trySilentGoogleCalendarRefresh,
@@ -702,10 +703,12 @@ export default function App() {
     if (isPublicCatalogModeFromLocation()) return;
     let cancelled = false;
     let lastSilentAttemptAt = 0;
+    const isPreviewOrigin = isPreviewOrSandboxOrigin();
 
     const attemptSilentRenew = async () => {
       if (
         cancelled ||
+        isPreviewOrigin ||
         !isGoogleCalendarLinked() ||
         hasValidCalendarAccessToken()
       ) {
@@ -715,15 +718,34 @@ export default function App() {
       if (now - lastSilentAttemptAt < 15000) return;
       lastSilentAttemptAt = now;
 
-      const renewed = await trySilentGoogleCalendarRefresh();
-      if (!cancelled && renewed) {
-        setCalendarAuth({
-          isConnected: true,
-          needsAuth: false,
-          isConnecting: false,
-          userEmail: renewed.userEmail,
-          userName: renewed.userName,
-        });
+      try {
+        const renewed = await trySilentGoogleCalendarRefresh();
+        if (cancelled) return;
+        if (renewed) {
+          setCalendarAuth({
+            isConnected: true,
+            needsAuth: false,
+            isConnecting: false,
+            userEmail: renewed.userEmail,
+            userName: renewed.userName,
+          });
+        } else {
+          setCalendarAuth((prev) => ({
+            isConnected: false,
+            needsAuth: true,
+            isConnecting: false,
+            error: prev.error,
+          }));
+        }
+      } catch {
+        if (!cancelled) {
+          setCalendarAuth((prev) => ({
+            isConnected: false,
+            needsAuth: true,
+            isConnecting: false,
+            error: prev.error,
+          }));
+        }
       }
     };
 
@@ -747,18 +769,24 @@ export default function App() {
       },
     );
 
-    void attemptSilentRenew();
+    if (!isPreviewOrigin) {
+      void attemptSilentRenew();
+    }
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
+      if (!isPreviewOrigin && document.visibilityState === 'visible') {
         void attemptSilentRenew();
       }
     };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if (!isPreviewOrigin) {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
 
     return () => {
       cancelled = true;
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (!isPreviewOrigin) {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
       unsubscribe();
     };
   }, []);

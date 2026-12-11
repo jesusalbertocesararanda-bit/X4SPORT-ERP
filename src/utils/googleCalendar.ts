@@ -141,6 +141,52 @@ export function clearGoogleCalendarLinked(): void {
   }
 }
 
+export function isPreviewOrSandboxOrigin(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.self !== window.top) return true;
+  } catch {
+    return true;
+  }
+  const host = (window.location?.hostname || '').toLowerCase();
+  if (!host) return false;
+  const previewPatterns = [
+    'usercontent.goog',
+    'ai.studio',
+    'aistudio.google.com',
+    'webcontainer',
+    'idx.google',
+    '127.0.0.1',
+    'localhost',
+  ];
+  return previewPatterns.some(
+    (pattern) =>
+      host === pattern ||
+      host.endsWith(`.${pattern}`) ||
+      host.includes(pattern),
+  );
+}
+
+function isOriginMismatchError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err === 'string') {
+    return err.toLowerCase().includes('origin_mismatch');
+  }
+  if (typeof err === 'object') {
+    const record = err as {
+      type?: unknown;
+      message?: unknown;
+      error?: unknown;
+    };
+    const combined = [record.type, record.message, record.error]
+      .filter((value): value is string => typeof value === 'string')
+      .join(' ')
+      .toLowerCase();
+    return combined.includes('origin_mismatch');
+  }
+  return false;
+}
+
 export function hasValidCalendarAccessToken(): boolean {
   if (!cachedAccessToken) return false;
   if (cachedTokenExpiresAt > 0 && Date.now() >= cachedTokenExpiresAt) {
@@ -326,7 +372,11 @@ export async function trySilentGoogleCalendarRefresh(): Promise<{
   userEmail?: string;
   userName?: string;
 } | null> {
-  if (typeof window === 'undefined' || !isGoogleCalendarLinked()) {
+  if (
+    typeof window === 'undefined' ||
+    isPreviewOrSandboxOrigin() ||
+    !isGoogleCalendarLinked()
+  ) {
     return null;
   }
 
@@ -372,7 +422,12 @@ export async function trySilentGoogleCalendarRefresh(): Promise<{
           window.clearTimeout(timeoutId);
           resolve(val);
         };
-        const timeoutId = window.setTimeout(() => finish(null), 6000);
+        const cleanupAndFail = () => {
+          clearCachedCalendarAccessToken();
+          clearGoogleCalendarLinked();
+          finish(null);
+        };
+        const timeoutId = window.setTimeout(cleanupAndFail, 6000);
 
         try {
           const tokenClient = oauth2.initTokenClient({
@@ -386,20 +441,32 @@ export async function trySilentGoogleCalendarRefresh(): Promise<{
                   expiresIn: Number(resp.expires_in) || 3600,
                 });
               } else {
-                finish(null);
+                if (isOriginMismatchError(resp?.error) || resp?.error) {
+                  cleanupAndFail();
+                  return;
+                }
+                cleanupAndFail();
               }
             },
-            error_callback: () => {
-              finish(null);
+            error_callback: (err) => {
+              if (isOriginMismatchError(err)) {
+                cleanupAndFail();
+                return;
+              }
+              cleanupAndFail();
             },
           });
           tokenClient.requestAccessToken({ prompt: '' });
         } catch {
-          finish(null);
+          cleanupAndFail();
         }
       });
 
-      if (!tokenResult) return null;
+      if (!tokenResult) {
+        clearCachedCalendarAccessToken();
+        clearGoogleCalendarLinked();
+        return null;
+      }
 
       cachedAccessToken = tokenResult.accessToken;
       cachedTokenExpiresAt =
@@ -411,6 +478,8 @@ export async function trySilentGoogleCalendarRefresh(): Promise<{
         userName: currentUser?.displayName ?? undefined,
       };
     } catch {
+      clearCachedCalendarAccessToken();
+      clearGoogleCalendarLinked();
       return null;
     } finally {
       silentRefreshPromise = null;

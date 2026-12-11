@@ -178,6 +178,261 @@ const ALL_PAYMENT_METHODS: PaymentMethod[] = [
   'Pago Mixto',
 ];
 
+const SALE_PAYMENT_METHOD_META: Record<
+  PaymentMethod,
+  { badge: string; stripClass: string; subtitle: string }
+> = {
+  'Efectivo ($)': {
+    badge: 'USD',
+    stripClass: 'bg-emerald-500/25',
+    subtitle: 'Dólares en efectivo · Caja física',
+  },
+  'Binance USDT': {
+    badge: 'USDT',
+    stripClass: 'bg-amber-500/25',
+    subtitle: 'Transferencia digital en USDT',
+  },
+  Zelle: {
+    badge: 'ZELLE',
+    stripClass: 'bg-purple-500/25',
+    subtitle: 'Transferencia bancaria USD',
+  },
+  'Pago Móvil / Bs': {
+    badge: 'BS',
+    stripClass: 'bg-red-500/20',
+    subtitle: 'Bolívares calculados a tasa BCV',
+  },
+  'Pago Mixto': {
+    badge: 'MIXTO',
+    stripClass: 'bg-cyan-500/25',
+    subtitle: 'Combinar dos o más métodos de pago',
+  },
+};
+
+function renderSalePaymentMethodIcon(
+  method: PaymentMethod,
+  showInitialPrompt = false,
+) {
+  if (showInitialPrompt) {
+    return (
+      <svg
+        viewBox="0 0 24 18"
+        className="w-[22px] h-[17px]"
+        aria-hidden="true"
+      >
+        <rect
+          x="2"
+          y="2.5"
+          width="20"
+          height="13"
+          rx="2.5"
+          fill="#2563EB"
+          fillOpacity="0.18"
+          stroke="#3B82F6"
+          strokeWidth="1.5"
+        />
+        <path d="M2 6.5h20" stroke="#3B82F6" strokeWidth="1.3" />
+        <rect
+          x="14.5"
+          y="8.8"
+          width="7.5"
+          height="4.4"
+          rx="1.2"
+          fill="#2563EB"
+          stroke="#60A5FA"
+          strokeWidth="0.9"
+        />
+        <circle cx="17" cy="11" r="0.9" fill="#FFFFFF" />
+      </svg>
+    );
+  }
+  if (method === 'Efectivo ($)') {
+    return (
+      <svg
+        viewBox="0 0 24 18"
+        className="w-[22px] h-[17px]"
+        aria-hidden="true"
+      >
+        <rect
+          x="3.5"
+          y="1.8"
+          width="18.5"
+          height="11.5"
+          rx="2"
+          fill="#059669"
+        />
+        <rect
+          x="2"
+          y="4.2"
+          width="18.5"
+          height="11.8"
+          rx="2"
+          fill="#10B981"
+          stroke="#047857"
+          strokeWidth="1"
+        />
+        <rect
+          x="4"
+          y="6.2"
+          width="14.5"
+          height="7.8"
+          rx="1"
+          fill="none"
+          stroke="#ECFDF5"
+          strokeOpacity="0.78"
+          strokeWidth="0.9"
+        />
+        <text
+          x="11.25"
+          y="12.6"
+          textAnchor="middle"
+          fontSize="7.6"
+          fontWeight="800"
+          fill="#FFFFFF"
+          fontFamily="ui-sans-serif, system-ui, sans-serif"
+        >
+          $
+        </text>
+      </svg>
+    );
+  }
+  if (method === 'Binance USDT') {
+    return (
+      <svg
+        viewBox="0 0 24 18"
+        className="w-[22px] h-[17px]"
+        aria-hidden="true"
+      >
+        <rect
+          x="3"
+          y="1"
+          width="18"
+          height="16"
+          rx="3.5"
+          fill="#181A20"
+          stroke="#475569"
+          strokeOpacity="0.65"
+          strokeWidth="0.9"
+        />
+        <path
+          d="M12 3.2L15.1 6.3L13.7 7.7L12 6L10.3 7.7L8.9 6.3L12 3.2Z"
+          fill="#F3BA2F"
+        />
+        <path
+          d="M12 14.8L15.1 11.7L13.7 10.3L12 12L10.3 10.3L8.9 11.7L12 14.8Z"
+          fill="#F3BA2F"
+        />
+        <path
+          d="M12 7.3L13.7 9L12 10.7L10.3 9L12 7.3Z"
+          fill="#F3BA2F"
+        />
+        <path
+          d="M7.2 7.6L8.6 9L7.2 10.4L5.8 9L7.2 7.6Z"
+          fill="#F3BA2F"
+        />
+        <path
+          d="M16.8 7.6L18.2 9L16.8 10.4L15.4 9L16.8 7.6Z"
+          fill="#F3BA2F"
+        />
+      </svg>
+    );
+  }
+  if (method === 'Pago Móvil / Bs') {
+    return (
+      <svg
+        viewBox="0 0 24 18"
+        className="w-[22px] h-[17px]"
+        aria-hidden="true"
+      >
+        <rect
+          x="3"
+          y="1"
+          width="18"
+          height="16"
+          rx="3.5"
+          fill="#FFFFFF"
+          stroke="#CBD5E1"
+          strokeWidth="1"
+        />
+        <polygon
+          points="5.5,4.2 8.2,4.2 11.0,13.8 9.0,13.8"
+          fill="#FFCC00"
+        />
+        <polygon
+          points="9.0,4.2 11.7,4.2 12.6,13.8 11.1,13.8"
+          fill="#0055A5"
+        />
+        <polygon
+          points="15.8,4.2 18.5,4.2 14.1,13.8 12.4,13.8"
+          fill="#E30613"
+        />
+      </svg>
+    );
+  }
+  if (method === 'Zelle') {
+    return (
+      <svg
+        viewBox="0 0 24 18"
+        className="w-[22px] h-[17px]"
+        aria-hidden="true"
+      >
+        <rect x="3" y="1" width="18" height="16" rx="3.5" fill="#6D1ED4" />
+        <path
+          d="M12 3.3v1.4M12 13.3v1.4M8.6 5.6h6.8l-6.8 6.8h6.8"
+          fill="none"
+          stroke="#FFFFFF"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      viewBox="0 0 24 18"
+      className="w-[22px] h-[17px]"
+      aria-hidden="true"
+    >
+      <rect
+        x="2"
+        y="2.2"
+        width="13.5"
+        height="9.6"
+        rx="2"
+        fill="#10B981"
+        stroke="#047857"
+        strokeWidth="0.9"
+      />
+      <text
+        x="7.6"
+        y="9.1"
+        textAnchor="middle"
+        fontSize="6.6"
+        fontWeight="800"
+        fill="#FFFFFF"
+        fontFamily="ui-sans-serif, system-ui, sans-serif"
+      >
+        $
+      </text>
+      <rect
+        x="8.5"
+        y="6.2"
+        width="13.5"
+        height="9.6"
+        rx="2"
+        fill="#181A20"
+        stroke="#F3BA2F"
+        strokeWidth="0.9"
+      />
+      <path
+        d="M15.25 8.6L17.2 11L15.25 13.4L13.3 11Z"
+        fill="#F3BA2F"
+      />
+    </svg>
+  );
+}
+
 const INITIAL_MIXED_SPLITS: Record<SinglePaymentMethod, string> = {
   'Efectivo ($)': '',
   'Binance USDT': '',
@@ -327,6 +582,7 @@ export function SalesView({
     useState<PaymentMethod>('Efectivo ($)');
   const [paymentMethodSelected, setPaymentMethodSelected] =
     useState<boolean>(false);
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [mixedSplits, setMixedSplits] =
     useState<Record<SinglePaymentMethod, string>>(INITIAL_MIXED_SPLITS);
 
@@ -1324,6 +1580,17 @@ export function SalesView({
       window.removeEventListener('orientationchange', syncViewportBounds);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isPaymentModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsPaymentModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isPaymentModalOpen]);
 
   const handleAddToCart = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -3431,304 +3698,52 @@ export function SalesView({
                       {(() => {
                         const showInitialPrompt =
                           cart.length === 0 && !paymentMethodSelected;
+                        const activeMeta = SALE_PAYMENT_METHOD_META[paymentMethod];
                         const paymentBadge = showInitialPrompt
                           ? {
                               label: 'PAGO',
                               stripClass: 'bg-blue-600/25',
                             }
-                          : paymentMethod === 'Efectivo ($)'
-                            ? {
-                                label: 'USD',
-                                stripClass: 'bg-emerald-500/25',
-                              }
-                            : paymentMethod === 'Binance USDT'
-                              ? {
-                                  label: 'USDT',
-                                  stripClass: 'bg-amber-500/25',
-                                }
-                              : paymentMethod === 'Pago Móvil / Bs'
-                                ? {
-                                    label: 'BS',
-                                    stripClass: 'bg-red-500/20',
-                                  }
-                                : paymentMethod === 'Zelle'
-                                  ? {
-                                      label: 'ZELLE',
-                                      stripClass: 'bg-purple-500/25',
-                                    }
-                                  : {
-                                      label: 'MIXTO',
-                                      stripClass: 'bg-cyan-500/25',
-                                    };
+                          : {
+                              label: activeMeta.badge,
+                              stripClass: activeMeta.stripClass,
+                            };
 
                         return (
-                          <div className="relative group w-16 h-[46px]">
-                            <div className="w-full h-full rounded-xl overflow-hidden border border-slate-700/80 bg-[#080E1C] flex flex-col items-center justify-between shadow-sm transition-all group-hover:border-slate-600 group-active:scale-95 group-focus-within:border-blue-500/80">
-                              <div
-                                aria-hidden="true"
-                                className={`w-full h-3 border-b border-slate-700/80 flex items-center justify-center shrink-0 ${paymentBadge.stripClass}`}
-                              >
-                                <span className="w-4 h-0.5 rounded-full bg-slate-400/60" />
-                              </div>
-
-                              <div
-                                aria-hidden="true"
-                                className="flex items-center justify-center mt-0.5"
-                              >
-                                {showInitialPrompt ? (
-                                  <svg
-                                    viewBox="0 0 24 18"
-                                    className="w-[22px] h-[17px]"
-                                    aria-hidden="true"
-                                  >
-                                    <rect
-                                      x="2"
-                                      y="2.5"
-                                      width="20"
-                                      height="13"
-                                      rx="2.5"
-                                      fill="#2563EB"
-                                      fillOpacity="0.18"
-                                      stroke="#3B82F6"
-                                      strokeWidth="1.5"
-                                    />
-                                    <path
-                                      d="M2 6.5h20"
-                                      stroke="#3B82F6"
-                                      strokeWidth="1.3"
-                                    />
-                                    <rect
-                                      x="14.5"
-                                      y="8.8"
-                                      width="7.5"
-                                      height="4.4"
-                                      rx="1.2"
-                                      fill="#2563EB"
-                                      stroke="#60A5FA"
-                                      strokeWidth="0.9"
-                                    />
-                                    <circle
-                                      cx="17"
-                                      cy="11"
-                                      r="0.9"
-                                      fill="#FFFFFF"
-                                    />
-                                  </svg>
-                                ) : paymentMethod === 'Efectivo ($)' ? (
-                                  <svg
-                                    viewBox="0 0 24 18"
-                                    className="w-[22px] h-[17px]"
-                                    aria-hidden="true"
-                                  >
-                                    <rect
-                                      x="3.5"
-                                      y="1.8"
-                                      width="18.5"
-                                      height="11.5"
-                                      rx="2"
-                                      fill="#059669"
-                                    />
-                                    <rect
-                                      x="2"
-                                      y="4.2"
-                                      width="18.5"
-                                      height="11.8"
-                                      rx="2"
-                                      fill="#10B981"
-                                      stroke="#047857"
-                                      strokeWidth="1"
-                                    />
-                                    <rect
-                                      x="4"
-                                      y="6.2"
-                                      width="14.5"
-                                      height="7.8"
-                                      rx="1"
-                                      fill="none"
-                                      stroke="#ECFDF5"
-                                      strokeOpacity="0.78"
-                                      strokeWidth="0.9"
-                                    />
-                                    <text
-                                      x="11.25"
-                                      y="12.6"
-                                      textAnchor="middle"
-                                      fontSize="7.6"
-                                      fontWeight="800"
-                                      fill="#FFFFFF"
-                                      fontFamily="ui-sans-serif, system-ui, sans-serif"
-                                    >
-                                      $
-                                    </text>
-                                  </svg>
-                                ) : paymentMethod === 'Binance USDT' ? (
-                                  <svg
-                                    viewBox="0 0 24 18"
-                                    className="w-[22px] h-[17px]"
-                                    aria-hidden="true"
-                                  >
-                                    <rect
-                                      x="3"
-                                      y="1"
-                                      width="18"
-                                      height="16"
-                                      rx="3.5"
-                                      fill="#181A20"
-                                      stroke="#475569"
-                                      strokeOpacity="0.65"
-                                      strokeWidth="0.9"
-                                    />
-                                    <path
-                                      d="M12 3.2L15.1 6.3L13.7 7.7L12 6L10.3 7.7L8.9 6.3L12 3.2Z"
-                                      fill="#F3BA2F"
-                                    />
-                                    <path
-                                      d="M12 14.8L15.1 11.7L13.7 10.3L12 12L10.3 10.3L8.9 11.7L12 14.8Z"
-                                      fill="#F3BA2F"
-                                    />
-                                    <path
-                                      d="M12 7.3L13.7 9L12 10.7L10.3 9L12 7.3Z"
-                                      fill="#F3BA2F"
-                                    />
-                                    <path
-                                      d="M7.2 7.6L8.6 9L7.2 10.4L5.8 9L7.2 7.6Z"
-                                      fill="#F3BA2F"
-                                    />
-                                    <path
-                                      d="M16.8 7.6L18.2 9L16.8 10.4L15.4 9L16.8 7.6Z"
-                                      fill="#F3BA2F"
-                                    />
-                                  </svg>
-                                ) : paymentMethod === 'Pago Móvil / Bs' ? (
-                                  <svg
-                                    viewBox="0 0 24 18"
-                                    className="w-[22px] h-[17px]"
-                                    aria-hidden="true"
-                                  >
-                                    <rect
-                                      x="3"
-                                      y="1"
-                                      width="18"
-                                      height="16"
-                                      rx="3.5"
-                                      fill="#FFFFFF"
-                                      stroke="#CBD5E1"
-                                      strokeWidth="1"
-                                    />
-                                    <polygon
-                                      points="5.5,4.2 8.2,4.2 11.0,13.8 9.0,13.8"
-                                      fill="#FFCC00"
-                                    />
-                                    <polygon
-                                      points="9.0,4.2 11.7,4.2 12.6,13.8 11.1,13.8"
-                                      fill="#0055A5"
-                                    />
-                                    <polygon
-                                      points="15.8,4.2 18.5,4.2 14.1,13.8 12.4,13.8"
-                                      fill="#E30613"
-                                    />
-                                  </svg>
-                                ) : paymentMethod === 'Zelle' ? (
-                                  <svg
-                                    viewBox="0 0 24 18"
-                                    className="w-[22px] h-[17px]"
-                                    aria-hidden="true"
-                                  >
-                                    <rect
-                                      x="3"
-                                      y="1"
-                                      width="18"
-                                      height="16"
-                                      rx="3.5"
-                                      fill="#6D1ED4"
-                                    />
-                                    <path
-                                      d="M12 3.3v1.4M12 13.3v1.4M8.6 5.6h6.8l-6.8 6.8h6.8"
-                                      fill="none"
-                                      stroke="#FFFFFF"
-                                      strokeWidth="1.7"
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                    />
-                                  </svg>
-                                ) : (
-                                  <svg
-                                    viewBox="0 0 24 18"
-                                    className="w-[22px] h-[17px]"
-                                    aria-hidden="true"
-                                  >
-                                    <rect
-                                      x="2"
-                                      y="2.2"
-                                      width="13.5"
-                                      height="9.6"
-                                      rx="2"
-                                      fill="#10B981"
-                                      stroke="#047857"
-                                      strokeWidth="0.9"
-                                    />
-                                    <text
-                                      x="7.6"
-                                      y="9.1"
-                                      textAnchor="middle"
-                                      fontSize="6.6"
-                                      fontWeight="800"
-                                      fill="#FFFFFF"
-                                      fontFamily="ui-sans-serif, system-ui, sans-serif"
-                                    >
-                                      $
-                                    </text>
-                                    <rect
-                                      x="8.5"
-                                      y="6.2"
-                                      width="13.5"
-                                      height="9.6"
-                                      rx="2"
-                                      fill="#181A20"
-                                      stroke="#F3BA2F"
-                                      strokeWidth="0.9"
-                                    />
-                                    <path
-                                      d="M15.25 8.6L17.2 11L15.25 13.4L13.3 11Z"
-                                      fill="#F3BA2F"
-                                    />
-                                  </svg>
-                                )}
-                              </div>
-
-                              <span
-                                aria-hidden="true"
-                                className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 leading-none mb-1"
-                              >
-                                {paymentBadge.label}
-                              </span>
+                          <button
+                            id="sale-payment-method"
+                            data-testid="sale-payment-method"
+                            type="button"
+                            aria-haspopup="dialog"
+                            aria-expanded={isPaymentModalOpen}
+                            aria-label={`Método de pago: ${paymentMethod}`}
+                            onClick={() => setIsPaymentModalOpen(true)}
+                            className="group w-16 h-[46px] rounded-xl overflow-hidden border border-slate-700/80 bg-[#080E1C] flex flex-col items-center justify-between shadow-sm transition-all hover:border-slate-600 active:scale-95 focus-visible:outline-none focus-visible:border-blue-500/80 focus-visible:ring-1 focus-visible:ring-blue-500"
+                          >
+                            <div
+                              aria-hidden="true"
+                              className={`w-full h-3 border-b border-slate-700/80 flex items-center justify-center shrink-0 ${paymentBadge.stripClass}`}
+                            >
+                              <span className="w-4 h-0.5 rounded-full bg-slate-400/60" />
                             </div>
 
-                            <select
-                              id="sale-payment-method"
-                              data-testid="sale-payment-method"
-                              aria-label="Método de pago"
-                              value={paymentMethod}
-                              onClick={() => setPaymentMethodSelected(true)}
-                              onChange={(e) => {
-                                setPaymentMethod(
-                                  e.target.value as PaymentMethod,
-                                );
-                                setPaymentMethodSelected(true);
-                                setFeedback(null);
-                              }}
-                              className="absolute inset-0 z-10 w-full h-full opacity-0 cursor-pointer"
+                            <div
+                              aria-hidden="true"
+                              className="flex items-center justify-center mt-0.5"
                             >
-                              {(paymentStatus === 'Pendiente'
-                                ? SINGLE_PAYMENT_METHODS
-                                : ALL_PAYMENT_METHODS
-                              ).map((pm) => (
-                                <option key={pm} value={pm}>
-                                  {pm}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
+                              {renderSalePaymentMethodIcon(
+                                paymentMethod,
+                                showInitialPrompt,
+                              )}
+                            </div>
+
+                            <span
+                              aria-hidden="true"
+                              className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 leading-none mb-1"
+                            >
+                              {paymentBadge.label}
+                            </span>
+                          </button>
                         );
                       })()}
                     </div>
@@ -5467,6 +5482,110 @@ export function SalesView({
             </div>
           );
         })()}
+
+      {isPaymentModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sale-payment-modal-title"
+          data-testid="modal-sale-payment-method"
+          onClick={() => setIsPaymentModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md max-h-[85vh] flex flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0D1526] p-5 shadow-2xl gap-4"
+          >
+            <div className="shrink-0 flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="min-w-0 space-y-0.5">
+                <h3
+                  id="sale-payment-modal-title"
+                  className="font-display text-base font-bold text-slate-900 dark:text-white leading-snug"
+                >
+                  Método de pago
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Selecciona cómo cancela el cliente esta venta
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Cerrar"
+                onClick={() => setIsPaymentModalOpen(false)}
+                className="shrink-0 rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto overscroll-contain space-y-2.5 pr-0.5">
+              {ALL_PAYMENT_METHODS.map((pm) => {
+                const isSelected = paymentMethod === pm;
+                const isCreditMixedDisabled =
+                  pm === 'Pago Mixto' && paymentStatus === 'Pendiente';
+                const meta = SALE_PAYMENT_METHOD_META[pm];
+                return (
+                  <button
+                    key={pm}
+                    type="button"
+                    disabled={isCreditMixedDisabled}
+                    data-testid={`btn-select-sale-payment-${meta.badge.toLowerCase()}`}
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      if (isCreditMixedDisabled) return;
+                      setPaymentMethod(pm);
+                      setPaymentMethodSelected(true);
+                      setFeedback(null);
+                      setIsPaymentModalOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between gap-3 rounded-xl border p-3 text-left transition-all ${
+                      isCreditMixedDisabled
+                        ? 'border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#080E1C]/60 opacity-50 cursor-not-allowed'
+                        : isSelected
+                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-600/15 ring-1 ring-blue-500/40'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#080E1C] hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-9 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0B1222] flex flex-col items-center justify-between shrink-0">
+                        <div
+                          aria-hidden="true"
+                          className={`w-full h-2 border-b border-slate-200 dark:border-slate-700/80 shrink-0 ${meta.stripClass}`}
+                        />
+                        <div className="flex-1 flex items-center justify-center">
+                          {renderSalePaymentMethodIcon(pm)}
+                        </div>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                          {pm}
+                        </p>
+                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          {isCreditMixedDisabled
+                            ? 'Disponible únicamente para ventas de Contado'
+                            : meta.subtitle}
+                        </p>
+                      </div>
+                    </div>
+
+                    {isSelected ? (
+                      <CheckCircle2
+                        className="h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0 rounded-full border border-slate-300 dark:border-slate-600"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
