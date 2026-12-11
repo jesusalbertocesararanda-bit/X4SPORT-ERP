@@ -144,6 +144,7 @@ interface CartLine {
   discountLabel?: string;
   unitPrice: number;
   subtotal: number;
+  isManualPrice?: boolean;
 }
 
 interface MinimalModelCardGroup {
@@ -541,6 +542,7 @@ export function SalesView({
     wasMulti: boolean;
   }>({ groupKey: null, wasMulti: false });
   const [unitPrice, setUnitPrice] = useState<string>('0.00');
+  const [multiModelPriceInput, setMultiModelPriceInput] = useState<string>('');
   const [pricingMode, setPricingMode] = useState<PricingAdjustMode>('normal');
   const [discountType, setDiscountType] = useState<'pct' | 'usd'>('usd');
   const [discountAmountInput, setDiscountAmountInput] = useState<string>('');
@@ -798,6 +800,8 @@ export function SalesView({
     null,
   );
   const [editQtyInput, setEditQtyInput] = useState<string>('1');
+  const [editPriceInput, setEditPriceInput] = useState<string>('');
+  const [editInitialPrice, setEditInitialPrice] = useState<number>(0);
   const [isConfirmingDelete, setIsConfirmingDelete] = useState<boolean>(false);
 
   const clearLongPressTimer = () => {
@@ -817,14 +821,24 @@ export function SalesView({
     };
   }, []);
 
-  const openCartLineEditModal = (line: CartLine) => {
+  const openCartLineEditModal = (
+    line: CartLine & { effectiveUnitPrice?: number },
+  ) => {
+    const effectiveCurrentPrice = round2(
+      typeof line.effectiveUnitPrice === 'number' &&
+        Number.isFinite(line.effectiveUnitPrice)
+        ? line.effectiveUnitPrice
+        : line.unitPrice,
+    );
     setEditingCartLineId(line.lineId);
     setEditQtyInput(String(line.quantity));
+    setEditPriceInput(effectiveCurrentPrice.toFixed(2));
+    setEditInitialPrice(effectiveCurrentPrice);
     setIsConfirmingDelete(false);
   };
 
   const startCartRowLongPress = (
-    line: CartLine,
+    line: CartLine & { effectiveUnitPrice?: number },
     clientX: number,
     clientY: number,
   ) => {
@@ -1048,21 +1062,26 @@ export function SalesView({
     if (selectedEntries.length === 0) {
       prevSingleModelRef.current = { groupKey: null, wasMulti: false };
       setUnitPrice('0.00');
+      setMultiModelPriceInput('');
       setPricingMode('normal');
       setDiscountAmountInput('');
       return;
     }
 
     if (isMultiModelSelection) {
-      prevSingleModelRef.current = { groupKey: null, wasMulti: true };
-      if (pricingMode === 'manual') {
-        setPricingMode('normal');
+      if (!prev.wasMulti) {
+        setMultiModelPriceInput('');
+        if (pricingMode === 'manual') {
+          setPricingMode('normal');
+        }
       }
+      prevSingleModelRef.current = { groupKey: null, wasMulti: true };
       return;
     }
 
     if (singleModelPrimarySku && singleModelGroupKey) {
       if (prev.wasMulti) {
+        setMultiModelPriceInput('');
         if (pricingMode === 'wholesale') {
           const res = calculateDiscountedUnitPrice(
             singleModelPrimarySku.salePrice,
@@ -1234,12 +1253,28 @@ export function SalesView({
 
   const effectiveCartLines = useMemo(() => {
     const promoTag = `Promo ${effectiveComboSettings.minPlayerQty}+ Player (${formatUSD(effectiveComboSettings.promoUnitPriceUsd)} c/u)`;
-    return comboEvaluation.pricedItems.map((line) => ({
-      ...line,
-      effectiveDiscountLabel: line.promoApplied
-        ? promoTag
-        : line.discountLabel,
-    }));
+    return comboEvaluation.pricedItems.map((line) => {
+      if (line.isManualPrice) {
+        const manualUnitPrice = round2(Math.max(0, line.unitPrice));
+        const manualTotal = round2(line.quantity * manualUnitPrice);
+        return {
+          ...line,
+          promoApplied: false,
+          originalUnitPrice: manualUnitPrice,
+          effectiveUnitPrice: manualUnitPrice,
+          lineOriginalTotal: manualTotal,
+          lineFinalTotal: manualTotal,
+          lineSavingsUsd: 0,
+          effectiveDiscountLabel: line.discountLabel,
+        };
+      }
+      return {
+        ...line,
+        effectiveDiscountLabel: line.promoApplied
+          ? promoTag
+          : line.discountLabel,
+      };
+    });
   }, [
     comboEvaluation.pricedItems,
     effectiveComboSettings.minPlayerQty,
@@ -1280,16 +1315,22 @@ export function SalesView({
 
   const cartTotals = useMemo(() => {
     let totalUnits = 0;
+    let totalAmountRaw = 0;
+    let subtotalOriginalRaw = 0;
+    let totalSavingsRaw = 0;
 
     for (const line of effectiveCartLines) {
       totalUnits += line.quantity;
+      totalAmountRaw += line.lineFinalTotal;
+      subtotalOriginalRaw += line.lineOriginalTotal;
+      totalSavingsRaw += line.lineSavingsUsd;
     }
 
     return {
       totalUnits,
-      totalAmount: comboEvaluation.subtotalFinalUsd,
-      subtotalOriginalUsd: comboEvaluation.subtotalOriginalUsd,
-      totalSavingsUsd: comboEvaluation.totalSavingsUsd,
+      totalAmount: round2(totalAmountRaw),
+      subtotalOriginalUsd: round2(subtotalOriginalRaw),
+      totalSavingsUsd: round2(totalSavingsRaw),
       isComboActive: comboEvaluation.isComboActive,
       totalPlayerUnits: comboEvaluation.totalPlayerUnits,
       missingForCombo: comboEvaluation.missingForCombo,
@@ -1446,7 +1487,7 @@ export function SalesView({
 
   const resolveEntryPricing = (
     sku: InventoryItem,
-  ): { unitPrice: number; discountLabel?: string } => {
+  ): { unitPrice: number; discountLabel?: string; isManualPrice?: boolean } => {
     if (!isMultiModelSelection && singleModelPrimarySku) {
       const parsedManual = round2(Number(unitPrice) || 0);
       if (pricingMode === 'wholesale') {
@@ -1484,6 +1525,7 @@ export function SalesView({
           unitPrice: effectivePrice,
           discountLabel:
             diff > 0 ? `Precio especial (-${formatUSD(diff)})` : undefined,
+          isManualPrice: Math.abs(effectivePrice - sku.salePrice) > 0.001,
         };
       }
       return {
@@ -1491,26 +1533,62 @@ export function SalesView({
       };
     }
 
-    // Selección simultánea de 2 o más modelos: cada modelo mantiene su precio lista base
+    // Selección simultánea de 2 o más modelos: usa precio global si el usuario escribió uno >= 0,
+    // o el precio de lista base individual de cada modelo si la casilla está vacía.
+    const trimmedGlobal = multiModelPriceInput.trim();
+    const parsedGlobalRaw = trimmedGlobal !== '' ? Number(trimmedGlobal) : NaN;
+    const hasGlobalPrice =
+      trimmedGlobal !== '' &&
+      Number.isFinite(parsedGlobalRaw) &&
+      parsedGlobalRaw >= 0;
+    const basePrice = hasGlobalPrice ? round2(parsedGlobalRaw) : sku.salePrice;
+
     if (pricingMode === 'wholesale') {
-      const res = calculateDiscountedUnitPrice(sku.salePrice, 'wholesale');
+      if (basePrice <= 0) {
+        return {
+          unitPrice: 0,
+          discountLabel: `Al Mayor (-${WHOLESALE_DISCOUNT_PCT}%)`,
+          isManualPrice: hasGlobalPrice,
+        };
+      }
+      const res = calculateDiscountedUnitPrice(basePrice, 'wholesale');
       return {
         unitPrice: res.unitPrice,
         discountLabel: `Al Mayor (-${WHOLESALE_DISCOUNT_PCT}%)`,
+        isManualPrice:
+          hasGlobalPrice && Math.abs(res.unitPrice - sku.salePrice) > 0.001,
       };
     }
     if (pricingMode === 'discount_pct' || pricingMode === 'discount_usd') {
+      if (basePrice <= 0) {
+        return {
+          unitPrice: 0,
+          isManualPrice: hasGlobalPrice,
+        };
+      }
       const res = calculateDiscountedUnitPrice(
-        sku.salePrice,
+        basePrice,
         pricingMode,
         Number(discountAmountInput) || 0,
       );
       return {
         unitPrice: res.unitPrice,
         discountLabel: res.discountLabel,
+        isManualPrice:
+          hasGlobalPrice && Math.abs(res.unitPrice - sku.salePrice) > 0.001,
       };
     }
-    return { unitPrice: round2(sku.salePrice) };
+    if (hasGlobalPrice) {
+      const diff = round2(sku.salePrice - basePrice);
+      const differsFromList = Math.abs(basePrice - sku.salePrice) > 0.001;
+      return {
+        unitPrice: basePrice,
+        discountLabel:
+          diff > 0 ? `Precio especial (-${formatUSD(diff)})` : undefined,
+        isManualPrice: differsFromList,
+      };
+    }
+    return { unitPrice: round2(sku.salePrice), isManualPrice: false };
   };
 
   const currentDiscountLabel = useMemo(() => {
@@ -1617,6 +1695,7 @@ export function SalesView({
       quantity: number;
       unitPrice: number;
       discountLabel?: string;
+      isManualPrice?: boolean;
     }> = [];
     const liveAdjustNotices: string[] = [];
 
@@ -1655,6 +1734,7 @@ export function SalesView({
         quantity: finalQty,
         unitPrice: priced.unitPrice,
         discountLabel: priced.discountLabel,
+        isManualPrice: priced.isManualPrice,
       });
     }
 
@@ -1666,6 +1746,7 @@ export function SalesView({
       setSelectedQtyBySku({});
       setEditingSkuId(null);
       setUnitPrice('0.00');
+      setMultiModelPriceInput('');
       setPricingMode('normal');
       setDiscountAmountInput('');
       setLastCreatedSale(null);
@@ -1685,7 +1766,8 @@ export function SalesView({
           (line) =>
             line.skuId === entry.sku.id &&
             line.unitPrice === entry.unitPrice &&
-            line.discountLabel === entry.discountLabel,
+            line.discountLabel === entry.discountLabel &&
+            Boolean(line.isManualPrice) === Boolean(entry.isManualPrice),
         );
         if (matchIdx >= 0) {
           const existing = nextCart[matchIdx];
@@ -1709,6 +1791,7 @@ export function SalesView({
           discountLabel: entry.discountLabel,
           unitPrice: entry.unitPrice,
           subtotal: round2(entry.quantity * entry.unitPrice),
+          ...(entry.isManualPrice ? { isManualPrice: true } : {}),
         });
       });
       return nextCart;
@@ -1718,6 +1801,7 @@ export function SalesView({
     setSelectedQtyBySku({});
     setEditingSkuId(null);
     setUnitPrice('0.00');
+    setMultiModelPriceInput('');
     setPricingMode('normal');
     setDiscountAmountInput('');
     setLastCreatedSale(null);
@@ -1745,24 +1829,39 @@ export function SalesView({
     setFeedback(null);
   };
 
-  const handleUpdateCartLineQuantity = (
+  const handleUpdateCartLine = (
     lineId: string,
     nextQuantity: number,
+    nextUnitPrice: number,
   ) => {
     const clampedQty = Math.max(
       1,
       Math.min(editingLineMaxAvailable, Math.floor(nextQuantity)),
     );
+    const cleanPrice = round2(Math.max(0, nextUnitPrice));
+    const priceChanged = Math.abs(cleanPrice - editInitialPrice) > 0.001;
+
     setCart((prev) =>
-      prev.map((line) =>
-        line.lineId === lineId
-          ? {
-              ...line,
-              quantity: clampedQty,
-              subtotal: round2(clampedQty * line.unitPrice),
-            }
-          : line,
-      ),
+      prev.map((line) => {
+        if (line.lineId !== lineId) return line;
+        if (!priceChanged) {
+          return {
+            ...line,
+            quantity: clampedQty,
+            subtotal: round2(clampedQty * line.unitPrice),
+          };
+        }
+        const diff = round2(line.baseUnitPrice - cleanPrice);
+        return {
+          ...line,
+          quantity: clampedQty,
+          unitPrice: cleanPrice,
+          subtotal: round2(clampedQty * cleanPrice),
+          isManualPrice: true,
+          discountLabel:
+            diff > 0 ? `Precio especial (-${formatUSD(diff)})` : undefined,
+        };
+      }),
     );
     setDraftOpId(createDraftOpId());
     setFeedback(null);
@@ -3375,7 +3474,19 @@ export function SalesView({
                               </label>
                               <span className="font-mono-num text-[11px] text-slate-400">
                                 {isMultiModelSelection
-                                  ? `${distinctSelectedGroupKeys.length} modelos · ${totalSelectedUnits} uds · Precio lista individual${
+                                  ? `${distinctSelectedGroupKeys.length} modelos · ${totalSelectedUnits} uds · ${
+                                      multiModelPriceInput.trim() !== '' &&
+                                      Number.isFinite(
+                                        Number(multiModelPriceInput.trim()),
+                                      ) &&
+                                      Number(multiModelPriceInput.trim()) >= 0
+                                        ? `Precio global: ${formatUSD(
+                                            round2(
+                                              Number(multiModelPriceInput.trim()),
+                                            ),
+                                          )}`
+                                        : 'Precio lista individual'
+                                    }${
                                       currentDiscountLabel
                                         ? ` · ${currentDiscountLabel}`
                                         : ''
@@ -3397,12 +3508,18 @@ export function SalesView({
                                 <input
                                   id="sale-unit-price"
                                   data-testid="sale-unit-price"
-                                  type="text"
-                                  readOnly
-                                  disabled
-                                  value="Varios modelos (precio lista)"
-                                  aria-label="Varios modelos seleccionados con precio de lista individual"
-                                  className="min-h-[44px] w-full sm:w-56 rounded-lg border border-slate-700/80 bg-[#070D19]/70 px-3 py-2 text-xs font-medium text-slate-300 cursor-not-allowed"
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="0.01"
+                                  min="0"
+                                  placeholder="Varios modelos (precio lista)"
+                                  aria-label="Precio unitario global para varios modelos seleccionados"
+                                  value={multiModelPriceInput}
+                                  onChange={(e) => {
+                                    setMultiModelPriceInput(e.target.value);
+                                    setFeedback(null);
+                                  }}
+                                  className="font-mono-num min-h-[44px] w-full sm:w-56 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#070D19] px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-xs placeholder:font-sans placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
                                 />
                               ) : (
                                 <input
@@ -5290,6 +5407,17 @@ export function SalesView({
           const baseNumericQty = Number.isFinite(parsedEditQty)
             ? parsedEditQty
             : editingCartLine.quantity;
+          const trimmedEditPrice = editPriceInput.trim();
+          const parsedEditPrice =
+            trimmedEditPrice !== '' ? Number(trimmedEditPrice) : NaN;
+          const isEditPriceValid =
+            Number.isFinite(parsedEditPrice) && parsedEditPrice >= 0;
+          const previewLineSubtotal = isEditPriceValid
+            ? round2(
+                (isEditQtyValid ? parsedEditQty : baseNumericQty) *
+                  round2(parsedEditPrice),
+              )
+            : 0;
 
           return (
             <div
@@ -5305,22 +5433,22 @@ export function SalesView({
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-sm rounded-2xl border border-slate-700/80 bg-[#0D1526] p-5 shadow-2xl space-y-4"
+                className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0D1526] p-5 shadow-2xl space-y-4"
               >
-                <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
                   <div className="min-w-0 space-y-1">
                     <h3
                       id="cart-line-edit-modal-title"
-                      className="font-display text-sm font-bold text-white leading-snug"
+                      className="font-display text-sm font-bold text-slate-900 dark:text-white leading-snug"
                     >
                       {editingCartLine.modelLabel}
                     </h3>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                       <span>
                         {normalizeVersionDisplay(editingCartLine.version)} ·
                         Talla {editingCartLine.size}
                       </span>
-                      <span className="font-mono-num rounded-md border border-slate-700 bg-[#080E1C] px-1.5 py-0.5 text-[11px] font-semibold text-blue-300">
+                      <span className="font-mono-num rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#080E1C] px-1.5 py-0.5 text-[11px] font-semibold text-blue-600 dark:text-blue-300">
                         {editingLineMaxAvailable} disp.
                       </span>
                     </div>
@@ -5332,7 +5460,7 @@ export function SalesView({
                       setEditingCartLineId(null);
                       setIsConfirmingDelete(false);
                     }}
-                    className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+                    className="shrink-0 rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors"
                   >
                     <X className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -5341,7 +5469,7 @@ export function SalesView({
                 <div className="space-y-1.5">
                   <label
                     htmlFor="cart-line-edit-qty"
-                    className="block text-xs font-medium text-slate-300"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
                   >
                     Cantidad en carrito
                   </label>
@@ -5364,7 +5492,7 @@ export function SalesView({
                           ),
                         )
                       }
-                      className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-[#080E1C] text-base font-bold text-white hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                      className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#080E1C] text-base font-bold text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                     >
                       −
                     </button>
@@ -5394,7 +5522,7 @@ export function SalesView({
                           );
                         }
                       }}
-                      className="h-[44px] w-full min-w-0 rounded-xl border border-slate-700 bg-[#070D19] px-3 text-center font-mono-num text-base font-bold text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      className="h-[44px] w-full min-w-0 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#070D19] px-3 text-center font-mono-num text-base font-bold text-slate-900 dark:text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
                     />
                     <button
                       type="button"
@@ -5414,16 +5542,45 @@ export function SalesView({
                           ),
                         )
                       }
-                      className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-[#080E1C] text-base font-bold text-white hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                      className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#080E1C] text-base font-bold text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                     >
                       +
                     </button>
                   </div>
                 </div>
 
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="cart-line-edit-price"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    Precio de venta unitario (USDT)
+                  </label>
+                  <input
+                    id="cart-line-edit-price"
+                    data-testid="input-cart-line-edit-price"
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    min="0"
+                    value={editPriceInput}
+                    onChange={(e) => setEditPriceInput(e.target.value)}
+                    className="h-[44px] w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#070D19] px-3 font-mono-num text-base font-bold text-slate-900 dark:text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                  <p
+                    data-testid="cart-line-edit-preview-subtotal"
+                    className="text-xs text-slate-500 dark:text-slate-400"
+                  >
+                    Subtotal de esta línea:{' '}
+                    <strong className="font-mono-num text-slate-900 dark:text-white">
+                      {formatUSD(previewLineSubtotal)} USDT
+                    </strong>
+                  </p>
+                </div>
+
                 {isConfirmingDelete ? (
-                  <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 space-y-3">
-                    <p className="text-xs font-medium text-red-200">
+                  <div className="rounded-xl border border-red-500/40 bg-red-50 dark:bg-red-500/10 p-3.5 space-y-3">
+                    <p className="text-xs font-medium text-red-700 dark:text-red-200">
                       ¿Eliminar este modelo y talla del carrito?
                     </p>
                     <div className="flex items-center gap-2">
@@ -5431,7 +5588,7 @@ export function SalesView({
                         type="button"
                         data-testid="btn-cart-line-delete-cancel"
                         onClick={() => setIsConfirmingDelete(false)}
-                        className="flex-1 min-h-[38px] rounded-lg border border-slate-700 bg-[#080E1C] px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                        className="flex-1 min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#080E1C] px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors"
                       >
                         Cancelar
                       </button>
@@ -5456,25 +5613,26 @@ export function SalesView({
                       data-testid="btn-cart-line-delete-prompt"
                       aria-label="Eliminar ítem"
                       onClick={() => setIsConfirmingDelete(true)}
-                      className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-red-500/40 bg-red-500/10 text-red-400 hover:bg-red-500/20 transition-colors"
+                      className="inline-flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border border-red-500/40 bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-500/20 transition-colors"
                     >
                       <Trash2 className="h-4 w-4" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
                       data-testid="btn-cart-line-save-qty"
-                      disabled={!isEditQtyValid}
+                      disabled={!isEditQtyValid || !isEditPriceValid}
                       onClick={() => {
-                        if (isEditQtyValid) {
-                          handleUpdateCartLineQuantity(
+                        if (isEditQtyValid && isEditPriceValid) {
+                          handleUpdateCartLine(
                             editingCartLine.lineId,
                             parsedEditQty,
+                            parsedEditPrice,
                           );
                         }
                       }}
                       className="flex-1 min-h-[42px] rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                     >
-                      Guardar cantidad
+                      Guardar cambios
                     </button>
                   </div>
                 )}
