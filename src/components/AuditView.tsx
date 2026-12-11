@@ -224,6 +224,24 @@ export function AuditView({
     return calculateAuditMetrics(state.inventory, parsedNumericCounts);
   }, [activeSession, isClosed, parsedNumericCounts, state.inventory]);
 
+  // Live progress summary for header & progress bar (safe against division by zero)
+  const auditProgress = useMemo(() => {
+    const totalSystemSkus = metrics.totalItems;
+    const totalSystemUnits = metrics.totalSystemUnits;
+    const countedSkus = metrics.reconciledItems + metrics.unreconciledItems;
+    const countedPercent =
+      totalSystemSkus > 0
+        ? Math.min(100, Math.round((countedSkus / totalSystemSkus) * 100))
+        : 0;
+
+    return {
+      totalSystemSkus,
+      totalSystemUnits,
+      countedSkus,
+      countedPercent,
+    };
+  }, [metrics]);
+
   // Detect size discrepancy crosses in current counts
   const crossAlerts: InventoryAuditCrossAlert[] = useMemo(() => {
     if (isClosed) return [];
@@ -537,107 +555,172 @@ export function AuditView({
       )}
 
       {/* TABLERO RESUMEN CON LOS 6 INDICADORES EXACTOS (CANTIDAD Y %) */}
-      <section aria-labelledby="audit-kpi-heading" className="space-y-3">
-        <div className="flex items-center justify-between">
+      <section aria-labelledby="audit-kpi-heading" className="space-y-2.5">
+        <div className="space-y-1.5">
           <h2
             id="audit-kpi-heading"
-            className="font-display text-base font-bold text-white flex items-center gap-2"
+            className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2"
           >
-            <Layers className="h-4 w-4 text-blue-400" />
-            Tablero Resumen de Conciliación (6 Indicadores)
+            <Layers className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span>Tablero Resumen de Conciliación</span>
           </h2>
-          <span className="text-xs text-slate-400 font-mono-num">
-            Total en Sistema: {metrics.totalItems} SKUs · {metrics.totalSystemUnits} uds
-          </span>
+          <div className="flex items-center justify-between gap-2 flex-wrap text-xs font-mono-num tabular-nums">
+            <span className="text-slate-600 dark:text-slate-400">
+              Sistema: <strong className="text-slate-900 dark:text-slate-200">{auditProgress.totalSystemSkus}</strong> SKUs ·{' '}
+              <strong className="text-slate-900 dark:text-slate-200">{auditProgress.totalSystemUnits}</strong> uds
+            </span>
+            <span
+              className={`font-semibold ${
+                auditProgress.countedPercent === 100 && auditProgress.totalSystemSkus > 0
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : 'text-blue-700 dark:text-blue-300'
+              }`}
+            >
+              {auditProgress.countedSkus}/{auditProgress.totalSystemSkus} contados ({auditProgress.countedPercent}%)
+            </span>
+          </div>
+          <div
+            role="progressbar"
+            aria-label="Avance de conteo físico"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={auditProgress.countedPercent}
+            className="w-full h-1.5 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-800"
+          >
+            <div
+              className={`h-full rounded-full transition-all duration-200 ${
+                auditProgress.countedPercent === 100 && auditProgress.totalSystemSkus > 0
+                  ? 'bg-emerald-500'
+                  : 'bg-blue-500'
+              }`}
+              style={{ width: `${auditProgress.countedPercent}%` }}
+            />
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          {/* 1) Ítems Conciliados */}
-          <div className="rounded-xl border border-emerald-500/30 bg-[#0D1526] p-4 space-y-1">
-            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-              1. Ítems Conciliados
-            </span>
-            <p className="font-mono-num text-xl font-bold text-white">
-              {metrics.reconciledItems}{' '}
-              <span className="text-xs font-normal text-slate-400">SKUs</span>
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+          {/* Fila 1 (SKUs): 1) Conciliados */}
+          <div
+            className={`p-2 rounded-xl border min-w-0 transition-colors ${
+              metrics.reconciledItems > 0
+                ? 'border-emerald-500/70 bg-emerald-50/70 dark:border-emerald-500/60 dark:bg-emerald-500/10'
+                : 'border-emerald-500/25 bg-white dark:border-emerald-500/25 dark:bg-[#0D1526]'
+            }`}
+          >
+            <p
+              title="1. Ítems Conciliados"
+              className="text-[10px] font-semibold leading-tight truncate text-emerald-700 dark:text-emerald-300"
+            >
+              1. Conciliados
             </p>
-            <span className="inline-block rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-emerald-300">
+            <p className="mt-1 text-base font-bold font-mono-num tabular-nums leading-none text-slate-900 dark:text-white">
+              {metrics.reconciledItems}{' '}
+              <span className="text-[10px] font-normal opacity-75">SKUs</span>
+            </p>
+            <span className="mt-1 inline-block text-[10px] font-mono-num tabular-nums font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
               {metrics.reconciledItemsPct.toFixed(1)}%
             </span>
           </div>
 
-          {/* 2) Ítems No Conciliados */}
-          <div className="rounded-xl border border-amber-500/30 bg-[#0D1526] p-4 space-y-1">
-            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
-              <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-              2. Ítems No Conciliados
-            </span>
-            <p className="font-mono-num text-xl font-bold text-amber-300">
-              {metrics.unreconciledItems}{' '}
-              <span className="text-xs font-normal text-slate-400">SKUs</span>
+          {/* Fila 1 (SKUs): 2) No Concil. */}
+          <div
+            className={`p-2 rounded-xl border min-w-0 transition-colors ${
+              metrics.unreconciledItems > 0
+                ? 'border-amber-500/70 bg-amber-50/70 dark:border-amber-500/60 dark:bg-amber-500/10'
+                : 'border-amber-500/25 bg-white dark:border-amber-500/25 dark:bg-[#0D1526]'
+            }`}
+          >
+            <p
+              title="2. Ítems No Conciliados"
+              className="text-[10px] font-semibold leading-tight truncate text-amber-700 dark:text-amber-300"
+            >
+              2. No Concil.
             </p>
-            <span className="inline-block rounded bg-amber-500/20 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-amber-300">
+            <p className="mt-1 text-base font-bold font-mono-num tabular-nums leading-none text-amber-700 dark:text-amber-300">
+              {metrics.unreconciledItems}{' '}
+              <span className="text-[10px] font-normal opacity-75">SKUs</span>
+            </p>
+            <span className="mt-1 inline-block text-[10px] font-mono-num tabular-nums font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
               {metrics.unreconciledItemsPct.toFixed(1)}%
             </span>
           </div>
 
-          {/* 3) Ítems No Contados */}
-          <div className="rounded-xl border border-slate-700 bg-[#0D1526] p-4 space-y-1">
-            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
-              <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-              3. Ítems No Contados
-            </span>
-            <p className="font-mono-num text-xl font-bold text-slate-200">
-              {metrics.uncountedItems}{' '}
-              <span className="text-xs font-normal text-slate-400">SKUs</span>
+          {/* Fila 1 (SKUs): 3) Sin Contar */}
+          <div className="p-2 rounded-xl border min-w-0 border-slate-300 bg-white dark:border-slate-700 dark:bg-[#0D1526]">
+            <p
+              title="3. Ítems No Contados"
+              className="text-[10px] font-semibold leading-tight truncate text-slate-600 dark:text-slate-400"
+            >
+              3. Sin Contar
             </p>
-            <span className="inline-block rounded bg-slate-800 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-slate-300">
+            <p className="mt-1 text-base font-bold font-mono-num tabular-nums leading-none text-slate-800 dark:text-slate-200">
+              {metrics.uncountedItems}{' '}
+              <span className="text-[10px] font-normal opacity-75">SKUs</span>
+            </p>
+            <span className="mt-1 inline-block text-[10px] font-mono-num tabular-nums font-semibold px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
               {metrics.uncountedItemsPct.toFixed(1)}%
             </span>
           </div>
 
-          {/* 4) Unidades Conciliadas */}
-          <div className="rounded-xl border border-emerald-500/30 bg-[#0D1526] p-4 space-y-1">
-            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-              4. Unidades Conciliadas
-            </span>
-            <p className="font-mono-num text-xl font-bold text-white">
-              {metrics.reconciledUnits}{' '}
-              <span className="text-xs font-normal text-slate-400">uds</span>
+          {/* Fila 2 (Unidades): 4) Uds Concil. */}
+          <div
+            className={`p-2 rounded-xl border min-w-0 transition-colors ${
+              metrics.reconciledUnits > 0
+                ? 'border-emerald-500/70 bg-emerald-50/70 dark:border-emerald-500/60 dark:bg-emerald-500/10'
+                : 'border-emerald-500/25 bg-white dark:border-emerald-500/25 dark:bg-[#0D1526]'
+            }`}
+          >
+            <p
+              title="4. Unidades Conciliadas"
+              className="text-[10px] font-semibold leading-tight truncate text-emerald-700 dark:text-emerald-300"
+            >
+              4. Uds Concil.
             </p>
-            <span className="inline-block rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-emerald-300">
+            <p className="mt-1 text-base font-bold font-mono-num tabular-nums leading-none text-slate-900 dark:text-white">
+              {metrics.reconciledUnits}{' '}
+              <span className="text-[10px] font-normal opacity-75">uds</span>
+            </p>
+            <span className="mt-1 inline-block text-[10px] font-mono-num tabular-nums font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
               {metrics.reconciledUnitsPct.toFixed(1)}%
             </span>
           </div>
 
-          {/* 5) Unidades No Conciliadas */}
-          <div className="rounded-xl border border-red-500/30 bg-[#0D1526] p-4 space-y-1">
-            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-red-300">
-              <AlertCircle className="h-3.5 w-3.5 text-red-400 shrink-0" />
-              5. Unidades No Conciliadas
-            </span>
-            <p className="font-mono-num text-xl font-bold text-red-400">
-              {metrics.unreconciledUnits}{' '}
-              <span className="text-xs font-normal text-slate-400">uds</span>
+          {/* Fila 2 (Unidades): 5) Uds Dif. */}
+          <div
+            className={`p-2 rounded-xl border min-w-0 transition-colors ${
+              metrics.unreconciledUnits > 0
+                ? 'border-red-500/70 bg-red-50/70 dark:border-red-500/60 dark:bg-red-500/10'
+                : 'border-red-500/25 bg-white dark:border-red-500/25 dark:bg-[#0D1526]'
+            }`}
+          >
+            <p
+              title="5. Unidades No Conciliadas"
+              className="text-[10px] font-semibold leading-tight truncate text-red-700 dark:text-red-300"
+            >
+              5. Uds Dif.
             </p>
-            <span className="inline-block rounded bg-red-500/20 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-red-300">
+            <p className="mt-1 text-base font-bold font-mono-num tabular-nums leading-none text-red-700 dark:text-red-400">
+              {metrics.unreconciledUnits}{' '}
+              <span className="text-[10px] font-normal opacity-75">uds</span>
+            </p>
+            <span className="mt-1 inline-block text-[10px] font-mono-num tabular-nums font-semibold px-1.5 py-0.5 rounded bg-red-500/15 text-red-700 dark:bg-red-500/20 dark:text-red-300">
               {metrics.unreconciledUnitsPct.toFixed(1)}%
             </span>
           </div>
 
-          {/* 6) Unidades No Contadas */}
-          <div className="rounded-xl border border-slate-700 bg-[#0D1526] p-4 space-y-1">
-            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
-              <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-              6. Unidades No Contadas
-            </span>
-            <p className="font-mono-num text-xl font-bold text-slate-200">
-              {metrics.uncountedUnits}{' '}
-              <span className="text-xs font-normal text-slate-400">uds</span>
+          {/* Fila 2 (Unidades): 6) Uds Pend. */}
+          <div className="p-2 rounded-xl border min-w-0 border-slate-300 bg-white dark:border-slate-700 dark:bg-[#0D1526]">
+            <p
+              title="6. Unidades No Contadas"
+              className="text-[10px] font-semibold leading-tight truncate text-slate-600 dark:text-slate-400"
+            >
+              6. Uds Pend.
             </p>
-            <span className="inline-block rounded bg-slate-800 px-1.5 py-0.5 font-mono-num text-[11px] font-bold text-slate-300">
+            <p className="mt-1 text-base font-bold font-mono-num tabular-nums leading-none text-slate-800 dark:text-slate-200">
+              {metrics.uncountedUnits}{' '}
+              <span className="text-[10px] font-normal opacity-75">uds</span>
+            </p>
+            <span className="mt-1 inline-block text-[10px] font-mono-num tabular-nums font-semibold px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
               {metrics.uncountedUnitsPct.toFixed(1)}%
             </span>
           </div>
