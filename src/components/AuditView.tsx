@@ -26,7 +26,9 @@ import {
   buildBaseModelQuickCountGroups,
   calculateAuditMetrics,
   detectSizeDiscrepancyCrosses,
+  extractBaseModelName,
   normalizeVersionDisplay,
+  round2,
   type BaseModelQuickCountGroup,
 } from '../utils/finance';
 
@@ -216,13 +218,111 @@ export function AuditView({
     });
   }, [quickCountGroups, searchQuery, statusFilter, teamFilter]);
 
-  // Calculate the 6 exact indicators
+  // Calculate the 6 exact indicators reactively for the active mode ('variant' vs 'quick_model')
   const metrics = useMemo(() => {
     if (isClosed && activeSession?.summary) {
       return activeSession.summary;
     }
+
+    if (countViewMode === 'quick_model') {
+      const buckets = new Map<
+        string,
+        { rawKey: string; skuCount: number; systemUnits: number }
+      >();
+
+      for (const item of state.inventory) {
+        const baseModel = extractBaseModelName(item.model);
+        const rawKey = baseModel
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        const groupKey = rawKey.replace(/[.#$/[\]]/g, '_');
+
+        const itemUnits = Math.max(0, Math.floor(item.stock));
+        const existing = buckets.get(groupKey);
+        if (existing) {
+          existing.skuCount += 1;
+          existing.systemUnits += itemUnits;
+        } else {
+          buckets.set(groupKey, {
+            rawKey,
+            skuCount: 1,
+            systemUnits: itemUnits,
+          });
+        }
+      }
+
+      const totalItems = state.inventory.length;
+      const totalSystemUnits = state.inventory.reduce(
+        (sum, item) => sum + Math.max(0, Math.floor(item.stock)),
+        0,
+      );
+
+      let reconciledItems = 0;
+      let unreconciledItems = 0;
+      let uncountedItems = 0;
+      let reconciledUnits = 0;
+      let unreconciledUnits = 0;
+      let uncountedUnits = 0;
+
+      for (const [groupKey, bucket] of buckets.entries()) {
+        const rawVal =
+          groupKey in parsedQuickModelCounts
+            ? parsedQuickModelCounts[groupKey]
+            : parsedQuickModelCounts[bucket.rawKey];
+        const isCounted =
+          rawVal !== null &&
+          rawVal !== undefined &&
+          typeof rawVal === 'number' &&
+          Number.isFinite(rawVal) &&
+          rawVal >= 0;
+
+        if (!isCounted) {
+          uncountedItems += bucket.skuCount;
+          uncountedUnits += bucket.systemUnits;
+        } else {
+          const counted = Math.floor(rawVal);
+          if (counted === bucket.systemUnits) {
+            reconciledItems += bucket.skuCount;
+            reconciledUnits += bucket.systemUnits;
+          } else {
+            unreconciledItems += bucket.skuCount;
+            unreconciledUnits += bucket.systemUnits;
+          }
+        }
+      }
+
+      return {
+        totalItems,
+        reconciledItems,
+        reconciledItemsPct: totalItems > 0 ? round2((reconciledItems / totalItems) * 100) : 0,
+        unreconciledItems,
+        unreconciledItemsPct:
+          totalItems > 0 ? round2((unreconciledItems / totalItems) * 100) : 0,
+        uncountedItems,
+        uncountedItemsPct: totalItems > 0 ? round2((uncountedItems / totalItems) * 100) : 0,
+        totalSystemUnits,
+        reconciledUnits,
+        reconciledUnitsPct:
+          totalSystemUnits > 0 ? round2((reconciledUnits / totalSystemUnits) * 100) : 0,
+        unreconciledUnits,
+        unreconciledUnitsPct:
+          totalSystemUnits > 0 ? round2((unreconciledUnits / totalSystemUnits) * 100) : 0,
+        uncountedUnits,
+        uncountedUnitsPct:
+          totalSystemUnits > 0 ? round2((uncountedUnits / totalSystemUnits) * 100) : 0,
+      };
+    }
+
     return calculateAuditMetrics(state.inventory, parsedNumericCounts);
-  }, [activeSession, isClosed, parsedNumericCounts, state.inventory]);
+  }, [
+    activeSession,
+    countViewMode,
+    isClosed,
+    parsedNumericCounts,
+    parsedQuickModelCounts,
+    state.inventory,
+  ]);
 
   // Live progress summary for header & progress bar (safe against division by zero)
   const auditProgress = useMemo(() => {
