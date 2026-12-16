@@ -44,6 +44,8 @@ interface ReturnsViewProps {
   state: AppState;
   currentUser?: ERPUser | null;
   brandIdentity?: BrandIdentityConfig;
+  preselectedSaleId?: string | null;
+  onConsumePreselectedSale?: () => void;
   onProcessReturnOrExchange: (
     input: ProcessReturnExchangeInput,
   ) =>
@@ -302,6 +304,8 @@ export function ReturnsView({
   state,
   currentUser,
   brandIdentity,
+  preselectedSaleId,
+  onConsumePreselectedSale,
   onProcessReturnOrExchange,
 }: ReturnsViewProps) {
   const [operationType, setOperationType] =
@@ -714,6 +718,30 @@ export function ReturnsView({
     if (!sale) return;
     setCustomerName(sale.customerName || '');
   };
+
+  useEffect(() => {
+    if (!preselectedSaleId) return;
+    const targetSale = state.sales.find((s) => s.id === preselectedSaleId);
+    if (
+      targetSale &&
+      !targetSale.voided &&
+      targetSale.returnStatus !== 'Total'
+    ) {
+      setSelectedSaleId(targetSale.id);
+      setReturnedQtyBySku({});
+      setEditingReturnedSkuId(null);
+      setReturnedPriceOverrideBySku({});
+      setShowReturnedPriceOverrides(false);
+      setShowRecentInvoices(false);
+      setSaleSearchQuery('');
+      setFeedback(null);
+      setCustomerName(targetSale.customerName || '');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+    onConsumePreselectedSale?.();
+  }, [preselectedSaleId, state.sales, onConsumePreselectedSale]);
 
   const handleToggleReturnedSize = (skuId: string, maxReturnableQty: number) => {
     if (maxReturnableQty <= 0) return;

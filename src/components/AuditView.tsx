@@ -4,10 +4,12 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
+  ChevronDown,
   Clock,
   History,
   Layers,
   Lock,
+  Minus,
   Play,
   RotateCcw,
   Save,
@@ -19,12 +21,14 @@ import type {
   AppState,
   InventoryAuditCrossAlert,
   InventoryAuditSession,
+  InventoryItem,
   TeamCategory,
 } from '../types/erp';
 import { isAdminUser, type ERPUser } from '../utils/auth';
 import {
   buildBaseModelQuickCountGroups,
   calculateAuditMetrics,
+  compareJerseySizes,
   detectSizeDiscrepancyCrosses,
   extractBaseModelName,
   normalizeVersionDisplay,
@@ -124,6 +128,10 @@ export function AuditView({
   const [statusFilter, setStatusFilter] = useState<'all' | 'counted' | 'uncounted' | 'discrepancy'>(
     'all',
   );
+  const [variantTeamsDropdownOpen, setVariantTeamsDropdownOpen] = useState(false);
+  const [selectedVariantSkuByGroup, setSelectedVariantSkuByGroup] = useState<
+    Record<string, string>
+  >({});
 
   // Modals & feedback
   const [showCloseModal, setShowCloseModal] = useState(false);
@@ -382,6 +390,88 @@ export function AuditView({
       );
   }, [counts, searchQuery, state.inventory, statusFilter, teamFilter]);
 
+  // Grouped cards for countViewMode === 'variant' (Model + Player + Version)
+  const variantCardGroups = useMemo(() => {
+    const groupsMap = new Map<
+      string,
+      {
+        groupKey: string;
+        model: string;
+        version: 'Fans' | 'Player' | 'Retro';
+        team: TeamCategory;
+        sizeItems: InventoryItem[];
+      }
+    >();
+
+    for (const item of state.inventory) {
+      const ver = normalizeVersionDisplay(item.version);
+      const groupKey = `${item.model.trim().toLowerCase()}::${ver.trim().toLowerCase()}`;
+      let group = groupsMap.get(groupKey);
+      if (!group) {
+        group = {
+          groupKey,
+          model: item.model.trim(),
+          version: ver,
+          team: item.team,
+          sizeItems: [],
+        };
+        groupsMap.set(groupKey, group);
+      }
+      group.sizeItems.push(item);
+    }
+
+    return Array.from(groupsMap.values())
+      .map((g) => ({
+        ...g,
+        sizeItems: g.sizeItems.sort((a, b) => compareJerseySizes(a.size, b.size)),
+      }))
+      .sort(
+        (a, b) =>
+          a.team.localeCompare(b.team) ||
+          a.model.localeCompare(b.model) ||
+          a.version.localeCompare(b.version),
+      );
+  }, [state.inventory]);
+
+  const filteredVariantCards = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return variantCardGroups.filter((group) => {
+      if (teamFilter !== 'Todos' && group.team !== teamFilter) return false;
+
+      if (statusFilter === 'counted') {
+        const hasAnyCounted = group.sizeItems.some(
+          (sku) => (counts[sku.id] ?? '').trim() !== '',
+        );
+        if (!hasAnyCounted) return false;
+      } else if (statusFilter === 'uncounted') {
+        const hasAnyUncounted = group.sizeItems.some(
+          (sku) => (counts[sku.id] ?? '').trim() === '',
+        );
+        if (!hasAnyUncounted) return false;
+      } else if (statusFilter === 'discrepancy') {
+        const hasAnyDiff = group.sizeItems.some((sku) => {
+          const raw = (counts[sku.id] ?? '').trim();
+          if (raw === '') return false;
+          const n = Math.floor(Number(raw));
+          return Number.isFinite(n) && n !== sku.stock;
+        });
+        if (!hasAnyDiff) return false;
+      }
+
+      if (!q) return true;
+      return (
+        group.model.toLowerCase().includes(q) ||
+        group.team.toLowerCase().includes(q) ||
+        group.version.toLowerCase().includes(q) ||
+        group.sizeItems.some(
+          (sku) =>
+            sku.size.toLowerCase().includes(q) ||
+            sku.model.toLowerCase().includes(q),
+        )
+      );
+    });
+  }, [counts, searchQuery, statusFilter, teamFilter, variantCardGroups]);
+
   // Handlers
   const handleCountChange = (skuId: string, val: string) => {
     if (isClosed) return;
@@ -390,6 +480,43 @@ export function AuditView({
       ...prev,
       [skuId]: val,
     }));
+  };
+
+  const handleIncrementVariantCount = (groupKey: string, skuId: string) => {
+    if (isClosed) return;
+    setFeedback(null);
+    setSelectedVariantSkuByGroup((prev) => ({
+      ...prev,
+      [groupKey]: skuId,
+    }));
+    setCounts((prev) => {
+      const raw = (prev[skuId] ?? '').trim();
+      const current = raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
+      return {
+        ...prev,
+        [skuId]: String(current + 1),
+      };
+    });
+  };
+
+  const handleDecrementVariantCount = (skuId: string) => {
+    if (isClosed) return;
+    setFeedback(null);
+    setCounts((prev) => {
+      const raw = (prev[skuId] ?? '').trim();
+      if (raw === '') return prev;
+      const current = Math.floor(Number(raw));
+      if (!Number.isFinite(current) || current <= 0) {
+        return {
+          ...prev,
+          [skuId]: '',
+        };
+      }
+      return {
+        ...prev,
+        [skuId]: String(current - 1),
+      };
+    });
   };
 
   const handleQuickModelCountChange = (groupKey: string, val: string) => {
@@ -1067,22 +1194,83 @@ export function AuditView({
             </div>
 
             {/* Team Filters */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-              {teamFilters.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => setTeamFilter(t)}
-                  className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    teamFilter === t
-                      ? 'bg-blue-600 text-white font-semibold'
-                      : 'bg-[#080E1C] text-slate-400 hover:bg-slate-800 hover:text-slate-200'
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
+            {countViewMode === 'quick_model' ? (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {teamFilters.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setTeamFilter(t)}
+                    className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      teamFilter === t
+                        ? 'bg-blue-600 text-white font-semibold'
+                        : 'bg-[#080E1C] text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="audit-btn-toggle-teams-filter"
+                    aria-expanded={variantTeamsDropdownOpen}
+                    aria-controls="audit-variant-team-filter-panel"
+                    onClick={() => setVariantTeamsDropdownOpen((prev) => !prev)}
+                    className={`inline-flex min-h-[38px] min-w-0 max-w-full items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                      teamFilter !== 'Todos' || variantTeamsDropdownOpen
+                        ? 'border-blue-500/60 bg-blue-600/15 text-blue-200 hover:bg-blue-600/25'
+                        : 'border-slate-700/80 bg-[#080E1C] text-slate-200 hover:border-slate-600 hover:text-white'
+                    }`}
+                  >
+                    <span className="truncate">Equipos: {teamFilter}</span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+                        variantTeamsDropdownOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <span className="shrink-0 whitespace-nowrap font-mono font-mono-num text-xs text-slate-400 tabular-nums">
+                    {filteredVariantCards.length}{' '}
+                    {filteredVariantCards.length === 1 ? 'modelo' : 'modelos'}
+                  </span>
+                </div>
+
+                {variantTeamsDropdownOpen && (
+                  <div
+                    id="audit-variant-team-filter-panel"
+                    role="group"
+                    aria-label="Filtrar por equipo"
+                    className="flex flex-wrap gap-2 rounded-lg border border-slate-800 bg-[#080E1C] p-2.5"
+                  >
+                    {teamFilters.map((t) => {
+                      const isActive = teamFilter === t;
+                      return (
+                        <button
+                          key={t}
+                          type="button"
+                          data-testid={`audit-team-filter-${t}`}
+                          aria-pressed={isActive}
+                          onClick={() => setTeamFilter(t)}
+                          className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                            isActive
+                              ? 'border-blue-500 bg-blue-600 text-white'
+                              : 'border-slate-700/80 bg-[#070D19] text-slate-300 hover:border-slate-600 hover:text-white'
+                          }`}
+                        >
+                          {t}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {countViewMode === 'quick_model' ? (
@@ -1301,181 +1489,241 @@ export function AuditView({
               )}
             </div>
           ) : (
-            /* Table / List (Por Variante S-XXL / Jugador) */
+            /* Tarjetas estilo Registrar Venta (Por Variante de Talla y Jugador) */
             <div className="rounded-2xl border border-slate-800 bg-[#0D1526] overflow-hidden shadow-xl">
-              {filteredItems.length === 0 ? (
+              {filteredVariantCards.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-400">
                   No se encontraron franelas con los criterios de búsqueda seleccionados.
                 </div>
               ) : (
-                <>
-                  <div className="hidden md:block overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                    <thead className="border-b border-slate-800 bg-[#080E1C] text-xs font-medium text-slate-400">
-                      <tr>
-                        <th scope="col" className="px-5 py-3.5">Categoría / Equipo</th>
-                        <th scope="col" className="px-5 py-3.5">Modelo</th>
-                        <th scope="col" className="px-5 py-3.5">Versión</th>
-                        <th scope="col" className="px-5 py-3.5">Talla</th>
-                        <th scope="col" className="px-5 py-3.5 text-right">Stock Sistema</th>
-                        <th scope="col" className="px-5 py-3.5 text-right">Conteo Físico</th>
-                        <th scope="col" className="px-5 py-3.5 text-right">Diferencia</th>
-                        <th scope="col" className="px-5 py-3.5 text-right">Estado</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/70">
-                      {filteredItems.map((item) => {
-                        const raw = counts[item.id] ?? '';
-                        const isCounted = raw.trim() !== '';
-                        const parsed = isCounted ? Math.floor(Number(raw)) : null;
-                        const delta =
-                          parsed !== null && Number.isFinite(parsed) ? parsed - item.stock : 0;
-                        const isReconciled = isCounted && delta === 0;
-                        const hasDelta = isCounted && delta !== 0;
+                <div
+                  data-testid="audit-variant-cards-grid"
+                  className="grid grid-cols-1 gap-3 p-3.5 sm:grid-cols-2 sm:p-4"
+                >
+                  {filteredVariantCards.map((group) => {
+                    const selectedId = selectedVariantSkuByGroup[group.groupKey];
+                    const activeSku =
+                      group.sizeItems.find((s) => s.id === selectedId) ??
+                      group.sizeItems[0];
+                    const totalGroupStock = group.sizeItems.reduce(
+                      (sum, s) => sum + s.stock,
+                      0,
+                    );
 
-                        return (
-                          <tr
-                            key={item.id}
-                            className={`transition-colors ${
-                              hasDelta
-                                ? 'bg-amber-500/5 hover:bg-amber-500/10'
-                                : isReconciled
-                                  ? 'bg-emerald-500/5 hover:bg-emerald-500/10'
-                                  : 'hover:bg-slate-800/35'
-                            }`}
-                          >
-                            <td className="px-5 py-3 text-xs font-medium text-blue-300">
-                              {item.team}
-                            </td>
-                            <td className="px-5 py-3 font-medium text-white">
-                              {item.model}
-                            </td>
-                            <td className="px-5 py-3 text-slate-300">
-                              {normalizeVersionDisplay(item.version)}
-                            </td>
-                            <td className="px-5 py-3 font-mono-num font-semibold text-slate-200">
-                              {item.size}
-                            </td>
-                            <td className="px-5 py-3 text-right font-mono-num font-bold text-white">
-                              {item.stock} uds
-                            </td>
-                            <td className="px-5 py-3 text-right">
-                              <label htmlFor={`audit-item-${item.id}`} className="sr-only">
-                                Conteo físico para {item.model} talla {item.size}
-                              </label>
-                              <input
-                                id={`audit-item-${item.id}`}
-                                type="number"
-                                min="0"
-                                step="1"
-                                disabled={isClosed}
-                                placeholder={String(item.stock)}
-                                value={raw}
-                                onChange={(e) => handleCountChange(item.id, e.target.value)}
-                                className={`font-mono-num min-h-[38px] w-24 rounded-lg border px-2.5 py-1 text-right text-sm font-semibold transition-colors focus:outline-none ${
-                                  isClosed
-                                    ? 'border-slate-800 bg-slate-900 text-slate-500'
-                                    : hasDelta
-                                      ? 'border-amber-500/50 bg-[#070D19] text-amber-200 focus:border-amber-500'
-                                      : isReconciled
-                                        ? 'border-emerald-500/50 bg-[#070D19] text-emerald-200 focus:border-emerald-500'
-                                        : 'border-slate-700 bg-[#070D19] text-white focus:border-blue-500'
-                                }`}
-                              />
-                            </td>
-                            <td className="px-5 py-3 text-right font-mono-num font-bold">
-                              {!isCounted ? (
-                                <span className="text-slate-500 text-xs">Sin contar</span>
-                              ) : delta === 0 ? (
-                                <span className="text-emerald-400">0 ✓</span>
-                              ) : delta > 0 ? (
-                                <span className="text-emerald-300">+{delta} uds</span>
-                              ) : (
-                                <span className="text-red-400">{delta} uds</span>
-                              )}
-                            </td>
-                            <td className="px-5 py-3 text-right">
-                              {!isCounted ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
-                                  <Clock className="h-3 w-3" /> Pendiente
-                                </span>
-                              ) : delta === 0 ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
-                                  <CheckCircle2 className="h-3 w-3" /> Conciliado
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300">
-                                  <AlertTriangle className="h-3 w-3" /> Con descuadre
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Mobile view cards */}
-                <div className="divide-y divide-slate-800/80 md:hidden">
-                  {filteredItems.map((item) => {
-                    const raw = counts[item.id] ?? '';
-                    const isCounted = raw.trim() !== '';
-                    const parsed = isCounted ? Math.floor(Number(raw)) : null;
-                    const delta =
-                      parsed !== null && Number.isFinite(parsed) ? parsed - item.stock : 0;
+                    const activeRaw = counts[activeSku.id] ?? '';
+                    const activeIsCounted = activeRaw.trim() !== '';
+                    const activeParsed = activeIsCounted
+                      ? Math.floor(Number(activeRaw))
+                      : null;
+                    const activeValid =
+                      activeIsCounted &&
+                      activeParsed !== null &&
+                      Number.isFinite(activeParsed) &&
+                      activeParsed >= 0;
+                    const activeDelta =
+                      activeValid && activeParsed !== null
+                        ? activeParsed - activeSku.stock
+                        : 0;
 
                     return (
-                      <div key={item.id} className="p-4 space-y-2 text-xs">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <span className="text-[11px] font-medium text-blue-300">
-                              {item.team} · {normalizeVersionDisplay(item.version)}
+                      <article
+                        key={group.groupKey}
+                        data-testid={`audit-variant-card-${group.groupKey}`}
+                        className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition-colors dark:border-slate-800 dark:bg-[#080E1C]"
+                      >
+                        <div>
+                          {/* Fila Superior: Modelo + Jugador a la izquierda | Versión a la derecha */}
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="text-sm font-bold leading-snug text-slate-900 dark:text-white">
+                              {group.model}
+                            </h3>
+                            <span className="shrink-0 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              {group.version}
                             </span>
-                            <p className="font-semibold text-white text-sm">
-                              {item.model}
-                            </p>
-                            <p className="text-slate-400 font-mono-num">
-                              Talla <strong className="text-white">{item.size}</strong> · Stock en sistema:{' '}
-                              <strong className="text-white">{item.stock} uds</strong>
-                            </p>
                           </div>
 
-                          <div className="text-right shrink-0 space-y-1">
-                            <input
-                              type="number"
-                              min="0"
-                              step="1"
-                              disabled={isClosed}
-                              placeholder={String(item.stock)}
-                              value={raw}
-                              onChange={(e) => handleCountChange(item.id, e.target.value)}
-                              className="font-mono-num min-h-[42px] w-24 rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1 text-right text-sm font-semibold text-white focus:border-blue-500 focus:outline-none"
-                            />
-                            <div>
-                              {!isCounted ? (
-                                <span className="text-[10px] text-slate-500">Sin contar</span>
-                              ) : delta === 0 ? (
-                                <span className="text-[11px] font-semibold text-emerald-400">
-                                  0 ✓ Conciliado
-                                </span>
-                              ) : (
-                                <span
-                                  className={`text-[11px] font-bold ${
-                                    delta > 0 ? 'text-amber-300' : 'text-red-400'
-                                  }`}
+                          {/* Fila Central: Pastillas de tallas + botón '+' a la izquierda | Input numérico + '−' a la derecha */}
+                          <div className="mt-3 flex items-start justify-between gap-2.5">
+                            <div
+                              className="flex min-w-0 flex-1 flex-wrap gap-2"
+                              role="group"
+                              aria-label={`Tallas y conteo para ${group.model} ${group.version}`}
+                            >
+                              {group.sizeItems.map((sku) => {
+                                const isActiveSize = sku.id === activeSku.id;
+                                const raw = counts[sku.id] ?? '';
+                                const isSkuCounted = raw.trim() !== '';
+                                const parsed = isSkuCounted
+                                  ? Math.floor(Number(raw))
+                                  : null;
+                                const isValid =
+                                  isSkuCounted &&
+                                  parsed !== null &&
+                                  Number.isFinite(parsed) &&
+                                  parsed >= 0;
+                                const isReconciled =
+                                  isValid && parsed === sku.stock;
+
+                                return (
+                                  <div
+                                    key={sku.id}
+                                    className="flex min-w-[52px] flex-col items-stretch gap-1"
+                                  >
+                                    <button
+                                      type="button"
+                                      data-testid={`audit-size-pill-${sku.id}`}
+                                      aria-pressed={isActiveSize}
+                                      onClick={() =>
+                                        setSelectedVariantSkuByGroup((prev) => ({
+                                          ...prev,
+                                          [group.groupKey]: sku.id,
+                                        }))
+                                      }
+                                      className={`font-mono-num inline-flex min-h-[36px] w-full items-center justify-center rounded-lg border px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                                        isActiveSize
+                                          ? 'border-blue-500 bg-blue-600 text-white shadow-sm'
+                                          : isValid
+                                            ? isReconciled
+                                              ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                              : 'border-amber-500/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                            : 'border-slate-300 bg-slate-50 text-slate-800 hover:border-slate-400 dark:border-slate-700 dark:bg-[#070D19] dark:text-slate-200 dark:hover:border-slate-500'
+                                      }`}
+                                    >
+                                      <span>{sku.size}</span>
+                                      {isValid && parsed !== null && (
+                                        <span
+                                          className={`ml-1 font-bold ${
+                                            isActiveSize
+                                              ? isReconciled
+                                                ? 'text-emerald-200'
+                                                : 'text-amber-200'
+                                              : isReconciled
+                                                ? 'text-emerald-600 dark:text-emerald-400'
+                                                : 'text-amber-600 dark:text-amber-300'
+                                          }`}
+                                        >
+                                          · {parsed}
+                                        </span>
+                                      )}
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isClosed}
+                                      data-testid={`audit-size-plus-${sku.id}`}
+                                      aria-label={`Sumar 1 a ${group.model} ${group.version} talla ${sku.size}`}
+                                      onClick={() =>
+                                        handleIncrementVariantCount(
+                                          group.groupKey,
+                                          sku.id,
+                                        )
+                                      }
+                                      className={`font-mono-num inline-flex min-h-[32px] w-full items-center justify-center rounded-lg border text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                                        isClosed
+                                          ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-600'
+                                          : 'border-slate-700 bg-slate-800 text-white hover:bg-slate-700 active:scale-[0.98]'
+                                      }`}
+                                    >
+                                      +
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {/* Columna Derecha: Input numérico + botón discreto '-' */}
+                            <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                              {activeIsCounted && !isClosed && (
+                                <button
+                                  type="button"
+                                  data-testid={`audit-size-minus-${activeSku.id}`}
+                                  aria-label={`Restar 1 o limpiar conteo de ${group.model} talla ${activeSku.size}`}
+                                  onClick={() =>
+                                    handleDecrementVariantCount(activeSku.id)
+                                  }
+                                  className="inline-flex h-11 w-8 items-center justify-center rounded-xl border border-slate-300 bg-slate-100 text-slate-700 transition-colors hover:bg-slate-200 dark:border-slate-700 dark:bg-[#070D19] dark:text-slate-300 dark:hover:bg-slate-800"
                                 >
-                                  {delta > 0 ? `+${delta}` : delta} uds
-                                </span>
+                                  <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
                               )}
+                              <div className="shrink-0">
+                                <label
+                                  htmlFor={`audit-variant-input-${group.groupKey}`}
+                                  className="sr-only"
+                                >
+                                  Conteo físico para {group.model} {group.version}{' '}
+                                  talla {activeSku.size}
+                                </label>
+                                <input
+                                  id={`audit-variant-input-${group.groupKey}`}
+                                  data-testid={`audit-variant-input-${activeSku.id}`}
+                                  type="text"
+                                  inputMode="numeric"
+                                  pattern="[0-9]*"
+                                  disabled={isClosed}
+                                  placeholder={String(activeSku.stock)}
+                                  value={activeRaw}
+                                  onChange={(e) => {
+                                    const digitsOnly = e.target.value.replace(
+                                      /\D/g,
+                                      '',
+                                    );
+                                    if (digitsOnly === '') {
+                                      handleCountChange(activeSku.id, '');
+                                      return;
+                                    }
+                                    const normalized = String(
+                                      parseInt(digitsOnly, 10),
+                                    );
+                                    handleCountChange(activeSku.id, normalized);
+                                  }}
+                                  className={`h-11 w-20 rounded-xl border px-2 text-center font-mono font-mono-num text-base font-bold transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400 ${
+                                    isClosed
+                                      ? 'border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-500'
+                                      : activeValid
+                                        ? activeDelta === 0
+                                          ? 'border-emerald-500/70 bg-emerald-500/5 text-emerald-700 dark:border-emerald-500/60 dark:bg-[#070D19] dark:text-emerald-300'
+                                          : 'border-amber-500/70 bg-amber-500/5 text-amber-700 dark:border-amber-500/60 dark:bg-[#070D19] dark:text-amber-200'
+                                        : 'border-slate-300 bg-slate-50 text-slate-900 placeholder:font-normal placeholder:text-slate-400 dark:border-slate-700 dark:bg-[#070D19] dark:text-white dark:placeholder:text-slate-500'
+                                  }`}
+                                />
+                              </div>
                             </div>
                           </div>
                         </div>
-                      </div>
+
+                        {/* Fila Inferior: Stock de referencia a la izquierda | Estado de conciliación a la derecha */}
+                        <div className="mt-3.5 flex flex-wrap items-baseline justify-between gap-2 border-t border-slate-200/80 pt-2.5 dark:border-slate-800/80">
+                          <span className="font-mono-num text-xs text-slate-500 dark:text-slate-400">
+                            Talla {activeSku.size}: {activeSku.stock} sist. · Total:{' '}
+                            {totalGroupStock} uds
+                          </span>
+                          {!activeValid ? (
+                            <span className="text-xs font-medium text-slate-400 dark:text-slate-500">
+                              Pendiente de conteo
+                            </span>
+                          ) : activeDelta === 0 ? (
+                            <span className="font-mono-num text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                              ✓ Cuadra ({activeSku.stock}/{activeSku.stock})
+                            </span>
+                          ) : (
+                            <span
+                              className={`font-mono-num text-xs font-bold ${
+                                activeDelta > 0
+                                  ? 'text-amber-600 dark:text-amber-300'
+                                  : 'text-red-600 dark:text-red-400'
+                              }`}
+                            >
+                              {activeDelta > 0
+                                ? `+${activeDelta} sobrante`
+                                : `${activeDelta} faltante`}
+                            </span>
+                          )}
+                        </div>
+                      </article>
                     );
                   })}
-                  </div>
-                </>
+                </div>
               )}
             </div>
           )}

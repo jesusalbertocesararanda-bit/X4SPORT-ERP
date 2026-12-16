@@ -19,12 +19,14 @@ import {
   Loader2,
   Percent,
   Plus,
+  RotateCcw,
   Search,
   Share2,
   ShieldAlert,
   ShieldCheck,
   ShoppingBag,
   ShoppingCart,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Tag,
@@ -131,6 +133,7 @@ interface SalesViewProps {
   onVoidSale?: (
     input: VoidSaleInput,
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onNavigateToReturn?: (saleId: string) => void;
 }
 
 interface CartLine {
@@ -521,6 +524,7 @@ export function SalesView({
   onSaveCustomerProfile,
   onConvertSaleToReceivable,
   onVoidSale,
+  onNavigateToReturn,
 }: SalesViewProps) {
   const effectiveMatrixParams = matrixParams ?? DEFAULT_GENERAL_CONFIG.matrixParams;
   const isAdmin = isAdminUser(currentUser);
@@ -892,6 +896,13 @@ export function SalesView({
 
   // Invoice search & auto-generated JPG receipt state
   const [invoiceSearch, setInvoiceSearch] = useState<string>('');
+  const [filtersPanelOpen, setFiltersPanelOpen] = useState<boolean>(false);
+  const [filterCustomer, setFilterCustomer] = useState<string>('');
+  const [filterDateFrom, setFilterDateFrom] = useState<string>('');
+  const [filterDateTo, setFilterDateTo] = useState<string>('');
+  const [filterAmountMin, setFilterAmountMin] = useState<string>('');
+  const [filterAmountMax, setFilterAmountMax] = useState<string>('');
+  const [filterModel, setFilterModel] = useState<string>('');
   const [receiptPreview, setReceiptPreview] = useState<{
     sale: SaleRecord;
     dataUrl: string;
@@ -2238,13 +2249,148 @@ export function SalesView({
     });
   }, [state.sales]);
 
+  const availableFilterCustomers = useMemo(() => {
+    const byNorm = new Map<string, string>();
+    for (const sale of state.sales) {
+      const raw = (sale.customerName ?? '').trim();
+      if (!raw) continue;
+      const norm = raw.toLowerCase();
+      if (!byNorm.has(norm)) {
+        byNorm.set(norm, raw);
+      }
+    }
+    return Array.from(byNorm.values()).sort((a, b) =>
+      a.localeCompare(b, 'es', { sensitivity: 'base' }),
+    );
+  }, [state.sales]);
+
+  const availableFilterModels = useMemo(() => {
+    const byNorm = new Map<string, string>();
+    for (const sale of state.sales) {
+      if (sale.items && sale.items.length > 0) {
+        for (const item of sale.items) {
+          const raw = (item.modelLabel ?? '').trim();
+          if (!raw) continue;
+          const norm = raw.toLowerCase();
+          if (!byNorm.has(norm)) {
+            byNorm.set(norm, raw);
+          }
+        }
+      } else {
+        const legacyLabel = (sale.modelLabel ?? '').trim();
+        if (
+          legacyLabel &&
+          !legacyLabel.toLowerCase().startsWith('venta múltiple')
+        ) {
+          const norm = legacyLabel.toLowerCase();
+          if (!byNorm.has(norm)) {
+            byNorm.set(norm, legacyLabel);
+          }
+        }
+      }
+    }
+    return Array.from(byNorm.values()).sort((a, b) =>
+      a.localeCompare(b, 'es', { sensitivity: 'base' }),
+    );
+  }, [state.sales]);
+
+  const hasValidMinAmount =
+    filterAmountMin.trim() !== '' && Number.isFinite(Number(filterAmountMin));
+  const hasValidMaxAmount =
+    filterAmountMax.trim() !== '' && Number.isFinite(Number(filterAmountMax));
+
+  const activeFiltersCount = useMemo(() => {
+    let count = 0;
+    if (filterCustomer.trim() !== '') count += 1;
+    if (filterDateFrom !== '' || filterDateTo !== '') count += 1;
+    if (hasValidMinAmount || hasValidMaxAmount) count += 1;
+    if (filterModel.trim() !== '') count += 1;
+    return count;
+  }, [
+    filterCustomer,
+    filterDateFrom,
+    filterDateTo,
+    hasValidMinAmount,
+    hasValidMaxAmount,
+    filterModel,
+  ]);
+
+  const clearHistoryFilters = () => {
+    setFilterCustomer('');
+    setFilterDateFrom('');
+    setFilterDateTo('');
+    setFilterAmountMin('');
+    setFilterAmountMax('');
+    setFilterModel('');
+  };
+
   const filteredSalesHistory = useMemo(() => {
     const q = invoiceSearch.trim();
-    if (!q) return sortedSalesHistory;
-    return sortedSalesHistory.filter((sale) =>
-      doesSaleMatchSearchQuery(sale, q),
-    );
-  }, [invoiceSearch, sortedSalesHistory]);
+    const normCustomer = filterCustomer.trim().toLowerCase();
+    const normModel = filterModel.trim().toLowerCase();
+    const parsedMin = hasValidMinAmount ? Number(filterAmountMin) : NaN;
+    const parsedMax = hasValidMaxAmount ? Number(filterAmountMax) : NaN;
+
+    return sortedSalesHistory.filter((sale) => {
+      if (q && !doesSaleMatchSearchQuery(sale, q)) return false;
+
+      if (normCustomer) {
+        const saleCustomerNorm = (sale.customerName ?? '').trim().toLowerCase();
+        if (saleCustomerNorm !== normCustomer) return false;
+      }
+
+      if (filterDateFrom || filterDateTo) {
+        const saleYmd = (sale.saleDate || sale.createdAt || '').slice(0, 10);
+        if (filterDateFrom && (!saleYmd || saleYmd < filterDateFrom)) {
+          return false;
+        }
+        if (filterDateTo && (!saleYmd || saleYmd > filterDateTo)) {
+          return false;
+        }
+      }
+
+      if (hasValidMinAmount || hasValidMaxAmount) {
+        const saleAmount = Number(
+          sale.finalPrice ??
+            (sale as { totalAmount?: number }).totalAmount ??
+            0,
+        );
+        if (hasValidMinAmount && saleAmount < parsedMin) return false;
+        if (hasValidMaxAmount && saleAmount > parsedMax) return false;
+      }
+
+      if (normModel) {
+        if (sale.items && sale.items.length > 0) {
+          const matchesItem = sale.items.some(
+            (item) => (item.modelLabel ?? '').trim().toLowerCase() === normModel,
+          );
+          if (!matchesItem) return false;
+        } else {
+          const legacyLabel = (sale.modelLabel ?? '').trim();
+          if (
+            !legacyLabel ||
+            legacyLabel.toLowerCase().startsWith('venta múltiple') ||
+            legacyLabel.toLowerCase() !== normModel
+          ) {
+            return false;
+          }
+        }
+      }
+
+      return true;
+    });
+  }, [
+    invoiceSearch,
+    sortedSalesHistory,
+    filterCustomer,
+    filterDateFrom,
+    filterDateTo,
+    hasValidMinAmount,
+    hasValidMaxAmount,
+    filterAmountMin,
+    filterAmountMax,
+    filterModel,
+  ]);
 
   const filteredHistoryRevenue = useMemo(
     () =>
@@ -4637,22 +4783,169 @@ export function SalesView({
                 Registro Cronológico de Facturas
               </h2>
 
-              <div className="relative w-full sm:w-96">
-                <Search
-                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  data-testid="sales-invoice-search"
-                  aria-label="Buscar ventas por factura, modelo, jugador, precio o cliente"
-                  placeholder="Buscar #0001, Real Madrid, Bellingham, 30, cliente..."
-                  value={invoiceSearch}
-                  onChange={(e) => setInvoiceSearch(e.target.value)}
-                  className="w-full min-h-[42px] rounded-lg border border-slate-700 bg-[#070D19] pl-9 pr-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
+                <div className="relative min-w-[200px] flex-1 sm:w-80">
+                  <Search
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    data-testid="sales-invoice-search"
+                    aria-label="Buscar ventas por factura, modelo, jugador, precio o cliente"
+                    placeholder="Buscar #0001, Real Madrid, Bellingham, 30, cliente..."
+                    value={invoiceSearch}
+                    onChange={(e) => setInvoiceSearch(e.target.value)}
+                    className="w-full min-h-[42px] rounded-lg border border-slate-700 bg-[#070D19] pl-9 pr-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="sales-history-filters-toggle"
+                  aria-expanded={filtersPanelOpen}
+                  onClick={() => setFiltersPanelOpen((prev) => !prev)}
+                  className={`inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                    filtersPanelOpen || activeFiltersCount > 0
+                      ? 'border-blue-500/60 bg-blue-600/15 text-blue-200'
+                      : 'border-slate-700 bg-[#070D19] text-slate-300 hover:border-slate-600 hover:text-white'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Filtros</span>
+                  {activeFiltersCount > 0 && (
+                    <span className="rounded-md bg-blue-500/25 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-blue-200">
+                      {activeFiltersCount}
+                    </span>
+                  )}
+                </button>
               </div>
             </div>
+
+            {filtersPanelOpen && (
+              <div
+                data-testid="sales-history-filters-panel"
+                className="mt-4 rounded-xl border border-slate-800 bg-[#080E1C] p-3.5 sm:p-4 space-y-3"
+              >
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="history-filter-customer"
+                      className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-400"
+                    >
+                      Cliente
+                    </label>
+                    <select
+                      id="history-filter-customer"
+                      data-testid="filter-history-customer"
+                      value={filterCustomer}
+                      onChange={(e) => setFilterCustomer(e.target.value)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1.5 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    >
+                      <option value="">Todos los clientes</option>
+                      {availableFilterCustomers.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="history-filter-model"
+                      className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-400"
+                    >
+                      Modelo
+                    </label>
+                    <select
+                      id="history-filter-model"
+                      data-testid="filter-history-model"
+                      value={filterModel}
+                      onChange={(e) => setFilterModel(e.target.value)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1.5 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    >
+                      <option value="">Todos los modelos</option>
+                      {availableFilterModels.map((model) => (
+                        <option key={model} value={model}>
+                          {model}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Fecha (Desde / Hasta)
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="date"
+                        aria-label="Fecha desde"
+                        data-testid="filter-history-date-from"
+                        value={filterDateFrom}
+                        onChange={(e) => setFilterDateFrom(e.target.value)}
+                        className="w-full min-w-0 min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2 py-1.5 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                      <input
+                        type="date"
+                        aria-label="Fecha hasta"
+                        data-testid="filter-history-date-to"
+                        value={filterDateTo}
+                        onChange={(e) => setFilterDateTo(e.target.value)}
+                        className="w-full min-w-0 min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2 py-1.5 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Monto USDT (Mín. / Máx.)
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        inputMode="decimal"
+                        aria-label="Monto mínimo USDT"
+                        data-testid="filter-history-amount-min"
+                        placeholder="Mín. $"
+                        value={filterAmountMin}
+                        onChange={(e) => setFilterAmountMin(e.target.value)}
+                        className="w-full min-w-0 min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1.5 font-mono-num text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        inputMode="decimal"
+                        aria-label="Monto máximo USDT"
+                        data-testid="filter-history-amount-max"
+                        placeholder="Máx. $"
+                        value={filterAmountMax}
+                        onChange={(e) => setFilterAmountMax(e.target.value)}
+                        className="w-full min-w-0 min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1.5 font-mono-num text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {activeFiltersCount > 0 && (
+                  <div className="flex items-center justify-end border-t border-slate-800/80 pt-2.5">
+                    <button
+                      type="button"
+                      data-testid="filter-history-clear"
+                      onClick={clearHistoryFilters}
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1 text-[11px] font-semibold text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                      Limpiar filtros
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {historyFeedback && (
               <div
@@ -4679,9 +4972,24 @@ export function SalesView({
                 Aún no hay ventas registradas. Registra la primera desde Ventas &gt; Registrar Venta.
               </p>
             ) : filteredSalesHistory.length === 0 ? (
-              <p className="mt-6 text-sm text-slate-400">
-                No se encontraron ventas que coincidan con &ldquo;{invoiceSearch}&rdquo;.
-              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-400">
+                <p>
+                  {invoiceSearch.trim() && activeFiltersCount > 0
+                    ? `No se encontraron ventas que coincidan con "${invoiceSearch}" y los filtros aplicados.`
+                    : activeFiltersCount > 0
+                      ? 'No se encontraron ventas que coincidan con los filtros aplicados.'
+                      : `No se encontraron ventas que coincidan con "${invoiceSearch}".`}
+                </p>
+                {activeFiltersCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearHistoryFilters}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1 text-xs font-semibold text-blue-300 hover:border-blue-500/50"
+                  >
+                    Limpiar filtros
+                  </button>
+                )}
+              </div>
             ) : (
               <>
                 <div className="mt-4 hidden md:block overflow-x-auto">
@@ -4745,6 +5053,10 @@ export function SalesView({
                           sale.paymentStatus === 'Cobrado' &&
                           sale.returnStatus !== 'Total' &&
                           Boolean(onConvertSaleToReceivable);
+                        const canNavigateToReturn =
+                          !sale.voided &&
+                          sale.returnStatus !== 'Total' &&
+                          Boolean(onNavigateToReturn);
                         const canVoidSale =
                           isAdmin && !sale.voided && Boolean(onVoidSale);
 
@@ -4887,6 +5199,17 @@ export function SalesView({
                                   />
                                   Factura JPG
                                 </button>
+                                {canNavigateToReturn && (
+                                  <button
+                                    type="button"
+                                    data-testid={`btn-sale-return-${sale.invoiceNumber || sale.id}`}
+                                    onClick={() => onNavigateToReturn?.(sale.id)}
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-blue-500/40 bg-blue-500/10 px-2.5 py-1 text-xs font-semibold text-blue-200 transition-colors hover:border-blue-400/60 hover:bg-blue-500/20 hover:text-white"
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                    Devolución / Cambio
+                                  </button>
+                                )}
                                 {canConvertToCxc && (
                                   <button
                                     type="button"
@@ -4926,6 +5249,10 @@ export function SalesView({
                       sale.paymentStatus === 'Cobrado' &&
                       sale.returnStatus !== 'Total' &&
                       Boolean(onConvertSaleToReceivable);
+                    const canNavigateToReturn =
+                      !sale.voided &&
+                      sale.returnStatus !== 'Total' &&
+                      Boolean(onNavigateToReturn);
                     const canVoidSale =
                       isAdmin && !sale.voided && Boolean(onVoidSale);
 
@@ -5005,6 +5332,17 @@ export function SalesView({
                               <FileImage className="h-3.5 w-3.5" aria-hidden="true" />
                               Factura JPG
                             </button>
+                            {canNavigateToReturn && (
+                              <button
+                                type="button"
+                                data-testid={`btn-sale-return-mobile-${sale.invoiceNumber || sale.id}`}
+                                onClick={() => onNavigateToReturn?.(sale.id)}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-blue-500/40 bg-blue-500/10 px-2.5 py-1 text-xs font-semibold text-blue-200 transition-colors hover:border-blue-400/60 hover:bg-blue-500/20 hover:text-white"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                Devolución / Cambio
+                              </button>
+                            )}
                             {canConvertToCxc && (
                               <button
                                 type="button"

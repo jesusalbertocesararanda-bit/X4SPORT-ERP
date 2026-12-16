@@ -5,12 +5,15 @@ import {
   buildCustomerDirectory,
   buildCustomerManagementDirectory,
   evaluateCustomerStatus,
+  normalizeCustomerName,
   searchCustomerDirectory,
   searchCustomerManagementDirectory,
 } from './customers';
 import {
+  normalizeAppState,
   prepareCustomerProfileUpdate,
   registerMultiItemSale,
+  sanitizeForFirebase,
   upsertCustomerProfile,
 } from './finance';
 import { SUBMODULE_ROUTES } from './navigation';
@@ -297,4 +300,130 @@ test('Ventas > Clientes submodule routes directly under Ventas and updates profi
     name: 'Ana Morales VIP',
   });
   assert.equal(dupAttempt.ok, false);
+});
+
+test('two distinct customers sharing the same phone (Valeria arenas #0089 $20 CxC vs Dreimer Ruiz #0090 $0) stay separate without overwriting or crossing debts', () => {
+  // Null-safety of normalizeCustomerName
+  assert.equal(normalizeCustomerName(undefined), '');
+  assert.equal(normalizeCustomerName(null), '');
+  assert.equal(normalizeCustomerName('  Valeria   arenas '), 'valeria arenas');
+
+  let state = createDemoSeedState();
+
+  // 1. Venta #0089 (crédito $20.00 pendientes) para Valeria arenas con teléfono 04122970188
+  const saleValeria = registerMultiItemSale(state, {
+    items: [{ skuId: 'sku-fcb-1', quantity: 1, unitPrice: 20 }],
+    customerName: 'Valeria arenas',
+    customerPhone: '04122970188',
+    seller: 'Jesús',
+    paymentStatus: 'Pendiente',
+    paidAmount: 0,
+  });
+  assert.equal(saleValeria.ok, true);
+  state = saleValeria.state;
+
+  // 2. Venta #0090 (contado $0 pendientes) para Dreimer Ruiz con el MISMO teléfono 04122970188
+  const saleDreimer = registerMultiItemSale(state, {
+    items: [{ skuId: 'sku-rma-1', quantity: 1, unitPrice: 25 }],
+    customerName: 'Dreimer Ruiz',
+    customerPhone: '04122970188',
+    seller: 'Josué',
+    paymentStatus: 'Cobrado',
+  });
+  assert.equal(saleDreimer.ok, true);
+  state = saleDreimer.state;
+
+  // Ambas fichas deben coexistir separadas en state.customers sin sobrescribirse
+  const valeriaProfile = state.customers?.find(
+    (c) => normalizeCustomerName(c.name) === 'valeria arenas',
+  );
+  const dreimerProfile = state.customers?.find(
+    (c) => normalizeCustomerName(c.name) === 'dreimer ruiz',
+  );
+  assert.ok(valeriaProfile);
+  assert.ok(dreimerProfile);
+  assert.notEqual(valeriaProfile.id, dreimerProfile.id);
+
+  // upsertCustomerProfile por nombre exacto conserva id, name y createdAt originales y completa city
+  const upsertValeria = upsertCustomerProfile(state, {
+    name: '  valeria   ARENAS ',
+    city: 'Valencia',
+  });
+  assert.equal(upsertValeria.ok, true);
+  state = upsertValeria.state;
+  const valeriaUpdated = state.customers?.find((c) => c.id === valeriaProfile.id);
+  assert.equal(valeriaUpdated?.name, 'Valeria arenas');
+  assert.equal(valeriaUpdated?.createdAt, valeriaProfile.createdAt);
+  assert.equal(valeriaUpdated?.city, 'Valencia');
+  assert.equal(valeriaUpdated?.phone, '04122970188');
+
+  // prepareCustomerProfileUpdate permite editar Dreimer Ruiz conservando el mismo teléfono 04122970188
+  const editDreimer = prepareCustomerProfileUpdate(state.customers, {
+    profileId: dreimerProfile.id,
+    name: 'Dreimer Ruiz',
+    phone: '04122970188',
+    city: 'Guacara',
+  });
+  assert.equal(editDreimer.ok, true);
+
+  // Directorio de Ventas y Directorio de Clientes mantienen separados a ambos y no cruzan deudas
+  const salesDir = buildCustomerDirectory(state.sales, state.customers);
+  assert.equal(
+    salesDir.filter((c) => c.phone === '04122970188').length,
+    2,
+  );
+
+  const mgmtDir = buildCustomerManagementDirectory(state);
+  const valeriaMgmt = mgmtDir.find(
+    (c) => normalizeCustomerName(c.name) === 'valeria arenas',
+  );
+  const dreimerMgmt = mgmtDir.find(
+    (c) => normalizeCustomerName(c.name) === 'dreimer ruiz',
+  );
+  assert.ok(valeriaMgmt);
+  assert.ok(dreimerMgmt);
+  assert.equal(valeriaMgmt.purchaseCount, 1);
+  assert.equal(valeriaMgmt.totalSpentUsd, 20);
+  assert.equal(valeriaMgmt.pendingCxcUsd, 20);
+  assert.equal(dreimerMgmt.purchaseCount, 1);
+  assert.equal(dreimerMgmt.totalSpentUsd, 25);
+  assert.equal(dreimerMgmt.pendingCxcUsd, 0);
+
+  // Coincidencia exacta no mezcla "Charles" con "Hermano de Charles"
+  const charlesEntry = mgmtDir.find(
+    (c) => normalizeCustomerName(c.name) === 'charles',
+  );
+  const hermanoEntry = mgmtDir.find(
+    (c) => normalizeCustomerName(c.name) === 'hermano de charles',
+  );
+  assert.equal(charlesEntry?.pendingCxcUsd, 45);
+  assert.equal(hermanoEntry?.pendingCxcUsd, 20);
+
+  // Auto-reparación idempotente al hidratar cuando falta Valeria arenas en state.customers
+  const damagedSnapshot = sanitizeForFirebase({
+    ...state,
+    customers: state.customers?.filter((c) => c.id !== valeriaProfile.id),
+  });
+  const salesBefore = JSON.stringify(damagedSnapshot.sales);
+  const recBefore = JSON.stringify(damagedSnapshot.receivables);
+  const cashBefore = damagedSnapshot.cashOnHand;
+
+  const repaired = normalizeAppState(damagedSnapshot);
+  assert.ok(
+    repaired.customers?.some(
+      (c) => normalizeCustomerName(c.name) === 'valeria arenas',
+    ),
+  );
+  assert.ok(
+    repaired.customers?.some(
+      (c) => normalizeCustomerName(c.name) === 'dreimer ruiz',
+    ),
+  );
+  assert.equal(JSON.stringify(repaired.sales), salesBefore);
+  assert.equal(JSON.stringify(repaired.receivables), recBefore);
+  assert.equal(repaired.cashOnHand, cashBefore);
+
+  // Segunda pasada idempotente: no agrega duplicados ni cambia referencia si ya está completo
+  const secondPass = normalizeAppState(repaired);
+  assert.equal(secondPass.customers?.length, repaired.customers?.length);
 });

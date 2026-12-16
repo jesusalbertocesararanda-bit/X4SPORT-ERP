@@ -53,7 +53,7 @@ function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
-export function normalizeCustomerText(value?: string): string {
+export function normalizeCustomerText(value?: string | null): string {
   return String(value ?? '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -62,13 +62,112 @@ export function normalizeCustomerText(value?: string): string {
     .replace(/\s+/g, ' ');
 }
 
+export function normalizeCustomerName(name?: string | null): string {
+  return normalizeCustomerText(name);
+}
+
 export function normalizePhoneDigits(phone?: string): string {
   return String(phone ?? '').replace(/\D/g, '');
 }
 
-export function isWalkInCustomerName(name?: string): boolean {
-  const norm = normalizeCustomerText(name);
+export function isWalkInCustomerName(name?: string | null): boolean {
+  const norm = normalizeCustomerName(name);
   return norm === '' || norm === 'cliente mostrador' || norm === 'mostrador';
+}
+
+const INITIAL_SEED_RECEIVABLE_IDS = new Set([
+  'rec-gabriel',
+  'rec-charles',
+  'rec-hermano-charles',
+  'rec-suegra',
+  'rec-jordy',
+  'rec-baron',
+  'rec-enyer',
+]);
+
+export function repairMissingCustomerProfiles(
+  existingCustomers: CustomerProfile[] | undefined,
+  sales: SaleRecord[],
+  receivables: ReceivableItem[],
+  settledReceivables: ReceivableItem[] = [],
+): CustomerProfile[] | undefined {
+  const currentList = Array.isArray(existingCustomers) ? existingCustomers : [];
+  const knownNormNames = new Set<string>();
+
+  for (const c of currentList) {
+    if (!c || typeof c !== 'object') continue;
+    const norm = normalizeCustomerName(c.name);
+    if (norm) knownNormNames.add(norm);
+    for (const alias of c.legacyAliases ?? []) {
+      const normAlias = normalizeCustomerName(alias);
+      if (normAlias) knownNormNames.add(normAlias);
+    }
+  }
+
+  const missingProfiles: CustomerProfile[] = [];
+  const ensureCustomerFromRecord = (
+    rawName: string | undefined,
+    fallbackId: string,
+    metadata?: {
+      phone?: string;
+      city?: string;
+      social?: string;
+      idDoc?: string;
+      createdAt?: string;
+    },
+  ) => {
+    const cleanName = String(rawName ?? '').trim();
+    if (!cleanName || isWalkInCustomerName(cleanName)) return;
+    const normName = normalizeCustomerName(cleanName);
+    if (
+      !normName ||
+      normName === 'cliente mostrador' ||
+      knownNormNames.has(normName)
+    ) {
+      return;
+    }
+    knownNormNames.add(normName);
+    const ts = metadata?.createdAt || '2026-01-01T00:00:00.000Z';
+    missingProfiles.push({
+      id: fallbackId,
+      name: cleanName,
+      ...(metadata?.phone?.trim() ? { phone: metadata.phone.trim() } : {}),
+      ...(metadata?.city?.trim() ? { city: metadata.city.trim() } : {}),
+      ...(metadata?.social?.trim() ? { social: metadata.social.trim() } : {}),
+      ...(metadata?.idDoc?.trim() ? { idDoc: metadata.idDoc.trim() } : {}),
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  };
+
+  for (const sale of sales) {
+    if (!sale || sale.voided) continue;
+    const rawName = sale.customerName || sale.debtorName;
+    const normKey = normalizeCustomerName(rawName).replace(/[^a-z0-9]+/g, '-');
+    ensureCustomerFromRecord(rawName, `cust-repaired-${normKey || sale.id}`, {
+      phone: sale.customerPhone,
+      city: sale.customerCity,
+      social: sale.customerSocial,
+      idDoc: sale.customerIdDoc,
+      createdAt:
+        sale.createdAt ||
+        (sale.saleDate ? `${sale.saleDate}T12:00:00.000Z` : undefined),
+    });
+  }
+
+  for (const rec of [...receivables, ...settledReceivables]) {
+    if (!rec || INITIAL_SEED_RECEIVABLE_IDS.has(rec.id)) continue;
+    const normKey = normalizeCustomerName(rec.debtor).replace(/[^a-z0-9]+/g, '-');
+    ensureCustomerFromRecord(rec.debtor, `cust-repaired-${normKey || rec.id}`, {
+      createdAt: rec.createdAt,
+    });
+  }
+
+  if (missingProfiles.length === 0) {
+    return existingCustomers;
+  }
+
+  return [...currentList, ...missingProfiles];
 }
 
 function summarizeSaleItems(sale: SaleRecord): string {
@@ -113,12 +212,10 @@ export function buildCustomerDirectory(
   const entries: CustomerHistorySummary[] = [];
   const profileIdIndex = new Map<string, number>();
   const nameIndex = new Map<string, number>();
-  const phoneIndex = new Map<string, number>();
 
   const registerIndices = (
     idx: number,
     normName: string,
-    phoneDigits: string,
     profile?: CustomerProfile,
   ) => {
     if (profile?.id && !profileIdIndex.has(profile.id)) {
@@ -127,26 +224,16 @@ export function buildCustomerDirectory(
     if (normName && !nameIndex.has(normName)) {
       nameIndex.set(normName, idx);
     }
-    if (phoneDigits.length >= 7 && !phoneIndex.has(phoneDigits)) {
-      phoneIndex.set(phoneDigits, idx);
-    }
     for (const alias of profile?.legacyAliases ?? []) {
-      const normAlias = normalizeCustomerText(alias);
+      const normAlias = normalizeCustomerName(alias);
       if (normAlias && !nameIndex.has(normAlias)) {
         nameIndex.set(normAlias, idx);
-      }
-    }
-    for (const legacyPhone of profile?.legacyPhones ?? []) {
-      const digits = normalizePhoneDigits(legacyPhone);
-      if (digits.length >= 7 && !phoneIndex.has(digits)) {
-        phoneIndex.set(digits, idx);
       }
     }
   };
 
   const findExistingIndex = (
     normName: string,
-    phoneDigits: string,
     profileId?: string,
   ): number => {
     if (profileId && profileIdIndex.has(profileId)) {
@@ -154,9 +241,6 @@ export function buildCustomerDirectory(
     }
     if (normName && nameIndex.has(normName)) {
       return nameIndex.get(normName)!;
-    }
-    if (phoneDigits.length >= 7 && phoneIndex.has(phoneDigits)) {
-      return phoneIndex.get(phoneDigits)!;
     }
     return -1;
   };
@@ -166,9 +250,9 @@ export function buildCustomerDirectory(
     if (!profile || typeof profile !== 'object') continue;
     const cleanName = profile.name?.trim();
     if (!cleanName || isWalkInCustomerName(cleanName)) continue;
-    const normName = normalizeCustomerText(cleanName);
+    const normName = normalizeCustomerName(cleanName);
     const phoneDigits = normalizePhoneDigits(profile.phone);
-    const existingIdx = findExistingIndex(normName, phoneDigits, profile.id);
+    const existingIdx = findExistingIndex(normName, profile.id);
 
     if (existingIdx >= 0) {
       const target = entries[existingIdx];
@@ -186,7 +270,7 @@ export function buildCustomerDirectory(
       if (profile.updatedAt > target.updatedAt) {
         target.updatedAt = profile.updatedAt;
       }
-      registerIndices(existingIdx, normName, phoneDigits, profile);
+      registerIndices(existingIdx, normName, profile);
       continue;
     }
 
@@ -209,7 +293,7 @@ export function buildCustomerDirectory(
       totalSpentUsd: 0,
       updatedAt: profile.updatedAt || profile.createdAt || '',
     });
-    registerIndices(idx, normName, phoneDigits, profile);
+    registerIndices(idx, normName, profile);
   }
 
   // Sort sales oldest -> newest so latest metadata naturally wins when updating
@@ -222,9 +306,9 @@ export function buildCustomerDirectory(
     const rawName = (sale.customerName || sale.debtorName || '').trim();
     if (isWalkInCustomerName(rawName)) continue;
 
-    const normName = normalizeCustomerText(rawName);
+    const normName = normalizeCustomerName(rawName);
     const phoneDigits = normalizePhoneDigits(sale.customerPhone);
-    const existingIdx = findExistingIndex(normName, phoneDigits);
+    const existingIdx = findExistingIndex(normName);
     const saleDate = getSaleEffectiveDate(sale);
     const saleSummary = summarizeSaleItems(sale);
 
@@ -239,7 +323,7 @@ export function buildCustomerDirectory(
         (!saleDate || saleDate <= (target.profileEditedAt ?? ''));
 
       if (!isProfileAuthoritative) {
-        target.name = rawName;
+        target.name = target.profileId ? target.name : rawName;
         if (sale.customerPhone?.trim()) target.phone = sale.customerPhone.trim();
         if (sale.customerCity?.trim()) target.city = sale.customerCity.trim();
         if (sale.customerSocial?.trim()) target.social = sale.customerSocial.trim();
@@ -255,7 +339,7 @@ export function buildCustomerDirectory(
       if (saleDate > target.updatedAt) {
         target.updatedAt = saleDate;
       }
-      registerIndices(existingIdx, normName, phoneDigits);
+      registerIndices(existingIdx, normName);
     } else {
       const idx = entries.length;
       entries.push({
@@ -273,7 +357,7 @@ export function buildCustomerDirectory(
         lastPurchaseAmountUsd: round2(sale.finalPrice || 0),
         updatedAt: saleDate,
       });
-      registerIndices(idx, normName, phoneDigits);
+      registerIndices(idx, normName);
     }
   }
 
@@ -294,13 +378,11 @@ export function buildCustomerManagementDirectory(
   const entries: CustomerManagementEntry[] = [];
   const profileIdIndex = new Map<string, number>();
   const nameIndex = new Map<string, number>();
-  const phoneIndex = new Map<string, number>();
   const saleIdToCustomerIndex = new Map<string, number>();
 
   const registerIndices = (
     idx: number,
     normName: string,
-    phoneDigits: string,
     profile?: CustomerProfile,
   ) => {
     if (profile?.id && !profileIdIndex.has(profile.id)) {
@@ -309,26 +391,16 @@ export function buildCustomerManagementDirectory(
     if (normName && !nameIndex.has(normName)) {
       nameIndex.set(normName, idx);
     }
-    if (phoneDigits.length >= 7 && !phoneIndex.has(phoneDigits)) {
-      phoneIndex.set(phoneDigits, idx);
-    }
     for (const alias of profile?.legacyAliases ?? []) {
-      const normAlias = normalizeCustomerText(alias);
+      const normAlias = normalizeCustomerName(alias);
       if (normAlias && !nameIndex.has(normAlias)) {
         nameIndex.set(normAlias, idx);
-      }
-    }
-    for (const legacyPhone of profile?.legacyPhones ?? []) {
-      const digits = normalizePhoneDigits(legacyPhone);
-      if (digits.length >= 7 && !phoneIndex.has(digits)) {
-        phoneIndex.set(digits, idx);
       }
     }
   };
 
   const findExistingIndex = (
     normName: string,
-    phoneDigits: string,
     profileId?: string,
   ): number => {
     if (profileId && profileIdIndex.has(profileId)) {
@@ -336,9 +408,6 @@ export function buildCustomerManagementDirectory(
     }
     if (normName && nameIndex.has(normName)) {
       return nameIndex.get(normName)!;
-    }
-    if (phoneDigits.length >= 7 && phoneIndex.has(phoneDigits)) {
-      return phoneIndex.get(phoneDigits)!;
     }
     return -1;
   };
@@ -349,9 +418,9 @@ export function buildCustomerManagementDirectory(
     const cleanName = profile.name?.trim();
     if (!cleanName || isWalkInCustomerName(cleanName)) continue;
 
-    const normName = normalizeCustomerText(cleanName);
+    const normName = normalizeCustomerName(cleanName);
     const phoneDigits = normalizePhoneDigits(profile.phone);
-    const existingIdx = findExistingIndex(normName, phoneDigits, profile.id);
+    const existingIdx = findExistingIndex(normName, profile.id);
 
     if (existingIdx >= 0) {
       const target = entries[existingIdx];
@@ -377,7 +446,7 @@ export function buildCustomerManagementDirectory(
       if (profile.updatedAt > target.lastActivityDate) {
         target.lastActivityDate = profile.updatedAt;
       }
-      registerIndices(existingIdx, normName, phoneDigits, profile);
+      registerIndices(existingIdx, normName, profile);
       continue;
     }
 
@@ -413,7 +482,7 @@ export function buildCustomerManagementDirectory(
         .map((p) => p.trim())
         .filter(Boolean),
     });
-    registerIndices(idx, normName, phoneDigits, profile);
+    registerIndices(idx, normName, profile);
   }
 
   // 2. Link sales oldest -> newest (preserving edited profile fields if newer)
@@ -425,9 +494,9 @@ export function buildCustomerManagementDirectory(
     const rawName = (sale.customerName || sale.debtorName || '').trim();
     if (isWalkInCustomerName(rawName)) continue;
 
-    const normName = normalizeCustomerText(rawName);
+    const normName = normalizeCustomerName(rawName);
     const phoneDigits = normalizePhoneDigits(sale.customerPhone);
-    let targetIdx = findExistingIndex(normName, phoneDigits);
+    let targetIdx = findExistingIndex(normName);
 
     if (targetIdx < 0 && sale.voided) {
       // Do not create brand-new standalone entries solely from voided walk-in/error sales
@@ -490,7 +559,7 @@ export function buildCustomerManagementDirectory(
         (!saleDate || saleDate <= (target.profileEditedAt ?? ''));
 
       if (!isProfileAuthoritative) {
-        target.name = rawName;
+        target.name = target.profileId ? target.name : rawName;
         if (sale.customerPhone?.trim()) target.phone = sale.customerPhone.trim();
         if (sale.customerCity?.trim()) target.city = sale.customerCity.trim();
         if (sale.customerSocial?.trim())
@@ -516,7 +585,7 @@ export function buildCustomerManagementDirectory(
       }
     }
 
-    registerIndices(targetIdx, normName, phoneDigits);
+    registerIndices(targetIdx, normName);
   }
 
   // 3. Link active and settled receivables (CxC) in read-only mode
@@ -524,17 +593,17 @@ export function buildCustomerManagementDirectory(
     const rawDebtor = (rec.debtor || '').trim();
     if (isWalkInCustomerName(rawDebtor) && !rec.saleId) return;
 
+    const normDebtor = normalizeCustomerName(rawDebtor);
     let targetIdx =
       rec.saleId && saleIdToCustomerIndex.has(rec.saleId)
         ? saleIdToCustomerIndex.get(rec.saleId)!
-        : findExistingIndex(normalizeCustomerText(rawDebtor), '');
+        : findExistingIndex(normDebtor);
 
     if (targetIdx < 0) {
       if (isWalkInCustomerName(rawDebtor)) return;
       targetIdx = entries.length;
-      const normName = normalizeCustomerText(rawDebtor);
       entries.push({
-        key: `cust-${normName}-rec-${targetIdx}`,
+        key: `cust-${normDebtor}-rec-${targetIdx}`,
         name: rawDebtor,
         purchaseCount: 0,
         totalUnits: 0,
@@ -550,7 +619,7 @@ export function buildCustomerManagementDirectory(
         knownNames: [rawDebtor],
         knownPhones: [],
       });
-      registerIndices(targetIdx, normName, '');
+      registerIndices(targetIdx, normDebtor);
     }
 
     const target = entries[targetIdx];
@@ -698,20 +767,22 @@ export function evaluateCustomerStatus(
 
   const matched =
     directory.find((customer) => {
-      const cName = normalizeCustomerText(customer.name);
-      const cAlias = normalizeCustomerText(customer.alias);
-      const cPhone = normalizePhoneDigits(customer.phone);
+      const cName = normalizeCustomerName(customer.name);
+      const cAlias = normalizeCustomerName(customer.alias);
       const legacyMatch = (customer.legacyAliases ?? []).some(
-        (la) => normalizeCustomerText(la) === normName,
+        (la) => normalizeCustomerName(la) === normName,
       );
-      const nameMatches =
-        Boolean(normName) &&
-        (cName === normName ||
+      if (normName) {
+        return (
+          cName === normName ||
           (Boolean(cAlias) && cAlias === normName) ||
-          legacyMatch);
-      const phoneMatches =
-        phoneDigits.length >= 7 && cPhone.length >= 7 && cPhone === phoneDigits;
-      return nameMatches || phoneMatches;
+          legacyMatch
+        );
+      }
+      const cPhone = normalizePhoneDigits(customer.phone);
+      return (
+        phoneDigits.length >= 7 && cPhone.length >= 7 && cPhone === phoneDigits
+      );
     }) ?? null;
 
   if (matched && matched.purchaseCount > 0) {

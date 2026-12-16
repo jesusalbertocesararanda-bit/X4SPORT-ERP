@@ -65,8 +65,10 @@ import type {
 } from '../types/erp';
 import {
   isWalkInCustomerName,
+  normalizeCustomerName,
   normalizeCustomerText,
   normalizePhoneDigits,
+  repairMissingCustomerProfiles,
 } from './customers';
 
 export const MAX_RECENT_MOVEMENTS = 300;
@@ -1293,25 +1295,17 @@ export interface ActionResult {
 function doesCustomerProfileMatchIdentifiers(
   profile: CustomerProfile,
   normName: string,
-  phoneDigits: string,
 ): boolean {
-  const cName = normalizeCustomerText(profile.name);
-  const cAlias = normalizeCustomerText(profile.alias);
-  const cPhone = normalizePhoneDigits(profile.phone);
-  const nameMatches =
-    Boolean(normName) &&
-    (cName === normName ||
-      (Boolean(cAlias) && cAlias === normName) ||
-      (profile.legacyAliases ?? []).some(
-        (la) => normalizeCustomerText(la) === normName,
-      ));
-  const phoneMatches =
-    phoneDigits.length >= 7 &&
-    ((cPhone.length >= 7 && cPhone === phoneDigits) ||
-      (profile.legacyPhones ?? []).some(
-        (lp) => normalizePhoneDigits(lp) === phoneDigits,
-      ));
-  return nameMatches || phoneMatches;
+  if (!normName) return false;
+  const cName = normalizeCustomerName(profile.name);
+  const cAlias = normalizeCustomerName(profile.alias);
+  return (
+    cName === normName ||
+    (Boolean(cAlias) && cAlias === normName) ||
+    (profile.legacyAliases ?? []).some(
+      (la) => normalizeCustomerName(la) === normName,
+    )
+  );
 }
 
 function mergeCustomerProfileIntoList(
@@ -1332,25 +1326,19 @@ function mergeCustomerProfileIntoList(
   const cleanNotes = input.notes?.trim() || undefined;
 
   const list = [...(existingList ?? [])];
-  const normName = normalizeCustomerText(cleanName);
-  const phoneDigits = normalizePhoneDigits(cleanPhone);
+  const normName = normalizeCustomerName(cleanName);
 
-  const matchIdx = list.findIndex((c) => {
-    if (input.id && c.id === input.id) return true;
-    return doesCustomerProfileMatchIdentifiers(c, normName, phoneDigits);
-  });
+  const matchIdx = list.findIndex(
+    (c) => normalizeCustomerName(c.name) === normName,
+  );
 
   if (matchIdx >= 0) {
     const prev = list[matchIdx];
-    const matchedViaLegacyOnly =
-      Boolean(prev.profileEditedAt) &&
-      normalizeCustomerText(prev.name) !== normName &&
-      (prev.legacyAliases ?? []).some(
-        (la) => normalizeCustomerText(la) === normName,
-      );
     list[matchIdx] = {
       ...prev,
-      name: matchedViaLegacyOnly ? prev.name : cleanName,
+      id: prev.id,
+      name: prev.name,
+      createdAt: prev.createdAt,
       alias: cleanAlias ?? prev.alias,
       phone: cleanPhone ?? prev.phone,
       city: cleanCity ?? prev.city,
@@ -1419,23 +1407,10 @@ export function prepareCustomerProfileUpdate(
   }
   if (targetIdx < 0 && context?.previousNames?.length) {
     for (const prevName of context.previousNames) {
-      const normPrev = normalizeCustomerText(prevName);
+      const normPrev = normalizeCustomerName(prevName);
       if (!normPrev) continue;
       const found = list.findIndex((c) =>
-        doesCustomerProfileMatchIdentifiers(c, normPrev, ''),
-      );
-      if (found >= 0) {
-        targetIdx = found;
-        break;
-      }
-    }
-  }
-  if (targetIdx < 0 && context?.previousPhones?.length) {
-    for (const prevPhone of context.previousPhones) {
-      const digits = normalizePhoneDigits(prevPhone);
-      if (digits.length < 7) continue;
-      const found = list.findIndex((c) =>
-        doesCustomerProfileMatchIdentifiers(c, '', digits),
+        doesCustomerProfileMatchIdentifiers(c, normPrev),
       );
       if (found >= 0) {
         targetIdx = found;
@@ -1444,35 +1419,29 @@ export function prepareCustomerProfileUpdate(
     }
   }
   if (targetIdx < 0 && !input.profileId && !context?.previousNames?.length) {
-    // Creating a new customer from Clientes directory: check against existing profiles
+    // Creating a new customer from Clientes directory: check against existing profiles by normalized name
     const exactDuplicate = list.find((c) =>
-      doesCustomerProfileMatchIdentifiers(c, normNewName, newPhoneDigits),
+      doesCustomerProfileMatchIdentifiers(c, normNewName),
     );
     if (exactDuplicate) {
       return {
         ok: false,
-        error: `Ya existe un cliente registrado con ese nombre o teléfono (${exactDuplicate.name}). Selecciónalo en la lista para editarlo sin duplicar.`,
+        error: `Ya existe un cliente registrado con ese nombre (${exactDuplicate.name}). Selecciónalo en la lista para editarlo sin duplicar.`,
       };
     }
   }
 
-  // Prevent colliding with a DIFFERENT customer profile when renaming or editing phone
+  // Prevent colliding with a DIFFERENT customer profile when renaming
   const conflictingIdx = list.findIndex((c, idx) => {
     if (idx === targetIdx) return false;
-    const samePrimaryName = normalizeCustomerText(c.name) === normNewName;
-    const cDigits = normalizePhoneDigits(c.phone);
-    const samePrimaryPhone =
-      newPhoneDigits.length >= 7 &&
-      cDigits.length >= 7 &&
-      cDigits === newPhoneDigits;
-    return samePrimaryName || samePrimaryPhone;
+    return normalizeCustomerName(c.name) === normNewName;
   });
 
   if (conflictingIdx >= 0) {
     const conflict = list[conflictingIdx];
     return {
       ok: false,
-      error: `Ya existe otro cliente registrado con ese nombre o teléfono (${conflict.name}). Evita duplicados actualizando esa ficha directamente.`,
+      error: `Ya existe otro cliente registrado con ese nombre (${conflict.name}). Evita duplicados actualizando esa ficha directamente.`,
     };
   }
 
@@ -7437,9 +7406,9 @@ export function normalizeAppState(raw: unknown): AppState {
       auditHistory: parsed.auditHistory
         ? toArray<InventoryAuditSession>(parsed.auditHistory)
         : [],
-      ...(parsed.customers
-        ? {
-            customers: toArray<CustomerProfile>(parsed.customers).filter(
+      ...(() => {
+        const normalizedExisting = parsed.customers
+          ? toArray<CustomerProfile>(parsed.customers).filter(
               (c): c is CustomerProfile =>
                 Boolean(
                   c &&
@@ -7447,9 +7416,24 @@ export function normalizeAppState(raw: unknown): AppState {
                     typeof c.name === 'string' &&
                     c.name.trim().length > 0,
                 ),
-            ),
-          }
-        : {}),
+            )
+          : undefined;
+        const normalizedSales = toArray<SaleRecord>(parsed.sales).map((s) => ({
+          ...s,
+          customerName: s.customerName || s.debtorName || 'Cliente Mostrador',
+        }));
+        const normalizedReceivables = toArray<ReceivableItem>(parsed.receivables);
+        const normalizedSettled = parsed.settledReceivables
+          ? toArray<ReceivableItem>(parsed.settledReceivables)
+          : [];
+        const repairedCustomers = repairMissingCustomerProfiles(
+          normalizedExisting,
+          normalizedSales,
+          normalizedReceivables,
+          normalizedSettled,
+        );
+        return repairedCustomers ? { customers: repairedCustomers } : {};
+      })(),
       ...(parsed.seenAlertIds
         ? { seenAlertIds: toArray<string>(parsed.seenAlertIds) }
         : {}),

@@ -27,7 +27,6 @@ import {
 } from './auth';
 import {
   normalizeCustomerText,
-  normalizePhoneDigits,
 } from './customers';
 import {
   type ActionResult,
@@ -908,7 +907,6 @@ function findCustomerTargetKeyInRemoteMap(
   rawCustomers: unknown,
   targetIds: Set<string>,
   targetNames: Set<string>,
-  targetPhones: Set<string>,
 ): string | null {
   if (!rawCustomers || typeof rawCustomers !== 'object') return null;
   const entries = Array.isArray(rawCustomers)
@@ -924,7 +922,7 @@ function findCustomerTargetKeyInRemoteMap(
     }
   }
 
-  // Pass 2: normalized name / legacy alias / phone match
+  // Pass 2: normalized name / legacy alias match (never match by phone)
   for (const [key, val] of entries) {
     if (!val || typeof val !== 'object') continue;
     const item = val as Partial<CustomerProfile>;
@@ -936,16 +934,6 @@ function findCustomerTargetKeyInRemoteMap(
       .map((v) => normalizeCustomerText(v))
       .filter(Boolean);
     if (cNames.some((n) => targetNames.has(n))) {
-      return key;
-    }
-
-    const cPhones = [
-      item.phone ?? '',
-      ...(Array.isArray(item.legacyPhones) ? item.legacyPhones : []),
-    ]
-      .map((p) => normalizePhoneDigits(p))
-      .filter((d) => d.length >= 7);
-    if (cPhones.some((d) => targetPhones.has(d))) {
       return key;
     }
   }
@@ -981,16 +969,6 @@ export async function saveSingleCustomerProfileToFirebase(
       .map((n) => normalizeCustomerText(n))
       .filter(Boolean),
   );
-  const targetPhones = new Set<string>(
-    [
-      profile.phone ?? '',
-      ...(profile.legacyPhones ?? []),
-      ...(options?.matchPhones ?? []),
-    ]
-      .map((p) => normalizePhoneDigits(p))
-      .filter((d) => d.length >= 7),
-  );
-
   let rawCustomers: unknown = null;
   if (typeof customersRef.once === 'function') {
     const snap = await customersRef.once('value');
@@ -1001,7 +979,6 @@ export async function saveSingleCustomerProfileToFirebase(
     rawCustomers,
     targetIds,
     targetNames,
-    targetPhones,
   );
   const safeFallbackKey = profile.id.replace(/[.#$/[\]]/g, '_');
   const targetKey = matchedKey ?? safeFallbackKey;

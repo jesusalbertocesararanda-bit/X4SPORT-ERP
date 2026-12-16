@@ -259,6 +259,7 @@ export default function App() {
   });
   const activeTab: TabId = SUBMODULE_ROUTES[activeSubModule].tab;
   const breadcrumb = getBreadcrumbParts(activeSubModule);
+  const [preselectedReturnSaleId, setPreselectedReturnSaleId] = useState<string | null>(null);
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -676,6 +677,15 @@ export default function App() {
     if (alert.targetTab) {
       setActiveSubModule(tabToDefaultSubModule(alert.targetTab));
     }
+  }, []);
+
+  const handleNavigateToReturnForSale = useCallback((saleId: string) => {
+    setPreselectedReturnSaleId(saleId);
+    setActiveSubModule('ventas-devoluciones');
+  }, []);
+
+  const handleConsumePreselectedReturnSale = useCallback(() => {
+    setPreselectedReturnSaleId(null);
   }, []);
 
   const checkAdminPermission = useCallback((actionName: string): boolean => {
@@ -3571,6 +3581,7 @@ export default function App() {
                   onSaveCustomerProfile={handleSaveCustomerProfile}
                   onConvertSaleToReceivable={handleConvertSaleToReceivable}
                   onVoidSale={handleVoidSale}
+                  onNavigateToReturn={handleNavigateToReturnForSale}
                 />
               )}
 
@@ -3579,6 +3590,8 @@ export default function App() {
                   state={state}
                   currentUser={currentUser}
                   brandIdentity={generalConfig.brandIdentity}
+                  preselectedSaleId={preselectedReturnSaleId}
+                  onConsumePreselectedSale={handleConsumePreselectedReturnSale}
                   onProcessReturnOrExchange={handleProcessReturnOrExchange}
                 />
               )}
