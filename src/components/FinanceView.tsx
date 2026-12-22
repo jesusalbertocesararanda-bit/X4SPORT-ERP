@@ -76,6 +76,11 @@ import {
   formatConfirmUsdt,
   type TransactionConfirmRequest,
 } from '../utils/transactionConfirm';
+import {
+  normalizeMatrixRates,
+  summarizeBreakEvenPeriod,
+} from '../utils/breakEven';
+import { BreakEvenView } from './BreakEvenView';
 
 interface FinanceViewProps {
   state: AppState;
@@ -249,6 +254,17 @@ export function FinanceView({
   const maritimeGoalUsd = round2(
     Math.max(1, effectiveMatrixParams.maritimeGoalUsd ?? 1500),
   );
+
+  const [financeSubTab, setFinanceSubTab] = useState<'operacion' | 'equilibrio'>('operacion');
+  const monthBreakEvenSummary = useMemo(() => {
+    const rates = normalizeMatrixRates(effectiveMatrixParams);
+    return summarizeBreakEvenPeriod({
+      sales: state.sales,
+      operatingExpenses: state.operatingExpenses,
+      period: 'month',
+      rates,
+    });
+  }, [state.sales, state.operatingExpenses, effectiveMatrixParams]);
 
   const showAllSections = !activeSection;
   const showMatrizSection = showAllSections || activeSection === 'matriz';
@@ -1160,6 +1176,89 @@ export function FinanceView({
           </p>
         </div>
       </div>
+
+      {/* Sub-pestañas locales de Finanzas: Operación y Fondos vs Punto de Equilibrio (solo lectura) */}
+      <div
+        role="tablist"
+        aria-label="Submódulos de Finanzas"
+        className="inline-flex w-full sm:w-auto items-center gap-1.5 rounded-xl border border-slate-800 bg-[#080E1C] p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={financeSubTab === 'operacion'}
+          data-testid="tab-finance-operacion"
+          onClick={() => setFinanceSubTab('operacion')}
+          className={`flex-1 sm:flex-none inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+            financeSubTab === 'operacion'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+          }`}
+        >
+          Operación y Fondos
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={financeSubTab === 'equilibrio'}
+          data-testid="tab-finance-equilibrio"
+          onClick={() => setFinanceSubTab('equilibrio')}
+          className={`flex-1 sm:flex-none inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+            financeSubTab === 'equilibrio'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+          }`}
+        >
+          <Scale className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          Punto de Equilibrio
+        </button>
+      </div>
+
+      {financeSubTab === 'equilibrio' ? (
+        <BreakEvenView
+          sales={state.sales}
+          operatingExpenses={state.operatingExpenses}
+          inventory={state.inventory}
+          matrixParams={effectiveMatrixParams}
+        />
+      ) : (
+        <>
+          {showMatrizSection && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#080E1C] px-3.5 py-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Scale className="h-3.5 w-3.5 shrink-0 text-blue-400" aria-hidden="true" />
+                <span className="truncate text-slate-300">
+                  {monthBreakEvenSummary.gastosOperativosPeriodo === 0 ? (
+                    'Equilibrio del mes: sin gastos fijos registrados'
+                  ) : monthBreakEvenSummary.contribucionNetaPeriodo >=
+                    monthBreakEvenSummary.gastosOperativosPeriodo ? (
+                    <>
+                      Equilibrio del mes:{' '}
+                      <strong className="font-mono-num text-emerald-400">
+                        {monthBreakEvenSummary.coberturaPct?.toFixed(0)}%
+                      </strong>{' '}
+                      (sobre la meta)
+                    </>
+                  ) : (
+                    <>
+                      Equilibrio del mes:{' '}
+                      <strong className="font-mono-num text-amber-400">
+                        {monthBreakEvenSummary.coberturaPct?.toFixed(0) ?? '0'}%
+                      </strong>{' '}
+                      cubierto
+                    </>
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFinanceSubTab('equilibrio')}
+                className="shrink-0 font-semibold text-blue-400 hover:text-blue-300 transition-colors whitespace-nowrap"
+              >
+                Ver análisis →
+              </button>
+            </div>
+          )}
 
       {feedback && (
         <div
@@ -3331,6 +3430,8 @@ export function FinanceView({
         </section>
         )}
       </div>
+      )}
+        </>
       )}
 
       {/* Modal Arqueo / Ajustar Caja */}
