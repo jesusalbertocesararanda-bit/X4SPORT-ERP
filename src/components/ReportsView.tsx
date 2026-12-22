@@ -1,8 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowDownUp,
   ArrowLeftRight,
+  ArrowUp,
+  ArrowUpDown,
   CheckCircle2,
   ClipboardList,
   Download,
@@ -25,22 +28,49 @@ import {
   type ReportRowVoucherSource,
 } from '../utils/movementVoucherResolver';
 import {
-  buildReportExcelSheetData,
-  countActiveReportFilters,
-  DEFAULT_REPORT_FILTERS,
-  filterAdjustmentsReportRows,
-  filterAvailableStockReportRows,
-  filterBulkImportsReportRows,
-  filterCustomersReportRows,
-  filterPurchasesReportRows,
-  filterReturnsReportRows,
-  filterSalesReportRows,
-  filterStockMovementsReportRows,
+  buildCanonicalTeamOptions,
+  buildMultiReportExcelSheetData,
+  countActiveMultiReportFilters,
+  DEFAULT_MULTI_REPORT_FILTERS,
+  EMPTY_REPORT_SORT_STATE,
+  filterAdjustmentsMulti,
+  filterAvailableStockMulti,
+  filterBulkImportsMulti,
+  filterCustomersMulti,
+  filterPurchasesMulti,
+  filterReturnsMulti,
+  filterSalesMulti,
+  filterStockMovementsMulti,
+  getNextSortConfig,
+  sortAdjustmentsReportRows,
+  sortAvailableStockReportRows,
+  sortBulkImportsReportRows,
+  sortCustomersReportRows,
+  sortPurchasesReportRows,
+  sortReturnsReportRows,
+  sortSalesReportRows,
+  sortStockMovementsReportRows,
+  toLegacyReportFilters,
+  type MultiReportFilters,
+  type MultiSelectOption,
+  type ReportSortState,
+  type SortDirection,
+  type TableSortConfig,
+} from '../utils/reportFilters';
+import {
+  buildAdjustmentsReportRows,
+  buildAvailableStockReportRows,
+  buildBulkImportsReportRows,
+  buildPurchasesReportRows,
+  buildReturnsReportRows,
+  buildSalesReportRows,
+  buildStockMovementsReportRows,
   type ReportFilters,
   type ReportSummaryTotals,
   type ReportType,
 } from '../utils/reports';
 import type { VoucherReceiptData } from '../utils/voucherBuilders';
+import { MultiSelectDropdown } from './MultiSelectDropdown';
 import { ReportDocumentModal } from './ReportDocumentModal';
 import { VoucherReceiptModal } from './VoucherReceiptModal';
 
@@ -56,7 +86,8 @@ interface ReportTabMeta {
   shortLabel: string;
   icon: typeof ShoppingBag;
   description: string;
-  applicableFilters: (keyof ReportFilters)[];
+  applicableFilters: (keyof MultiReportFilters)[];
+  legacyApplicableFilters: (keyof ReportFilters)[];
   totalUsdLabel: string;
   totalUnitsLabel: string;
 }
@@ -69,6 +100,20 @@ const REPORT_TABS: ReportTabMeta[] = [
     icon: ShoppingBag,
     description: 'Detalle por línea vendida, vendedor, condición contado/crédito y método de pago.',
     applicableFilters: [
+      'dateFrom',
+      'dateTo',
+      'search',
+      'teams',
+      'sizes',
+      'versions',
+      'customer',
+      'city',
+      'sellers',
+      'paymentConditions',
+      'amountMin',
+      'amountMax',
+    ],
+    legacyApplicableFilters: [
       'dateFrom',
       'dateTo',
       'search',
@@ -94,6 +139,17 @@ const REPORT_TABS: ReportTabMeta[] = [
       'dateFrom',
       'dateTo',
       'search',
+      'teams',
+      'sizes',
+      'versions',
+      'shippingTypes',
+      'amountMin',
+      'amountMax',
+    ],
+    legacyApplicableFilters: [
+      'dateFrom',
+      'dateTo',
+      'search',
       'size',
       'version',
       'shippingType',
@@ -110,6 +166,20 @@ const REPORT_TABS: ReportTabMeta[] = [
     icon: Users,
     description: 'Directorio consolidado de clientes, compras filtradas, unidades y saldo CxC.',
     applicableFilters: [
+      'dateFrom',
+      'dateTo',
+      'search',
+      'teams',
+      'sizes',
+      'versions',
+      'customer',
+      'city',
+      'sellers',
+      'paymentConditions',
+      'amountMin',
+      'amountMax',
+    ],
+    legacyApplicableFilters: [
       'dateFrom',
       'dateTo',
       'search',
@@ -135,6 +205,19 @@ const REPORT_TABS: ReportTabMeta[] = [
       'dateFrom',
       'dateTo',
       'search',
+      'teams',
+      'sizes',
+      'versions',
+      'customer',
+      'city',
+      'sellers',
+      'amountMin',
+      'amountMax',
+    ],
+    legacyApplicableFilters: [
+      'dateFrom',
+      'dateTo',
+      'search',
       'size',
       'version',
       'customer',
@@ -156,6 +239,16 @@ const REPORT_TABS: ReportTabMeta[] = [
       'dateFrom',
       'dateTo',
       'search',
+      'teams',
+      'sizes',
+      'versions',
+      'amountMin',
+      'amountMax',
+    ],
+    legacyApplicableFilters: [
+      'dateFrom',
+      'dateTo',
+      'search',
       'size',
       'version',
       'amountMin',
@@ -171,6 +264,21 @@ const REPORT_TABS: ReportTabMeta[] = [
     icon: ArrowDownUp,
     description: 'Movimientos consolidados de stock: compras, ventas, devoluciones y ajustes.',
     applicableFilters: [
+      'dateFrom',
+      'dateTo',
+      'search',
+      'teams',
+      'sizes',
+      'versions',
+      'customer',
+      'city',
+      'sellers',
+      'paymentConditions',
+      'shippingTypes',
+      'amountMin',
+      'amountMax',
+    ],
+    legacyApplicableFilters: [
       'dateFrom',
       'dateTo',
       'search',
@@ -200,6 +308,13 @@ const REPORT_TABS: ReportTabMeta[] = [
       'amountMin',
       'amountMax',
     ],
+    legacyApplicableFilters: [
+      'dateFrom',
+      'dateTo',
+      'search',
+      'amountMin',
+      'amountMax',
+    ],
     totalUsdLabel: 'Volumen Importado (USDT)',
     totalUnitsLabel: 'Unidades Procesadas',
   },
@@ -209,11 +324,92 @@ const REPORT_TABS: ReportTabMeta[] = [
     shortLabel: 'Stock Disponible',
     icon: PackageCheck,
     description: 'Franelas disponibles en stock (> 0 uds) desglosadas por talla, PVP y valor FIFO.',
-    applicableFilters: ['search', 'size', 'version', 'amountMin', 'amountMax'],
+    applicableFilters: ['search', 'teams', 'sizes', 'versions', 'amountMin', 'amountMax'],
+    legacyApplicableFilters: ['search', 'size', 'version', 'amountMin', 'amountMax'],
     totalUsdLabel: 'Valor Inventario FIFO (USDT)',
     totalUnitsLabel: 'Total Disponible (uds)',
   },
 ];
+
+const VERSION_OPTIONS: MultiSelectOption[] = [
+  { value: 'Player', label: 'Player' },
+  { value: 'Retro', label: 'Retro' },
+  { value: 'Fans', label: 'Fans' },
+];
+
+const SELLER_OPTIONS: MultiSelectOption[] = [
+  { value: 'Jesús', label: 'Jesús' },
+  { value: 'Josué', label: 'Josué' },
+  { value: 'Gabriel', label: 'Gabriel' },
+  { value: 'Sin Asignar', label: 'Sin Asignar' },
+];
+
+const PAYMENT_CONDITION_OPTIONS: MultiSelectOption[] = [
+  { value: 'Contado', label: 'Contado' },
+  { value: 'Crédito', label: 'Crédito' },
+];
+
+const SHIPPING_TYPE_OPTIONS: MultiSelectOption[] = [
+  { value: 'Marítimo', label: 'Marítimo' },
+  { value: 'Aéreo', label: 'Aéreo' },
+];
+
+interface SortableThProps {
+  label: ReactNode;
+  columnKey: string;
+  defaultDirection: SortDirection;
+  activeSort: TableSortConfig | null;
+  onSort: (columnKey: string, defaultDirection: SortDirection) => void;
+  align?: 'left' | 'center' | 'right';
+  className?: string;
+}
+
+function SortableTh({
+  label,
+  columnKey,
+  defaultDirection,
+  activeSort,
+  onSort,
+  align = 'left',
+  className = '',
+}: SortableThProps) {
+  const isActive = activeSort?.key === columnKey;
+  const direction = isActive ? activeSort.direction : null;
+  const ariaSort = isActive
+    ? direction === 'asc'
+      ? 'ascending'
+      : 'descending'
+    : 'none';
+  const justifyClass =
+    align === 'right'
+      ? 'justify-end text-right'
+      : align === 'center'
+        ? 'justify-center text-center'
+        : 'justify-start text-left';
+
+  return (
+    <th scope="col" aria-sort={ariaSort} className={`p-0 ${className}`}>
+      <button
+        type="button"
+        onClick={() => onSort(columnKey, defaultDirection)}
+        className={`flex w-full min-h-[40px] cursor-pointer select-none items-center gap-1.5 px-3 py-2.5 uppercase tracking-wider transition-colors hover:bg-slate-800/50 hover:text-white ${justifyClass} ${
+          isActive ? 'text-blue-400 font-semibold' : 'text-slate-400'
+        }`}
+      >
+        <span>{label}</span>
+        {isActive ? (
+          direction === 'asc' ? (
+            <ArrowUp className="h-3.5 w-3.5 shrink-0 text-blue-400" aria-hidden="true" />
+          ) : (
+            <ArrowDown className="h-3.5 w-3.5 shrink-0 text-blue-400" aria-hidden="true" />
+          )
+        ) : (
+          <ArrowUpDown className="h-3 w-3 shrink-0 opacity-45" aria-hidden="true" />
+        )}
+      </button>
+    </th>
+  );
+}
 
 const STANDARD_SIZES = ['S', 'M', 'L', 'XL', 'XXL'] as const;
 
@@ -223,7 +419,13 @@ export function ReportsView({
   brandIdentity,
 }: ReportsViewProps) {
   const [reportType, setReportType] = useState<ReportType>('ventas');
-  const [filters, setFilters] = useState<ReportFilters>(DEFAULT_REPORT_FILTERS);
+  const [filters, setFilters] = useState<MultiReportFilters>(
+    DEFAULT_MULTI_REPORT_FILTERS,
+  );
+  const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
+  const [sortState, setSortState] = useState<ReportSortState>(
+    EMPTY_REPORT_SORT_STATE,
+  );
   const [isDocModalOpen, setIsDocModalOpen] = useState(false);
   const [activeVoucher, setActiveVoucher] = useState<VoucherReceiptData | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -238,16 +440,33 @@ export function ReportsView({
     }
   };
 
+  const handleToggleSort = (
+    columnKey: string,
+    defaultDirection: SortDirection,
+  ) => {
+    setSortState((prev) => ({
+      ...prev,
+      [reportType]: getNextSortConfig(
+        prev[reportType],
+        columnKey,
+        defaultDirection,
+      ),
+    }));
+  };
+
   const activeTabMeta = useMemo(
     () => REPORT_TABS.find((t) => t.id === reportType) ?? REPORT_TABS[0],
     [reportType],
   );
 
-  const supportsFilter = (key: keyof ReportFilters) =>
+  const activeSort = sortState[reportType];
+
+  const supportsFilter = (key: keyof MultiReportFilters) =>
     activeTabMeta.applicableFilters.includes(key);
 
   const activeFilterCount = useMemo(
-    () => countActiveReportFilters(filters, activeTabMeta.applicableFilters),
+    () =>
+      countActiveMultiReportFilters(filters, activeTabMeta.applicableFilters),
     [filters, activeTabMeta],
   );
 
@@ -267,6 +486,92 @@ export function ReportsView({
       .sort((a, b) => a.localeCompare(b));
     return [...STANDARD_SIZES, ...extraSizes];
   }, [state.inventory, state.sales]);
+
+  const sizeOptions = useMemo<MultiSelectOption[]>(
+    () => availableSizes.map((s) => ({ value: s, label: s })),
+    [availableSizes],
+  );
+
+  // Filas base de cada pestaña (memorizadas una sola vez por cambio de state)
+  const baseSalesRows = useMemo(() => buildSalesReportRows(state), [state]);
+  const basePurchasesRows = useMemo(
+    () => buildPurchasesReportRows(state),
+    [state],
+  );
+  const baseReturnsRows = useMemo(() => buildReturnsReportRows(state), [state]);
+  const baseAdjustmentsRows = useMemo(
+    () => buildAdjustmentsReportRows(state),
+    [state],
+  );
+  const baseMovementsRows = useMemo(
+    () => buildStockMovementsReportRows(state),
+    [state],
+  );
+  const baseBulkImportsRows = useMemo(
+    () => buildBulkImportsReportRows(state),
+    [state],
+  );
+  const baseAvailableStockRows = useMemo(
+    () => buildAvailableStockReportRows(state),
+    [state],
+  );
+
+  // Opciones canónicas de Equipo(s) por pestaña real (evita duplicados y solo muestra "Sin equipo" si aplica)
+  const teamOptions = useMemo<MultiSelectOption[]>(() => {
+    const entries: Array<{ team?: string; model?: string }> = [];
+    if (reportType === 'ventas') {
+      baseSalesRows.forEach((r) =>
+        entries.push({ team: r.team, model: r.modelLabel }),
+      );
+    } else if (reportType === 'compras') {
+      basePurchasesRows.forEach((r) =>
+        entries.push({ team: r.team, model: r.model }),
+      );
+    } else if (reportType === 'clientes') {
+      (state.sales ?? []).forEach((s) => {
+        if (s.voided) return;
+        if (s.items && s.items.length > 0) {
+          s.items.forEach((it) =>
+            entries.push({ team: it.team || s.team, model: it.modelLabel }),
+          );
+        } else {
+          entries.push({ team: s.team, model: s.modelLabel });
+        }
+      });
+    } else if (reportType === 'devoluciones') {
+      baseReturnsRows.forEach((r) => {
+        entries.push({ model: r.returnedModelLabel });
+        if (r.replacementModelLabel) {
+          entries.push({ model: r.replacementModelLabel });
+        }
+      });
+    } else if (reportType === 'ajustes') {
+      baseAdjustmentsRows.forEach((r) => {
+        entries.push({ model: r.modelLabel });
+        if (r.targetModelLabel) {
+          entries.push({ model: r.targetModelLabel });
+        }
+      });
+    } else if (reportType === 'movimientos') {
+      baseMovementsRows.forEach((r) =>
+        entries.push({ team: r.team, model: r.modelLabel }),
+      );
+    } else if (reportType === 'inventario') {
+      baseAvailableStockRows.forEach((r) =>
+        entries.push({ team: r.team, model: r.model }),
+      );
+    }
+    return buildCanonicalTeamOptions(entries);
+  }, [
+    reportType,
+    state.sales,
+    baseSalesRows,
+    basePurchasesRows,
+    baseReturnsRows,
+    baseAdjustmentsRows,
+    baseMovementsRows,
+    baseAvailableStockRows,
+  ]);
 
   // Suggestions for Ciudad & Cliente datalists
   const { knownCustomers, knownCities } = useMemo(() => {
@@ -291,38 +596,82 @@ export function ReportsView({
     };
   }, [state.customers, state.sales, state.receivables]);
 
-  // Filtered datasets for each of the 8 views
+  // Pipeline: Datos base -> Filtros cruzados (OR interno + AND cruzado + Equipo(s)) -> Ordenamiento activo
   const salesResult = useMemo(
-    () => filterSalesReportRows(state, filters),
-    [state, filters],
+    () => filterSalesMulti(baseSalesRows, filters),
+    [baseSalesRows, filters],
   );
+  const sortedSalesRows = useMemo(
+    () => sortSalesReportRows(salesResult.rows, sortState.ventas),
+    [salesResult.rows, sortState.ventas],
+  );
+
   const purchasesResult = useMemo(
-    () => filterPurchasesReportRows(state, filters),
-    [state, filters],
+    () => filterPurchasesMulti(basePurchasesRows, filters),
+    [basePurchasesRows, filters],
   );
+  const sortedPurchasesRows = useMemo(
+    () => sortPurchasesReportRows(purchasesResult.rows, sortState.compras),
+    [purchasesResult.rows, sortState.compras],
+  );
+
   const customersResult = useMemo(
-    () => filterCustomersReportRows(state, filters),
+    () => filterCustomersMulti(state, filters),
     [state, filters],
   );
+  const sortedCustomersRows = useMemo(
+    () => sortCustomersReportRows(customersResult.rows, sortState.clientes),
+    [customersResult.rows, sortState.clientes],
+  );
+
   const returnsResult = useMemo(
-    () => filterReturnsReportRows(state, filters),
-    [state, filters],
+    () => filterReturnsMulti(baseReturnsRows, filters),
+    [baseReturnsRows, filters],
   );
+  const sortedReturnsRows = useMemo(
+    () => sortReturnsReportRows(returnsResult.rows, sortState.devoluciones),
+    [returnsResult.rows, sortState.devoluciones],
+  );
+
   const adjustmentsResult = useMemo(
-    () => filterAdjustmentsReportRows(state, filters),
-    [state, filters],
+    () => filterAdjustmentsMulti(baseAdjustmentsRows, filters),
+    [baseAdjustmentsRows, filters],
   );
+  const sortedAdjustmentsRows = useMemo(
+    () => sortAdjustmentsReportRows(adjustmentsResult.rows, sortState.ajustes),
+    [adjustmentsResult.rows, sortState.ajustes],
+  );
+
   const movementsResult = useMemo(
-    () => filterStockMovementsReportRows(state, filters),
-    [state, filters],
+    () => filterStockMovementsMulti(baseMovementsRows, filters),
+    [baseMovementsRows, filters],
   );
+  const sortedMovementsRows = useMemo(
+    () =>
+      sortStockMovementsReportRows(movementsResult.rows, sortState.movimientos),
+    [movementsResult.rows, sortState.movimientos],
+  );
+
   const bulkImportsResult = useMemo(
-    () => filterBulkImportsReportRows(state, filters),
-    [state, filters],
+    () => filterBulkImportsMulti(baseBulkImportsRows, filters),
+    [baseBulkImportsRows, filters],
   );
+  const sortedBulkImportsRows = useMemo(
+    () => sortBulkImportsReportRows(bulkImportsResult.rows, sortState.cargas),
+    [bulkImportsResult.rows, sortState.cargas],
+  );
+
   const availableStockResult = useMemo(
-    () => filterAvailableStockReportRows(state, filters),
-    [state, filters],
+    () => filterAvailableStockMulti(baseAvailableStockRows, filters),
+    [baseAvailableStockRows, filters],
+  );
+  const sortedAvailableStockRows = useMemo(
+    () =>
+      sortAvailableStockReportRows(
+        availableStockResult.rows,
+        sortState.inventario,
+      ),
+    [availableStockResult.rows, sortState.inventario],
   );
 
   const activeTotals: ReportSummaryTotals = useMemo(() => {
@@ -356,9 +705,14 @@ export function ReportsView({
     availableStockResult.totals,
   ]);
 
-  const updateFilter = <K extends keyof ReportFilters>(
+  const legacyFilters = useMemo(
+    () => toLegacyReportFilters(filters),
+    [filters],
+  );
+
+  const updateFilter = <K extends keyof MultiReportFilters>(
     key: K,
-    value: ReportFilters[K],
+    value: MultiReportFilters[K],
   ) => {
     setFeedback(null);
     setFilters((prev) => ({ ...prev, [key]: value }));
@@ -366,7 +720,8 @@ export function ReportsView({
 
   const handleClearFilters = () => {
     setFeedback(null);
-    setFilters(DEFAULT_REPORT_FILTERS);
+    setOpenDropdownId(null);
+    setFilters(DEFAULT_MULTI_REPORT_FILTERS);
   };
 
   const handleExportExcel = () => {
@@ -379,7 +734,12 @@ export function ReportsView({
       return;
     }
 
-    const payload = buildReportExcelSheetData(reportType, state, filters);
+    const payload = buildMultiReportExcelSheetData(
+      reportType,
+      state,
+      filters,
+      sortState,
+    );
     if (payload.rows.length === 0) {
       setFeedback({
         type: 'error',
@@ -476,6 +836,7 @@ export function ReportsView({
               data-testid={`report-tab-${tab.id}`}
               onClick={() => {
                 setFeedback(null);
+                setOpenDropdownId(null);
                 setReportType(tab.id);
               }}
               className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition-all text-center ${
@@ -492,7 +853,7 @@ export function ReportsView({
       </div>
 
       {/* 2. Motor de Filtros Cruzados (Lógica AND en Tiempo Real) */}
-      <div className="rounded-2xl border border-slate-800 bg-[#080E1C] p-4 sm:p-5 space-y-4 shadow-lg">
+      <div className="relative z-20 overflow-visible rounded-2xl border border-slate-800 bg-[#080E1C] p-4 sm:p-5 space-y-4 shadow-lg">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
             <Filter className="h-4 w-4 text-blue-400" aria-hidden="true" />
@@ -587,8 +948,34 @@ export function ReportsView({
             </div>
           )}
 
+          {/* Equipo(s) */}
+          {supportsFilter('teams') && (
+            <div>
+              <label
+                htmlFor="filter-teams"
+                className="block text-[11px] font-medium text-slate-300 mb-1"
+              >
+                Equipo(s)
+              </label>
+              <MultiSelectDropdown
+                id="filter-teams"
+                label="Equipo(s)"
+                placeholder="Todos los equipos"
+                options={teamOptions}
+                selectedValues={filters.teams}
+                onChange={(next) => updateFilter('teams', next)}
+                unitPlural="equipos"
+                alwaysShowSearch
+                searchPlaceholder="Buscar equipo..."
+                isOpen={openDropdownId === 'teams'}
+                onOpenChange={(open) => setOpenDropdownId(open ? 'teams' : null)}
+                testId="filter-teams-dropdown"
+              />
+            </div>
+          )}
+
           {/* Talla */}
-          {supportsFilter('size') && (
+          {supportsFilter('sizes') && (
             <div>
               <label
                 htmlFor="filter-size"
@@ -596,24 +983,24 @@ export function ReportsView({
               >
                 Talla
               </label>
-              <select
+              <MultiSelectDropdown
                 id="filter-size"
-                value={filters.size}
-                onChange={(e) => updateFilter('size', e.target.value)}
-                className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 text-xs text-white focus:border-blue-500 focus:outline-none"
-              >
-                <option value="ALL">Todas las tallas</option>
-                {availableSizes.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
+                label="Talla"
+                placeholder="Todas las tallas"
+                options={sizeOptions}
+                selectedValues={filters.sizes}
+                onChange={(next) => updateFilter('sizes', next)}
+                unitPlural="tallas"
+                searchPlaceholder="Buscar talla..."
+                isOpen={openDropdownId === 'sizes'}
+                onOpenChange={(open) => setOpenDropdownId(open ? 'sizes' : null)}
+                testId="filter-size-dropdown"
+              />
             </div>
           )}
 
           {/* Versión */}
-          {supportsFilter('version') && (
+          {supportsFilter('versions') && (
             <div>
               <label
                 htmlFor="filter-version"
@@ -621,17 +1008,20 @@ export function ReportsView({
               >
                 Versión
               </label>
-              <select
+              <MultiSelectDropdown
                 id="filter-version"
-                value={filters.version}
-                onChange={(e) => updateFilter('version', e.target.value)}
-                className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 text-xs text-white focus:border-blue-500 focus:outline-none"
-              >
-                <option value="ALL">Todas las versiones</option>
-                <option value="Player">Player</option>
-                <option value="Retro">Retro</option>
-                <option value="Fans">Fans</option>
-              </select>
+                label="Versión"
+                placeholder="Todas las versiones"
+                options={VERSION_OPTIONS}
+                selectedValues={filters.versions}
+                onChange={(next) => updateFilter('versions', next)}
+                unitPlural="versiones"
+                isOpen={openDropdownId === 'versions'}
+                onOpenChange={(open) =>
+                  setOpenDropdownId(open ? 'versions' : null)
+                }
+                testId="filter-version-dropdown"
+              />
             </div>
           )}
 
@@ -688,7 +1078,7 @@ export function ReportsView({
           )}
 
           {/* Vendedor */}
-          {supportsFilter('seller') && (
+          {supportsFilter('sellers') && (
             <div>
               <label
                 htmlFor="filter-seller"
@@ -696,23 +1086,25 @@ export function ReportsView({
               >
                 Vendedor
               </label>
-              <select
+              <MultiSelectDropdown
                 id="filter-seller"
-                value={filters.seller}
-                onChange={(e) => updateFilter('seller', e.target.value)}
-                className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 text-xs text-white focus:border-blue-500 focus:outline-none"
-              >
-                <option value="ALL">Todos</option>
-                <option value="Jesús">Jesús</option>
-                <option value="Josué">Josué</option>
-                <option value="Gabriel">Gabriel</option>
-                <option value="Sin Asignar">Sin Asignar</option>
-              </select>
+                label="Vendedor"
+                placeholder="Todos"
+                options={SELLER_OPTIONS}
+                selectedValues={filters.sellers}
+                onChange={(next) => updateFilter('sellers', next)}
+                unitPlural="vendedores"
+                isOpen={openDropdownId === 'sellers'}
+                onOpenChange={(open) =>
+                  setOpenDropdownId(open ? 'sellers' : null)
+                }
+                testId="filter-seller-dropdown"
+              />
             </div>
           )}
 
           {/* Condición de Pago */}
-          {supportsFilter('paymentCondition') && (
+          {supportsFilter('paymentConditions') && (
             <div>
               <label
                 htmlFor="filter-payment-condition"
@@ -720,21 +1112,25 @@ export function ReportsView({
               >
                 Condición de Pago
               </label>
-              <select
+              <MultiSelectDropdown
                 id="filter-payment-condition"
-                value={filters.paymentCondition}
-                onChange={(e) => updateFilter('paymentCondition', e.target.value)}
-                className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 text-xs text-white focus:border-blue-500 focus:outline-none"
-              >
-                <option value="ALL">Todas</option>
-                <option value="Contado">Contado</option>
-                <option value="Crédito">Crédito</option>
-              </select>
+                label="Condición de Pago"
+                placeholder="Todas"
+                options={PAYMENT_CONDITION_OPTIONS}
+                selectedValues={filters.paymentConditions}
+                onChange={(next) => updateFilter('paymentConditions', next)}
+                unitPlural="condiciones"
+                isOpen={openDropdownId === 'paymentConditions'}
+                onOpenChange={(open) =>
+                  setOpenDropdownId(open ? 'paymentConditions' : null)
+                }
+                testId="filter-payment-condition-dropdown"
+              />
             </div>
           )}
 
           {/* Tipo de Importación */}
-          {supportsFilter('shippingType') && (
+          {supportsFilter('shippingTypes') && (
             <div>
               <label
                 htmlFor="filter-shipping-type"
@@ -742,16 +1138,20 @@ export function ReportsView({
               >
                 Tipo de Importación
               </label>
-              <select
+              <MultiSelectDropdown
                 id="filter-shipping-type"
-                value={filters.shippingType}
-                onChange={(e) => updateFilter('shippingType', e.target.value)}
-                className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 text-xs text-white focus:border-blue-500 focus:outline-none"
-              >
-                <option value="ALL">Marítimo y Aéreo</option>
-                <option value="Marítimo">Marítimo</option>
-                <option value="Aéreo">Aéreo</option>
-              </select>
+                label="Tipo de Importación"
+                placeholder="Marítimo y Aéreo"
+                options={SHIPPING_TYPE_OPTIONS}
+                selectedValues={filters.shippingTypes}
+                onChange={(next) => updateFilter('shippingTypes', next)}
+                unitPlural="tipos"
+                isOpen={openDropdownId === 'shippingTypes'}
+                onOpenChange={(open) =>
+                  setOpenDropdownId(open ? 'shippingTypes' : null)
+                }
+                testId="filter-shipping-type-dropdown"
+              />
             </div>
           )}
 
@@ -854,26 +1254,26 @@ export function ReportsView({
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 bg-[#070D19] uppercase tracking-wider text-slate-400">
                 <tr>
-                  <th className="p-3">Factura / Fecha</th>
-                  <th className="p-3">Cliente / Ubicación</th>
-                  <th className="p-3">Prenda / Talla</th>
-                  <th className="p-3 text-center">Cant.</th>
-                  <th className="p-3 text-right">Precio Unit.</th>
-                  <th className="p-3">Vendedor</th>
-                  <th className="p-3">Pago / Condición</th>
-                  <th className="p-3 text-right">Total (USDT)</th>
+                  <SortableTh label="Factura / Fecha" columnKey="invoiceDate" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Cliente / Ubicación" columnKey="customer" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Prenda / Talla" columnKey="garment" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Cant." columnKey="quantity" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="center" />
+                  <SortableTh label="Precio Unit." columnKey="unitPrice" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Vendedor" columnKey="seller" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Pago / Condición" columnKey="payment" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Total (USDT)" columnKey="subtotal" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
                   <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {salesResult.rows.length === 0 ? (
+                {sortedSalesRows.length === 0 ? (
                   <tr>
                     <td colSpan={9} className="p-8 text-center text-slate-500">
                       No se encontraron ventas con la combinación de filtros actual.
                     </td>
                   </tr>
                 ) : (
-                  salesResult.rows.map((r) => (
+                  sortedSalesRows.map((r) => (
                     <tr key={r.id} className="hover:bg-slate-800/40">
                       <td className="p-3 font-mono-num whitespace-nowrap">
                         <div className="font-bold text-white">{r.invoiceNumber}</div>
@@ -947,25 +1347,25 @@ export function ReportsView({
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 bg-[#070D19] uppercase tracking-wider text-slate-400">
                 <tr>
-                  <th className="p-3">Lote / Fecha</th>
-                  <th className="p-3">Importación / Estatus</th>
-                  <th className="p-3">Modelo / Talla</th>
-                  <th className="p-3 text-center">Cant.</th>
-                  <th className="p-3 text-right">Landed Unit.</th>
-                  <th className="p-3 text-right">Tasa USDT</th>
-                  <th className="p-3 text-right">Total Landed (USDT)</th>
+                  <SortableTh label="Lote / Fecha" columnKey="batchDate" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Importación / Estatus" columnKey="shippingStatus" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Modelo / Talla" columnKey="model" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Cant." columnKey="quantity" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="center" />
+                  <SortableTh label="Landed Unit." columnKey="landedUnitCost" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Tasa USDT" columnKey="usdtRate" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Total Landed (USDT)" columnKey="lineLandedTotal" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
                   <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {purchasesResult.rows.length === 0 ? (
+                {sortedPurchasesRows.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="p-8 text-center text-slate-500">
                       No se encontraron compras con la combinación de filtros actual.
                     </td>
                   </tr>
                 ) : (
-                  purchasesResult.rows.map((r) => (
+                  sortedPurchasesRows.map((r) => (
                     <tr key={r.id} className="hover:bg-slate-800/40">
                       <td className="p-3 font-mono-num">
                         <div className="font-bold text-white">{r.referenceName}</div>
@@ -1035,25 +1435,25 @@ export function ReportsView({
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 bg-[#070D19] uppercase tracking-wider text-slate-400">
                 <tr>
-                  <th className="p-3">Cliente / Contacto</th>
-                  <th className="p-3">Ciudad</th>
-                  <th className="p-3 text-center">Compras</th>
-                  <th className="p-3 text-center">Unidades</th>
-                  <th className="p-3">Vendedores / Modelos</th>
-                  <th className="p-3 text-right">CxC Pendiente</th>
-                  <th className="p-3 text-right">Total Comprado (USDT)</th>
+                  <SortableTh label="Cliente / Contacto" columnKey="customer" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Ciudad" columnKey="city" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Compras" columnKey="purchasesCount" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="center" />
+                  <SortableTh label="Unidades" columnKey="unitsBought" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="center" />
+                  <SortableTh label="Vendedores / Modelos" columnKey="sellersModels" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="CxC Pendiente" columnKey="pendingCxcUsd" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Total Comprado (USDT)" columnKey="totalSpentUsd" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
                   <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {customersResult.rows.length === 0 ? (
+                {sortedCustomersRows.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="p-8 text-center text-slate-500">
                       No se encontraron clientes con la combinación de filtros actual.
                     </td>
                   </tr>
                 ) : (
-                  customersResult.rows.map((r) => {
+                  sortedCustomersRows.map((r) => {
                     const hasCustomerVoucher =
                       r.purchasesCount > 0 ||
                       r.pendingCxcUsd > 0 ||
@@ -1127,24 +1527,24 @@ export function ReportsView({
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 bg-[#070D19] uppercase tracking-wider text-slate-400">
                 <tr>
-                  <th className="p-3">Operación / Fecha</th>
-                  <th className="p-3">Cliente / Factura</th>
-                  <th className="p-3">Prenda Devuelta</th>
-                  <th className="p-3">Reemplazo</th>
-                  <th className="p-3">Motivo</th>
-                  <th className="p-3 text-right">Diferencia (USDT)</th>
+                  <SortableTh label="Operación / Fecha" columnKey="typeDate" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Cliente / Factura" columnKey="customerInvoice" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Prenda Devuelta" columnKey="returned" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Reemplazo" columnKey="replacement" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Motivo" columnKey="reason" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Diferencia (USDT)" columnKey="differenceUsd" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
                   <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {returnsResult.rows.length === 0 ? (
+                {sortedReturnsRows.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="p-8 text-center text-slate-500">
                       No se encontraron devoluciones o cambios con estos filtros.
                     </td>
                   </tr>
                 ) : (
-                  returnsResult.rows.map((r) => (
+                  sortedReturnsRows.map((r) => (
                     <tr key={r.id} className="hover:bg-slate-800/40">
                       <td className="p-3 font-mono-num whitespace-nowrap">
                         <span
@@ -1214,25 +1614,25 @@ export function ReportsView({
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 bg-[#070D19] uppercase tracking-wider text-slate-400">
                 <tr>
-                  <th className="p-3">Fecha</th>
-                  <th className="p-3">Tipo</th>
-                  <th className="p-3">Modelo / Talla</th>
-                  <th className="p-3 text-right">Variación</th>
-                  <th className="p-3 text-right">Stock</th>
-                  <th className="p-3 text-right">Merma FIFO</th>
-                  <th className="p-3">Motivo / Responsable</th>
+                  <SortableTh label="Fecha" columnKey="date" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Tipo" columnKey="adjustmentType" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Modelo / Talla" columnKey="model" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Variación" columnKey="delta" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Stock" columnKey="newStock" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Merma FIFO" columnKey="fifoLossCost" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Motivo / Responsable" columnKey="reasonUser" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
                   <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {adjustmentsResult.rows.length === 0 ? (
+                {sortedAdjustmentsRows.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="p-8 text-center text-slate-500">
                       No se encontraron ajustes de inventario con estos filtros.
                     </td>
                   </tr>
                 ) : (
-                  adjustmentsResult.rows.map((a) => (
+                  sortedAdjustmentsRows.map((a) => (
                     <tr key={a.id} className="hover:bg-slate-800/40">
                       <td className="p-3 font-mono-num text-slate-400 whitespace-nowrap">
                         {a.date}
@@ -1317,25 +1717,25 @@ export function ReportsView({
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 bg-[#070D19] uppercase tracking-wider text-slate-400">
                 <tr>
-                  <th className="p-3">Fecha / Ref.</th>
-                  <th className="p-3">Dirección / Origen</th>
-                  <th className="p-3">Prenda / Talla</th>
-                  <th className="p-3 text-right">Unidades</th>
-                  <th className="p-3">Contraparte / Vendedor</th>
-                  <th className="p-3">Detalle</th>
-                  <th className="p-3 text-right">Valor (USDT)</th>
+                  <SortableTh label="Fecha / Ref." columnKey="dateRef" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Dirección / Origen" columnKey="sourceType" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Prenda / Talla" columnKey="model" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Unidades" columnKey="signedUnits" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Contraparte / Vendedor" columnKey="counterparty" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Detalle" columnKey="detail" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Valor (USDT)" columnKey="amountUsd" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
                   <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {movementsResult.rows.length === 0 ? (
+                {sortedMovementsRows.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="p-8 text-center text-slate-500">
                       No hay salidas ni entradas de stock con estos filtros.
                     </td>
                   </tr>
                 ) : (
-                  movementsResult.rows.map((m) => (
+                  sortedMovementsRows.map((m) => (
                     <tr key={m.id} className="hover:bg-slate-800/40">
                       <td className="p-3 font-mono-num whitespace-nowrap">
                         <div className="font-bold text-white">{m.reference}</div>
@@ -1412,25 +1812,25 @@ export function ReportsView({
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 bg-[#070D19] uppercase tracking-wider text-slate-400">
                 <tr>
-                  <th className="p-3">Fecha / Estado</th>
-                  <th className="p-3">Archivo Excel (.xlsx)</th>
-                  <th className="p-3">Usuario / Hojas</th>
-                  <th className="p-3 text-right">Compras</th>
-                  <th className="p-3 text-right">Ventas</th>
-                  <th className="p-3 text-right">Stock Final</th>
-                  <th className="p-3 text-right">Caja / Tasas</th>
+                  <SortableTh label="Fecha / Estado" columnKey="dateStatus" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Archivo Excel (.xlsx)" columnKey="fileName" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Usuario / Hojas" columnKey="userSheets" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Compras" columnKey="comprasUnits" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Ventas" columnKey="ventasUnits" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Stock Final" columnKey="resultingStockUnits" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Caja / Tasas" columnKey="cashOnHandUsd" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
                   <th className="p-3 text-right">Doc.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {bulkImportsResult.rows.length === 0 ? (
+                {sortedBulkImportsRows.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="p-8 text-center text-slate-500">
                       No hay importaciones de Excel registradas en el historial. Al sincronizar un respaldo desde Configuración o Cargas Masivas aparecerá aquí.
                     </td>
                   </tr>
                 ) : (
-                  bulkImportsResult.rows.map((b) => (
+                  sortedBulkImportsRows.map((b) => (
                     <tr key={b.id} className="hover:bg-slate-800/40">
                       <td className="p-3 font-mono-num whitespace-nowrap">
                         <div className="font-bold text-white">{b.importDate}</div>
@@ -1512,28 +1912,28 @@ export function ReportsView({
             >
               <thead className="border-b border-slate-800 bg-[#070D19] uppercase tracking-wider text-slate-400">
                 <tr>
-                  <th className="p-3">Equipo</th>
-                  <th className="p-3">Modelo / Versión</th>
-                  <th className="p-3 text-center">S</th>
-                  <th className="p-3 text-center">M</th>
-                  <th className="p-3 text-center">L</th>
-                  <th className="p-3 text-center">XL</th>
-                  <th className="p-3 text-center">XXL</th>
-                  <th className="p-3">Otras Tallas</th>
-                  <th className="p-3 text-right">Total</th>
-                  <th className="p-3 text-right">PVP (USDT / Bs)</th>
-                  <th className="p-3 text-right">Valor FIFO (USDT)</th>
+                  <SortableTh label="Equipo" columnKey="team" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Modelo / Versión" columnKey="modelVersion" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="S" columnKey="sizeS" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="center" />
+                  <SortableTh label="M" columnKey="sizeM" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="center" />
+                  <SortableTh label="L" columnKey="sizeL" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="center" />
+                  <SortableTh label="XL" columnKey="sizeXL" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="center" />
+                  <SortableTh label="XXL" columnKey="sizeXXL" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="center" />
+                  <SortableTh label="Otras Tallas" columnKey="extraSizesText" defaultDirection="asc" activeSort={activeSort} onSort={handleToggleSort} />
+                  <SortableTh label="Total" columnKey="totalStock" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="PVP (USDT / Bs)" columnKey="salePrice" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
+                  <SortableTh label="Valor FIFO (USDT)" columnKey="totalFifoValue" defaultDirection="desc" activeSort={activeSort} onSort={handleToggleSort} align="right" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {availableStockResult.rows.length === 0 ? (
+                {sortedAvailableStockRows.length === 0 ? (
                   <tr>
                     <td colSpan={11} className="p-8 text-center text-slate-500">
                       No hay franelas disponibles en stock con la combinación de filtros actual.
                     </td>
                   </tr>
                 ) : (
-                  availableStockResult.rows.map((r) => (
+                  sortedAvailableStockRows.map((r) => (
                     <tr key={r.key} className="hover:bg-slate-800/40">
                       <td className="p-3 font-medium text-blue-300 whitespace-nowrap">
                         {r.team}
@@ -1588,8 +1988,8 @@ export function ReportsView({
         reportTitle={activeTabMeta.label}
         reportDescription={activeTabMeta.description}
         state={state}
-        filters={filters}
-        applicableFilters={activeTabMeta.applicableFilters}
+        filters={legacyFilters}
+        applicableFilters={activeTabMeta.legacyApplicableFilters}
         totals={activeTotals}
         totalUnitsLabel={activeTabMeta.totalUnitsLabel}
         totalUsdLabel={activeTabMeta.totalUsdLabel}
