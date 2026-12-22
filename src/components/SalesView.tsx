@@ -2653,15 +2653,6 @@ export function SalesView({
     <div className="space-y-6" style={{ overflowAnchor: 'none' }}>
       {activeSection === 'registrar' ? (
         <div className="space-y-5 pb-32 sm:pb-8">
-          <div>
-            <h1 className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
-              Registrar Venta
-            </h1>
-            <p className="mt-1 text-sm text-slate-400">
-              Selecciona franelas y tallas disponibles, configura pago Contado o Crédito (CxC) y genera tu factura .JPG al instante.
-            </p>
-          </div>
-
           {calendarAuth &&
             onConnectGoogleCalendar &&
             onDisconnectGoogleCalendar &&
