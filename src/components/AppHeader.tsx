@@ -92,6 +92,7 @@ export function AppHeader({
   });
   const lastScrollYRef = useRef(0);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
 
   const networkQuality = useNetworkQuality(connectionStatus);
   const showNetworkTooltip = networkTooltipOpen || networkHoverOpen;
@@ -220,13 +221,21 @@ export function AppHeader({
     setIsVisible(true);
   }, [moduleLabel, subModuleLabel]);
 
-  // Sync sticky offset CSS variable so mobile summary bars track header hide/show without dead gap
+  // Sync sticky offset CSS variable with real header height so sticky bars track hide/show without dead gap
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    document.documentElement.style.setProperty(
-      '--app-header-offset',
-      isVisible ? '60px' : '8px',
-    );
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const syncOffset = () => {
+      const headerHeight = headerRef.current?.offsetHeight ?? 64;
+      document.documentElement.style.setProperty(
+        '--app-header-offset',
+        isVisible ? `${headerHeight}px` : '0px',
+      );
+    };
+    syncOffset();
+    window.addEventListener('resize', syncOffset, { passive: true });
+    return () => {
+      window.removeEventListener('resize', syncOffset);
+    };
   }, [isVisible]);
 
   useEffect(() => {
@@ -282,6 +291,7 @@ export function AppHeader({
 
   return (
     <header
+      ref={headerRef}
       data-testid="app-header"
       data-visible={isVisible ? 'true' : 'false'}
       className={`sticky top-0 z-30 border-b border-slate-200 bg-white/95 dark:border-slate-800/90 dark:bg-[#080F1E]/95 backdrop-blur-md transition-transform duration-300 ${
