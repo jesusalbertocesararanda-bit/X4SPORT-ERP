@@ -7,6 +7,8 @@ import {
   ArrowUp,
   ArrowUpDown,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Download,
   FileSpreadsheet,
@@ -69,6 +71,7 @@ import {
   type ReportSummaryTotals,
   type ReportType,
 } from '../utils/reports';
+import { summarizeSalesLayers } from '../utils/salesLayerBreakdown';
 import type { VoucherReceiptData } from '../utils/voucherBuilders';
 import { MultiSelectDropdown } from './MultiSelectDropdown';
 import { ReportDocumentModal } from './ReportDocumentModal';
@@ -428,6 +431,7 @@ export function ReportsView({
   );
   const [isDocModalOpen, setIsDocModalOpen] = useState(false);
   const [activeVoucher, setActiveVoucher] = useState<VoucherReceiptData | null>(null);
+  const [isLayersOpen, setIsLayersOpen] = useState(true);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -605,6 +609,13 @@ export function ReportsView({
     () => sortSalesReportRows(salesResult.rows, sortState.ventas),
     [salesResult.rows, sortState.ventas],
   );
+  const salesLayerSummary = useMemo(() => {
+    if (reportType !== 'ventas') return null;
+    return summarizeSalesLayers(state.sales ?? [], {
+      matchedRows: salesResult.rows,
+      receivables: state.receivables,
+    });
+  }, [reportType, state.sales, state.receivables, salesResult.rows]);
 
   const purchasesResult = useMemo(
     () => filterPurchasesMulti(basePurchasesRows, filters),
@@ -1249,7 +1260,236 @@ export function ReportsView({
 
       {/* 1) VENTAS */}
       {reportType === 'ventas' && (
-        <div className="rounded-2xl border border-slate-800 bg-[#0D1526] p-5 shadow-xl">
+        <div className="space-y-3">
+          {salesLayerSummary && (
+            <section
+              aria-label="Desglose de 4 Capas"
+              className="rounded-xl border border-slate-800 bg-[#0D1526] shadow-md overflow-hidden"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 min-h-[40px]">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                  <span className="font-semibold text-white whitespace-nowrap">
+                    Desglose 4 Capas
+                  </span>
+                  {salesLayerSummary.isEstimated && (
+                    <span
+                      title="Incluye facturas mixtas prorrateadas según los ítems filtrados"
+                      className="inline-flex items-center rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 leading-none whitespace-nowrap"
+                    >
+                      ~Est.
+                    </span>
+                  )}
+                  <span className="text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="font-mono-num tabular-nums text-emerald-400 font-semibold whitespace-nowrap">
+                    Neta {formatUSD(salesLayerSummary.netProfitUsd)} (
+                    {salesLayerSummary.netMarginPct === null
+                      ? '—'
+                      : `${salesLayerSummary.netMarginPct.toFixed(1)}%`}
+                    )
+                  </span>
+                  <span className="hidden sm:inline text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="hidden sm:inline font-mono-num tabular-nums text-slate-300 whitespace-nowrap">
+                    Fact. {formatUSD(salesLayerSummary.billedUsd)}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  aria-expanded={isLayersOpen}
+                  aria-controls="reports-sales-layers-panel"
+                  onClick={() => setIsLayersOpen((prev) => !prev)}
+                  className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-[#080E1C] px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+                >
+                  <span>{isLayersOpen ? 'Ocultar' : 'Ver 4 capas'}</span>
+                  {isLayersOpen ? (
+                    <ChevronUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+
+              {isLayersOpen && (
+                <div
+                  id="reports-sales-layers-panel"
+                  className="border-t border-slate-800 p-2.5 space-y-2"
+                >
+                  <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                    <div className="min-w-0 rounded-lg border border-slate-800 bg-[#080E1C] px-2.5 py-2">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 truncate">
+                        L1 · Costo FIFO
+                      </p>
+                      <p className="font-mono-num tabular-nums mt-0.5 text-sm font-bold text-white">
+                        {formatUSD(salesLayerSummary.layer1CostUsd)}
+                      </p>
+                      <p className="font-mono-num tabular-nums text-[10px] text-slate-400">
+                        {salesLayerSummary.layer1OfBilledPct === null
+                          ? '—'
+                          : `${salesLayerSummary.layer1OfBilledPct.toFixed(1)}%`}{' '}
+                        del fact.
+                      </p>
+                    </div>
+
+                    <div className="min-w-0 rounded-lg border border-slate-800 bg-[#080E1C] px-2.5 py-2">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 truncate">
+                        L2 · Comisiones
+                      </p>
+                      <p className="font-mono-num tabular-nums mt-0.5 text-sm font-bold text-white">
+                        {formatUSD(salesLayerSummary.layer2TotalUsd)}
+                      </p>
+                      <p className="font-mono-num tabular-nums text-[10px] text-slate-400 truncate">
+                        Asig. {formatUSD(salesLayerSummary.layer2AssignedUsd)}
+                        {salesLayerSummary.layer2UnassignedUsd > 0
+                          ? ` · S/A ${formatUSD(salesLayerSummary.layer2UnassignedUsd)}`
+                          : ''}
+                      </p>
+                    </div>
+
+                    <div className="min-w-0 rounded-lg border border-slate-800 bg-[#080E1C] px-2.5 py-2">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 truncate">
+                        L3 · Operativo/Ads
+                      </p>
+                      <p className="font-mono-num tabular-nums mt-0.5 text-sm font-bold text-white">
+                        {formatUSD(salesLayerSummary.layer3OperatingUsd)}
+                      </p>
+                      <p className="font-mono-num tabular-nums text-[10px] text-slate-400">
+                        {salesLayerSummary.layer3OfNetPct === null
+                          ? '—'
+                          : `${salesLayerSummary.layer3OfNetPct.toFixed(1)}%`}{' '}
+                        real
+                      </p>
+                    </div>
+
+                    <div className="min-w-0 rounded-lg border border-slate-800 bg-[#080E1C] px-2.5 py-2">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 truncate">
+                        L4 · Reparto Final
+                      </p>
+                      <p className="font-mono-num tabular-nums mt-0.5 text-[13px] font-bold text-white">
+                        L4a {formatUSD(salesLayerSummary.layer4aReinvestmentUsd)} · L4b{' '}
+                        {formatUSD(salesLayerSummary.layer4bDividendsUsd)}
+                      </p>
+                      <p className="font-mono-num tabular-nums text-[10px] text-slate-400 truncate">
+                        Reinv.{' '}
+                        {salesLayerSummary.layer4aOfPoolPct === null
+                          ? '—'
+                          : `${salesLayerSummary.layer4aOfPoolPct.toFixed(1)}%`}{' '}
+                        / Div.{' '}
+                        {salesLayerSummary.layer4bOfPoolPct === null
+                          ? '—'
+                          : `${salesLayerSummary.layer4bOfPoolPct.toFixed(1)}%`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="font-mono-num tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-tight text-slate-300">
+                    <span>
+                      U. Bruta: <strong className="text-white">{formatUSD(salesLayerSummary.grossProfitUsd)}</strong> (
+                      {salesLayerSummary.grossMarginPct === null
+                        ? '—'
+                        : `${salesLayerSummary.grossMarginPct.toFixed(1)}%`}
+                      )
+                    </span>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span>
+                      U. Neta: <strong className="text-emerald-400">{formatUSD(salesLayerSummary.netProfitUsd)}</strong> (
+                      {salesLayerSummary.netMarginPct === null
+                        ? '—'
+                        : `${salesLayerSummary.netMarginPct.toFixed(1)}%`}
+                      )
+                    </span>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span>
+                      Prom.:{' '}
+                      <strong className="text-white">
+                        {salesLayerSummary.netProfitPerUnitUsd === null
+                          ? '—'
+                          : `${formatUSD(salesLayerSummary.netProfitPerUnitUsd)}/ud`}
+                      </strong>
+                    </span>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span>
+                      {salesLayerSummary.unitsCount} uds / {salesLayerSummary.salesCount} fact.
+                    </span>
+                    {salesLayerSummary.layer2UnassignedUsd > 0 && (
+                      <>
+                        <span className="text-slate-600" aria-hidden="true">·</span>
+                        <span>
+                          Reinv. total:{' '}
+                          <strong className="text-white">
+                            {formatUSD(salesLayerSummary.totalReinvestmentEffectiveUsd)}
+                          </strong>{' '}
+                          (
+                          {salesLayerSummary.layer2UnassignedIncludedInL4a
+                            ? 'ya incl. L2 s/a'
+                            : 'suma L2 s/a'}
+                          )
+                        </span>
+                      </>
+                    )}
+                    {salesLayerSummary.cxcPendingUsd !== null &&
+                      salesLayerSummary.cxcPendingUsd > 0 && (
+                        <>
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <span className="text-amber-300">
+                            CxC pend.: <strong>{formatUSD(salesLayerSummary.cxcPendingUsd)}</strong>
+                          </span>
+                        </>
+                      )}
+                  </p>
+
+                  {(salesLayerSummary.excludedVoidedCount > 0 ||
+                    salesLayerSummary.missingBreakdownCount > 0 ||
+                    salesLayerSummary.proratedInvoiceCount > 0 ||
+                    salesLayerSummary.lossSalesCount > 0 ||
+                    salesLayerSummary.returnedLinkedCount > 0 ||
+                    Math.abs(salesLayerSummary.roundingDeltaUsd) > 0.02) && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-medium text-amber-300">
+                      {salesLayerSummary.proratedInvoiceCount > 0 && (
+                        <span>
+                          • Incluye {salesLayerSummary.proratedInvoiceCount} fact. mixtas prorrateadas
+                        </span>
+                      )}
+                      {salesLayerSummary.excludedVoidedCount > 0 && (
+                        <span>
+                          • {salesLayerSummary.excludedVoidedCount} anulada(s) excluida(s)
+                        </span>
+                      )}
+                      {salesLayerSummary.missingBreakdownCount > 0 && (
+                        <span>
+                          • {salesLayerSummary.missingBreakdownCount} sin desglose persistido
+                        </span>
+                      )}
+                      {salesLayerSummary.lossSalesCount > 0 && (
+                        <span>
+                          • {salesLayerSummary.lossSalesCount} venta(s) con pérdida neta
+                        </span>
+                      )}
+                      {salesLayerSummary.returnedLinkedCount > 0 && (
+                        <span>
+                          • {salesLayerSummary.returnedLinkedCount} fact. con devolución asociada
+                        </span>
+                      )}
+                      {Math.abs(salesLayerSummary.roundingDeltaUsd) > 0.02 && (
+                        <span className="font-mono-num tabular-nums">
+                          • Diferencia de redondeo/legado: {formatUSD(salesLayerSummary.roundingDeltaUsd)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <p className="text-[10px] leading-tight text-slate-400">
+                    Facturado no anulado (contado y CxC); no descuenta gastos operativos del período.
+                  </p>
+                </div>
+              )}
+            </section>
+          )}
+
+          <div className="rounded-2xl border border-slate-800 bg-[#0D1526] p-5 shadow-xl">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 bg-[#070D19] uppercase tracking-wider text-slate-400">
@@ -1336,6 +1576,7 @@ export function ReportsView({
                 )}
               </tbody>
             </table>
+          </div>
           </div>
         </div>
       )}
