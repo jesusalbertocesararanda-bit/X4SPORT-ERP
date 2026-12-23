@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
+  Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -29,6 +30,11 @@ import {
   type ShippingCategory,
 } from '../utils/purchaseCalendar';
 import { DaySalesDetailModal } from './DaySalesDetailModal';
+import {
+  buildCalendarExportModel,
+  detectCalendarTheme,
+  downloadPurchaseCalendarJpg,
+} from '../utils/purchaseCalendarImage';
 
 type CalendarFilterMode = 'all' | 'arrivals' | 'sales';
 
@@ -145,7 +151,16 @@ export function PurchaseSalesCalendarPanel({
   const [pressingDateKey, setPressingDateKey] = useState<string | null>(null);
   const [gridTranslateX, setGridTranslateX] = useState(0);
   const [gridTransitionEnabled, setGridTransitionEnabled] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
+  const panelRef = useRef<HTMLElement | null>(null);
+  const exportingRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const detailTriggerRef = useRef<HTMLElement | null>(null);
   const touchStartRef = useRef<{
     x: number;
@@ -177,12 +192,17 @@ export function PurchaseSalesCalendarPanel({
   };
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       if (longPressTimerRef.current !== null) {
         clearTimeout(longPressTimerRef.current);
       }
       if (suppressClickTimerRef.current !== null) {
         clearTimeout(suppressClickTimerRef.current);
+      }
+      if (feedbackTimerRef.current !== null) {
+        clearTimeout(feedbackTimerRef.current);
       }
       if (enterRafRef.current !== null) {
         cancelAnimationFrame(enterRafRef.current);
@@ -480,6 +500,113 @@ export function PurchaseSalesCalendarPanel({
   const oldestDelayed = delayedCount > 0 ? calendarData.delayedPurchases[0] : null;
   const nextArrival = calendarData.nextArrival;
 
+  const scheduleFeedbackClear = () => {
+    if (feedbackTimerRef.current !== null) {
+      clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) {
+        setExportFeedback(null);
+      }
+    }, 2500);
+  };
+
+  const handleExportPhotoClick = async (
+    e: React.MouseEvent<HTMLButtonElement>,
+  ) => {
+    e.stopPropagation();
+    if (exportingRef.current) return;
+    exportingRef.current = true;
+    if (isMountedRef.current) {
+      setIsExporting(true);
+      setExportFeedback(null);
+    }
+
+    try {
+      const themeMode = detectCalendarTheme(panelRef.current);
+      const alertKpi =
+        delayedCount > 0 && oldestDelayed?.arrivalDateKey
+          ? {
+              alertTitle: 'Llegadas atrasadas',
+              alertLabel: `${delayedCount} ${delayedCount === 1 ? 'lote' : 'lotes'}`,
+              alertSub: `Más antigua: ${formatSpanishShortDate(oldestDelayed.arrivalDateKey)}`,
+            }
+          : arrivingTodayCount > 0
+            ? {
+                alertTitle: 'Llegan hoy',
+                alertLabel: `${arrivingTodayCount} ${
+                  arrivingTodayCount === 1 ? 'lote' : 'lotes'
+                }`,
+                alertSub: `Fecha: ${formatSpanishShortDate(effectiveTodayKey)}`,
+              }
+            : nextArrival?.arrivalDateKey
+              ? {
+                  alertTitle: 'Próxima llegada',
+                  alertLabel: formatSpanishShortDate(nextArrival.arrivalDateKey),
+                  alertSub: `${nextArrival.referenceName} · ${nextArrival.totalUnits} uds`,
+                }
+              : {
+                  alertTitle: 'Próxima llegada',
+                  alertLabel: 'Sin pendientes',
+                  alertSub: 'Sin importaciones futuras',
+                };
+
+      const alertSummary =
+        delayedCount > 0
+          ? `${delayedCount} ${
+              delayedCount === 1
+                ? 'importación atrasada:'
+                : 'importaciones atrasadas:'
+            } ${calendarData.delayedPurchases
+              .slice(0, 3)
+              .map((item) => item.referenceName)
+              .join(', ')}${delayedCount > 3 ? ` y ${delayedCount - 3} más` : ''}`
+          : nextArrival?.arrivalDateKey
+            ? `Próxima llegada: ${formatSpanishShortDate(nextArrival.arrivalDateKey)} · ${nextArrival.referenceName} (${nextArrival.totalUnits} uds)`
+            : null;
+
+      const model = buildCalendarExportModel({
+        year: calendarData.year,
+        month: calendarData.month,
+        monthLabel: formatSpanishMonthYear(calendarData.year, calendarData.month),
+        filter: filterMode,
+        todayKey: effectiveTodayKey,
+        cells: flatCalendarCells,
+        kpis: {
+          arrivalsLabel: `${calendarData.arrivalsThisMonth.batchesCount} ${
+            calendarData.arrivalsThisMonth.batchesCount === 1 ? 'lote' : 'lotes'
+          } · ${calendarData.arrivalsThisMonth.unitsCount} uds`,
+          arrivalsSub: `${calendarData.arrivalsThisMonth.receivedBatchesCount} recib. · ${calendarData.arrivalsThisMonth.pendingBatchesCount} pend.`,
+          salesLabel: `${calendarData.totalUnitsSold} uds`,
+          salesSub: calendarData.bestSalesDay
+            ? `Mejor día: ${formatSpanishShortDate(calendarData.bestSalesDay.dateKey)} (${calendarData.bestSalesDay.unitsSold} uds)`
+            : 'Sin ventas este mes',
+          ...alertKpi,
+        },
+        alertSummary,
+      });
+
+      await downloadPurchaseCalendarJpg(model, themeMode);
+      if (isMountedRef.current) {
+        setExportFeedback({ type: 'success', text: 'Foto descargada' });
+        scheduleFeedbackClear();
+      }
+    } catch {
+      if (isMountedRef.current) {
+        setExportFeedback({
+          type: 'error',
+          text: 'No se pudo generar la foto',
+        });
+        scheduleFeedbackClear();
+      }
+    } finally {
+      exportingRef.current = false;
+      if (isMountedRef.current) {
+        setIsExporting(false);
+      }
+    }
+  };
+
   const wrapperClasses =
     variant === 'modal'
       ? `p-4 sm:p-5 space-y-4 ${className}`
@@ -566,6 +693,7 @@ export function PurchaseSalesCalendarPanel({
 
   return (
     <section
+      ref={panelRef}
       aria-label="Calendario de Llegadas Estimadas y Unidades Vendidas"
       className={wrapperClasses}
     >
@@ -622,37 +750,63 @@ export function PurchaseSalesCalendarPanel({
           </button>
         </div>
 
-        <div
-          role="group"
-          aria-label="Filtrar eventos del calendario"
-          className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-800 bg-[#080E1C] p-1"
-        >
-          {(
-            [
-              { id: 'all', label: 'Todo' },
-              { id: 'arrivals', label: 'Solo llegadas' },
-              { id: 'sales', label: 'Solo ventas' },
-            ] as const
-          ).map((option) => {
-            const active = filterMode === option.id;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setFilterMode(option.id)}
-                className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-                  active
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                {option.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Filtrar eventos del calendario"
+            className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-800 bg-[#080E1C] p-1"
+          >
+            {(
+              [
+                { id: 'all', label: 'Todo' },
+                { id: 'arrivals', label: 'Solo llegadas' },
+                { id: 'sales', label: 'Solo ventas' },
+              ] as const
+            ).map((option) => {
+              const active = filterMode === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setFilterMode(option.id)}
+                  className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                    active
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            disabled={isExporting}
+            aria-label="Descargar foto del calendario"
+            onClick={handleExportPhotoClick}
+            className="inline-flex min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-[#080E1C] px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-800 hover:text-white disabled:opacity-60 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+          >
+            <Camera className="h-3.5 w-3.5 shrink-0 text-blue-400" aria-hidden="true" />
+            <span>{isExporting ? 'Generando...' : 'Foto'}</span>
+          </button>
         </div>
       </div>
+
+      {exportFeedback && (
+        <p
+          role={exportFeedback.type === 'error' ? 'alert' : 'status'}
+          className={`text-xs font-medium ${
+            exportFeedback.type === 'error'
+              ? 'text-red-400'
+              : 'text-emerald-400'
+          }`}
+        >
+          {exportFeedback.text}
+        </p>
+      )}
 
       {/* 3 Mini-KPIs */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
