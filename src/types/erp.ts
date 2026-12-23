@@ -326,6 +326,7 @@ export interface PurchaseBatchRecord {
   fundingSource: PurchaseFundingSource;
   entryDate: string; // Order date (YYYY-MM-DD)
   estimatedArrivalDate?: string; // Fecha estimada de llegada (YYYY-MM-DD)
+  estimatedDays?: number; // Días estimados de tránsito (opcional, >= 0)
   receivedDate?: string; // Warehouse arrival date for FIFO (YYYY-MM-DD)
   diasTranscurridos?: number; // Días calendario entre entryDate y receivedDate
   supplier?: string; // Proveedor u origen del lote

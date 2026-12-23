@@ -76,12 +76,21 @@ import {
   formatConfirmUsdt,
   type TransactionConfirmRequest,
 } from '../utils/transactionConfirm';
+import { PurchaseSalesCalendarModal } from './PurchaseSalesCalendarModal';
+import {
+  getLocalTodayKey,
+  parseLocalDateKey,
+  resolvePurchaseArrival,
+  sanitizeEstimatedDays,
+  syncPurchaseTransitDates,
+} from '../utils/purchaseCalendar';
 
 export interface RegisterImportBatchWithPhotosInput extends RegisterImportBatchInput {
   modelPhotos?: Record<
     string,
     { model: string; version: JerseyVersion; photoUrl: string }
   >;
+  estimatedDays?: number;
 }
 
 export interface PurchaseOperationOutcome {
@@ -212,6 +221,24 @@ export function PurchasesView({
     useState<VoucherReceiptData | null>(null);
 
   const [subView, setSubView] = useState<PurchasesSubView>(activeSection ?? 'all');
+  const [isCalendarModalOpen, setIsCalendarModalOpen] = useState(false);
+  const calendarTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const calendarBadge = useMemo(() => {
+    const localToday = getLocalTodayKey();
+    let count = 0;
+    let hasDelayed = false;
+    for (const batch of state.purchaseBatches ?? []) {
+      const resolved = resolvePurchaseArrival(batch, localToday);
+      if (!resolved) continue;
+      if (resolved.status === 'delayed') {
+        count += 1;
+        hasDelayed = true;
+      } else if (resolved.status === 'arriving_today') {
+        count += 1;
+      }
+    }
+    return { count, hasDelayed };
+  }, [state.purchaseBatches]);
 
   useEffect(() => {
     if (activeSection) {
@@ -241,6 +268,26 @@ export function PurchasesView({
   const [entryDate, setEntryDate] = useState(todayStr);
   const [directReceivedDate, setDirectReceivedDate] = useState(todayStr);
   const [estimatedArrivalDate, setEstimatedArrivalDate] = useState('');
+  const [estimatedDaysInput, setEstimatedDaysInput] = useState('');
+  const [etaBeforeEntry, setEtaBeforeEntry] = useState(false);
+  const parsedEstimatedDays = useMemo(
+    () => sanitizeEstimatedDays(estimatedDaysInput),
+    [estimatedDaysInput],
+  );
+  const hasInvalidEstimatedDaysInput =
+    estimatedDaysInput.trim() !== '' && parsedEstimatedDays === undefined;
+  const transitPreviewLabel = useMemo(() => {
+    if (parsedEstimatedDays === undefined) return null;
+    const validEntry = parseLocalDateKey(entryDate);
+    const validEta = parseLocalDateKey(estimatedArrivalDate);
+    if (!validEntry || !validEta) return null;
+    const [y, m, d] = validEta.split('-').map(Number);
+    const localDt = new Date(y, m - 1, d);
+    const weekdays = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+    const dd = String(d).padStart(2, '0');
+    const mm = String(m).padStart(2, '0');
+    return `Llegada prevista: ${weekdays[localDt.getDay()]} ${dd}/${mm}/${y} (Compra + ${parsedEstimatedDays} ${parsedEstimatedDays === 1 ? 'día' : 'días'})`;
+  }, [entryDate, estimatedArrivalDate, parsedEstimatedDays]);
   const [supplier, setSupplier] = useState('');
   const [referenceName, setReferenceName] = useState('Aéreo Noviembre');
   const [shippingType, setShippingType] = useState<ShippingType>('Aéreo');
@@ -949,6 +996,8 @@ export function PurchasesView({
     try {
       const cleanArrivalDate =
         flowType === 'transit' ? estimatedArrivalDate.trim() || undefined : undefined;
+      const cleanEstimatedDays =
+        flowType === 'transit' ? parsedEstimatedDays : undefined;
       const parsedBatchUsdt = round2(Number(batchUsdtRate) || 0);
       const clientOperationId = generateOperationId('op-purchase');
 
@@ -976,6 +1025,9 @@ export function PurchasesView({
         onRegisterImportBatch({
           entryDate,
           ...(cleanArrivalDate ? { estimatedArrivalDate: cleanArrivalDate } : {}),
+          ...(cleanEstimatedDays !== undefined
+            ? { estimatedDays: cleanEstimatedDays }
+            : {}),
           ...(flowType === 'direct'
             ? { receivedDate: directReceivedDate || entryDate }
             : {}),
@@ -1034,6 +1086,8 @@ export function PurchasesView({
       setDraftItems([]);
       setItemPhotoInput('');
       setEstimatedArrivalDate('');
+      setEstimatedDaysInput('');
+      setEtaBeforeEntry(false);
       setFundingSource('');
 
       if (
@@ -1462,6 +1516,26 @@ export function PurchasesView({
             Registra órdenes en tránsito o recepción directa con detección automática de equipo, matriz vertical de tallas y auditoría FIFO.
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            ref={calendarTriggerRef}
+            type="button"
+            onClick={() => setIsCalendarModalOpen(true)}
+            className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#0D1526] px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+          >
+            <Calendar className="h-4 w-4 shrink-0 text-blue-400" aria-hidden="true" />
+            <span>Calendario</span>
+            {calendarBadge.count > 0 && (
+              <span
+                className={`font-mono-num tabular-nums inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none text-white ${
+                  calendarBadge.hasDelayed ? 'bg-red-600' : 'bg-amber-600'
+                }`}
+              >
+                {calendarBadge.count}
+              </span>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* KPI Strip: Capital en Tránsito y Estado de Importaciones */}
@@ -1856,9 +1930,20 @@ export function PurchasesView({
                       type="date"
                       value={entryDate}
                       onChange={(e) => {
-                        setEntryDate(e.target.value);
+                        const nextEntry = e.target.value;
                         if (flowType === 'direct') {
-                          setDirectReceivedDate(e.target.value);
+                          setEntryDate(nextEntry);
+                          setDirectReceivedDate(nextEntry);
+                        } else {
+                          const synced = syncPurchaseTransitDates({
+                            changedField: 'entryDate',
+                            entryDate: nextEntry,
+                            estimatedDaysInput,
+                            estimatedArrivalDate,
+                          });
+                          setEntryDate(synced.entryDate);
+                          setEstimatedArrivalDate(synced.estimatedArrivalDate);
+                          setEtaBeforeEntry(synced.etaBeforeEntry);
                         }
                       }}
                       className="font-mono-num mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1.5 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -2010,31 +2095,128 @@ export function PurchasesView({
                   </div>
 
                   {flowType === 'transit' ? (
-                    <div className="sm:col-span-2 xl:col-span-2">
-                      <label
-                        htmlFor="batch-arrival-date"
-                        className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300"
-                      >
-                        <Calendar className="h-3 w-3 text-blue-400" aria-hidden="true" />
-                        Fecha estimada de llegada (Agenda en Google Calendar)
-                      </label>
-                      <div className="mt-1 flex flex-col gap-1.5 sm:flex-row sm:items-center">
+                    <div className="sm:col-span-2 xl:col-span-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="batch-estimated-days"
+                          className="block text-[11px] font-medium text-slate-300"
+                        >
+                          Días estimados de tránsito
+                        </label>
+                        <input
+                          id="batch-estimated-days"
+                          data-testid="batch-estimated-days"
+                          type="number"
+                          min={0}
+                          max={3650}
+                          step={1}
+                          inputMode="numeric"
+                          placeholder="Ej. 15 o 45"
+                          value={estimatedDaysInput}
+                          onChange={(e) => {
+                            const nextRaw = e.target.value;
+                            const synced = syncPurchaseTransitDates({
+                              changedField: 'estimatedDays',
+                              entryDate,
+                              estimatedDaysInput: nextRaw,
+                              estimatedArrivalDate,
+                            });
+                            setEstimatedDaysInput(synced.estimatedDaysInput);
+                            setEstimatedArrivalDate(synced.estimatedArrivalDate);
+                            setEtaBeforeEntry(synced.etaBeforeEntry);
+                            setFeedback(null);
+                          }}
+                          className="font-mono-num mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        />
+                        <div
+                          role="group"
+                          aria-label="Atajos de días de tránsito"
+                          className="mt-1.5 flex flex-wrap gap-1"
+                        >
+                          {[15, 20, 30, 45, 60].map((preset) => {
+                            const presetStr = String(preset);
+                            const isActive = estimatedDaysInput.trim() === presetStr;
+                            return (
+                              <button
+                                key={preset}
+                                type="button"
+                                aria-pressed={isActive}
+                                onClick={() => {
+                                  const synced = syncPurchaseTransitDates({
+                                    changedField: 'estimatedDays',
+                                    entryDate,
+                                    estimatedDaysInput: presetStr,
+                                    estimatedArrivalDate,
+                                  });
+                                  setEstimatedDaysInput(synced.estimatedDaysInput);
+                                  setEstimatedArrivalDate(synced.estimatedArrivalDate);
+                                  setEtaBeforeEntry(synced.etaBeforeEntry);
+                                  setFeedback(null);
+                                }}
+                                className={`font-mono-num rounded border px-2 py-0.5 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                                  isActive
+                                    ? 'border-blue-500 bg-blue-600 text-white'
+                                    : 'border-slate-700 bg-[#080E1C] text-slate-300 hover:bg-slate-800 hover:text-white'
+                                }`}
+                              >
+                                {preset}d
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {hasInvalidEstimatedDaysInput ? (
+                          <p className="mt-1 text-[11px] text-amber-300">
+                            Ingresa un número entero entre 0 y 3650 días.
+                          </p>
+                        ) : parsedEstimatedDays !== undefined &&
+                          !parseLocalDateKey(entryDate) ? (
+                          <p className="mt-1 text-[11px] text-slate-400">
+                            Indica la fecha de compra para calcular la llegada.
+                          </p>
+                        ) : transitPreviewLabel ? (
+                          <p className="mt-1 text-[11px] text-blue-300">
+                            {transitPreviewLabel}
+                          </p>
+                        ) : null}
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="batch-arrival-date"
+                          className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300"
+                        >
+                          <Calendar className="h-3 w-3 text-blue-400" aria-hidden="true" />
+                          Fecha estimada de llegada (Agenda en Google Calendar)
+                        </label>
                         <input
                           id="batch-arrival-date"
                           data-testid="batch-estimated-arrival-date"
                           type="date"
                           value={estimatedArrivalDate}
                           onChange={(e) => {
-                            setEstimatedArrivalDate(e.target.value);
+                            const synced = syncPurchaseTransitDates({
+                              changedField: 'estimatedArrivalDate',
+                              entryDate,
+                              estimatedDaysInput,
+                              estimatedArrivalDate: e.target.value,
+                            });
+                            setEstimatedArrivalDate(synced.estimatedArrivalDate);
+                            setEstimatedDaysInput(synced.estimatedDaysInput);
+                            setEtaBeforeEntry(synced.etaBeforeEntry);
                             setFeedback(null);
                           }}
-                          className="font-mono-num w-full sm:w-44 min-h-[36px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1.5 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                          className="font-mono-num mt-1 w-full min-h-[36px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1.5 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
                         />
-                        <span className="text-[11px] text-slate-400">
+                        <p className="mt-1 text-[11px] text-slate-400">
                           {estimatedArrivalDate
                             ? `Recordatorio automático el ${estimatedArrivalDate}.`
                             : 'Opcional para agendar llegada.'}
-                        </span>
+                        </p>
+                        {etaBeforeEntry && (
+                          <p className="mt-1 text-[11px] text-amber-300">
+                            La fecha estimada es anterior a la fecha de compra.
+                          </p>
+                        )}
                       </div>
                     </div>
                   ) : (
@@ -3073,6 +3255,11 @@ export function PurchasesView({
                             <Calendar className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                             <span className="font-mono-num">
                               Llegada est.: {batch.estimatedArrivalDate}
+                              {batch.estimatedDays !== undefined && (
+                                <span className="text-slate-400">
+                                  {' '}· {batch.estimatedDays}d est.
+                                </span>
+                              )}
                             </span>
                             {batch.calendarEventLink && (
                               <a
@@ -4553,6 +4740,14 @@ export function PurchasesView({
         voucher={activeVoucher}
         brandIdentity={brandIdentity}
         onClose={() => setActiveVoucher(null)}
+      />
+
+      <PurchaseSalesCalendarModal
+        isOpen={isCalendarModalOpen}
+        onClose={() => setIsCalendarModalOpen(false)}
+        purchases={state.purchaseBatches}
+        sales={state.sales}
+        returnFocusRef={calendarTriggerRef}
       />
     </div>
   );

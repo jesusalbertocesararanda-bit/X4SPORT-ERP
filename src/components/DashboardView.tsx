@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowRight, Globe, RefreshCw } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
+  Globe,
+  RefreshCw,
+} from 'lucide-react';
 import type { RateSyncInfo } from '../App';
 import type { AppState, TabId } from '../types/erp';
 import {
@@ -12,6 +19,7 @@ import {
   getTotalUnits,
   round2,
 } from '../utils/finance';
+import { PurchaseSalesCalendarPanel } from './PurchaseSalesCalendarPanel';
 
 interface DashboardViewProps {
   state: AppState;
@@ -41,6 +49,7 @@ export function DashboardView({
   } | null>(null);
   const [isSavingRates, setIsSavingRates] = useState(false);
   const [vesCalcAmount, setVesCalcAmount] = useState('25');
+  const [isLowStockOpen, setIsLowStockOpen] = useState(false);
 
   useEffect(() => {
     setBcvInput(state.exchangeRates.bcv.toFixed(2));
@@ -231,11 +240,10 @@ export function DashboardView({
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <section
-          aria-labelledby="rates-heading"
-          className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6 lg:col-span-5"
-        >
+      <section
+        aria-labelledby="rates-heading"
+        className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6"
+      >
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2
@@ -390,89 +398,127 @@ export function DashboardView({
               </div>
             </div>
           </div>
-        </section>
+      </section>
 
+      <PurchaseSalesCalendarPanel
+        purchases={state.purchaseBatches}
+        sales={state.sales}
+      />
+
+      <div className="pb-20 sm:pb-0">
         <section
           aria-labelledby="alerts-heading"
-          className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6 lg:col-span-7"
+          className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6"
         >
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2
-                id="alerts-heading"
-                className="font-display text-lg font-semibold text-white"
-              >
-                Alertas Automáticas de Stock Bajo
-              </h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  id="alerts-heading"
+                  className="font-display text-lg font-semibold text-white"
+                >
+                  Alertas Automáticas de Stock Bajo
+                </h2>
+                <span
+                  className={`font-mono-num tabular-nums inline-flex min-w-[24px] items-center justify-center rounded-full border px-2 py-0.5 text-[11px] font-bold ${
+                    lowStockItems.length > 0
+                      ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  }`}
+                >
+                  {lowStockItems.length}
+                </span>
+              </div>
               <p className="mt-0.5 text-xs text-slate-400">
                 SKUs con inventario de {lowStockThreshold}{' '}
                 {lowStockThreshold === 1 ? 'unidad' : 'unidades'} o menos que requieren reposición.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('compras')}
-              className="min-h-[40px] self-start rounded-lg border border-slate-700 bg-slate-800/70 px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-700 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-            >
-              Registrar Importación
-            </button>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onNavigate('compras')}
+                className="min-h-[40px] rounded-lg border border-slate-700 bg-slate-800/70 px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-700 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                Registrar Importación
+              </button>
+              <button
+                type="button"
+                aria-expanded={isLowStockOpen}
+                aria-controls="low-stock-alerts-panel"
+                onClick={() => setIsLowStockOpen((prev) => !prev)}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-[#080E1C] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <span>{isLowStockOpen ? 'Ocultar alertas' : 'Ver alertas'}</span>
+                {isLowStockOpen ? (
+                  <ChevronUp className="h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+            </div>
           </div>
 
-          {lowStockItems.length === 0 ? (
-            <div className="mt-6 rounded-lg border border-slate-800/80 bg-[#080E1C] p-6 text-center">
-              <p className="text-sm font-medium text-emerald-400">
-                Bodega saludable
-              </p>
-              <p className="mt-1 text-xs text-slate-400">
-                Todos los modelos tienen más de {lowStockThreshold}{' '}
-                {lowStockThreshold === 1 ? 'unidad' : 'unidades'} disponibles.
-              </p>
-            </div>
-          ) : (
-            <div className="mt-5 divide-y divide-slate-800/80">
-              {lowStockItems.map((item) => {
-                const isOut = item.stock === 0;
-                return (
-                  <div
-                    key={item.id}
-                    className="flex flex-col gap-2 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <AlertTriangle
-                          className={`h-4 w-4 shrink-0 ${
-                            isOut ? 'text-red-400' : 'text-amber-400'
-                          }`}
-                          aria-hidden="true"
-                        />
-                        <p className="truncate text-sm font-medium text-white">
-                          {item.model}
-                        </p>
-                      </div>
-                      <p className="mt-0.5 pl-6 text-xs text-slate-400">
-                        {item.team} · Versión {item.version} · Talla {item.size} · COGS{' '}
-                        <span className="font-mono-num text-slate-300">
-                          {formatUSD(item.cogs)}
-                        </span>
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-4 pl-6 sm:pl-0">
-                      <span
-                        className={`font-mono-num text-xs font-semibold ${
-                          isOut ? 'text-red-400' : 'text-amber-400'
-                        }`}
+          {isLowStockOpen && (
+            <div id="low-stock-alerts-panel" className="mt-5">
+              {lowStockItems.length === 0 ? (
+                <div className="rounded-lg border border-slate-800/80 bg-[#080E1C] p-6 text-center">
+                  <p className="text-sm font-medium text-emerald-400">
+                    Bodega saludable
+                  </p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Todos los modelos tienen más de {lowStockThreshold}{' '}
+                    {lowStockThreshold === 1 ? 'unidad' : 'unidades'} disponibles.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-800/80">
+                  {lowStockItems.map((item) => {
+                    const isOut = item.stock === 0;
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex flex-col gap-2 py-3.5 sm:flex-row sm:items-center sm:justify-between"
                       >
-                        {isOut
-                          ? 'AGOTADO (0 uds)'
-                          : `STOCK BAJO (${item.stock} ${
-                              item.stock === 1 ? 'ud' : 'uds'
-                            })`}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <AlertTriangle
+                              className={`h-4 w-4 shrink-0 ${
+                                isOut ? 'text-red-400' : 'text-amber-400'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <p className="truncate text-sm font-medium text-white">
+                              {item.model}
+                            </p>
+                          </div>
+                          <p className="mt-0.5 pl-6 text-xs text-slate-400">
+                            {item.team} · Versión {item.version} · Talla {item.size} · COGS{' '}
+                            <span className="font-mono-num text-slate-300">
+                              {formatUSD(item.cogs)}
+                            </span>
+                          </p>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-4 pl-6 sm:pl-0">
+                          <span
+                            className={`font-mono-num text-xs font-semibold ${
+                              isOut ? 'text-red-400' : 'text-amber-400'
+                            }`}
+                          >
+                            {isOut
+                              ? 'AGOTADO (0 uds)'
+                              : `STOCK BAJO (${item.stock} ${
+                                  item.stock === 1 ? 'ud' : 'uds'
+                                })`}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </section>

@@ -2434,6 +2434,7 @@ export interface BatchPurchaseLineInput {
 export interface RegisterImportBatchInput {
   entryDate: string;
   estimatedArrivalDate?: string;
+  estimatedDays?: number;
   receivedDate?: string;
   supplier?: string;
   referenceName: string;
@@ -2784,6 +2785,16 @@ export function createImportOrder(
       : state.exchangeRates.usdt;
 
   const estimatedArrivalDate = input.estimatedArrivalDate?.trim() || undefined;
+  const rawEstimatedDays = input.estimatedDays;
+  const validEstimatedDays =
+    typeof rawEstimatedDays === 'number' &&
+    Number.isInteger(rawEstimatedDays) &&
+    rawEstimatedDays >= 0 &&
+    rawEstimatedDays <= 3650
+      ? rawEstimatedDays === 0
+        ? 0
+        : rawEstimatedDays
+      : undefined;
   const cleanSupplier = input.supplier?.trim() || undefined;
 
   const currentUserName = input.actorName?.trim() || 'Jesús César';
@@ -2794,6 +2805,9 @@ export function createImportOrder(
     fundingSource,
     entryDate,
     ...(estimatedArrivalDate ? { estimatedArrivalDate } : {}),
+    ...(validEstimatedDays !== undefined
+      ? { estimatedDays: validEstimatedDays }
+      : {}),
     ...(cleanSupplier ? { supplier: cleanSupplier } : {}),
     ...(input.retailPricingMode ? { retailPricingMode: input.retailPricingMode } : {}),
     ...(input.isDirectReception ? { isDirectReception: true } : {}),
