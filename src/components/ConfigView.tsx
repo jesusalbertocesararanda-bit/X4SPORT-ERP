@@ -83,6 +83,7 @@ import {
   normalizePlayerComboSettings,
 } from '../utils/playerComboPricing';
 import { GoogleCalendarBanner } from './GoogleCalendarBanner';
+import { WarehousesConfigSection } from './WarehousesConfigSection';
 
 interface ConfigViewProps {
   currentUser: ERPUser | null;
@@ -97,7 +98,8 @@ interface ConfigViewProps {
     | 'usuarios-seguridad'
     | 'tasas'
     | 'respaldo'
-    | 'bitacora-auditoria';
+    | 'bitacora-auditoria'
+    | 'almacenes';
   onOpenChangePassword?: () => void;
   onSaveGeneralConfig: (
     config: GeneralConfig,
@@ -138,6 +140,32 @@ interface ConfigViewProps {
   }) =>
     | Promise<{ ok: boolean; error?: string; updatedUser?: AuthorizedUserRecord }>
     | { ok: boolean; error?: string; updatedUser?: AuthorizedUserRecord };
+  onCreateWarehouse?: (params: {
+    name: string;
+    type: 'disponible' | 'no_movilizable';
+    description?: string;
+    location?: string;
+    clientOperationId: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateWarehouse?: (params: {
+    warehouseId: string;
+    patch: {
+      name?: string;
+      type?: 'disponible' | 'no_movilizable';
+      active?: boolean;
+      description?: string;
+      location?: string;
+    };
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onExecuteWarehouseMovement?: (params: {
+    sourceWarehouseId: string;
+    targetWarehouseId?: string;
+    skuId: string;
+    type: 'entrada' | 'salida' | 'transferencia' | 'ajuste' | 'venta';
+    quantity: number;
+    note?: string;
+    clientOperationId: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export function ConfigView({
@@ -163,6 +191,9 @@ export function ConfigView({
   onUpdateAuthorizedUsers,
   onDeleteAuthorizedUser,
   onEditAuthorizedUserEmail,
+  onCreateWarehouse,
+  onUpdateWarehouse,
+  onExecuteWarehouseMovement,
 }: ConfigViewProps) {
   const [configSubTab, setConfigSubTab] = useState<'config' | 'bitacora'>(() =>
     activeSection === 'bitacora-auditoria' ? 'bitacora' : 'config',
@@ -193,6 +224,8 @@ export function ConfigView({
     !showAuditPanel && (showAllSections || activeSection === 'tasas');
   const showRespaldo =
     !showAuditPanel && (showAllSections || activeSection === 'respaldo');
+  const showAlmacenes =
+    !showAuditPanel && (showAllSections || activeSection === 'almacenes');
   // 4-Layer Matrix Config State
   const [commissionPct, setCommissionPct] = useState(
     String(generalConfig.matrixParams.commissionPct),
@@ -473,8 +506,21 @@ export function ConfigView({
     ],
   );
 
-  // Strict check: Only MAIN_ADMIN_EMAIL can access Configuration
+  // Strict check: Only authorized admins can access Configuration.
+  // For 'almacenes', other users may inspect warehouse inventory strictly in read-only mode.
   if (!canAccessConfiguration(currentUser)) {
+    if (activeSection === 'almacenes') {
+      return (
+        <div data-testid="config-view-warehouses-readonly" className="space-y-6">
+          <WarehousesConfigSection
+            currentUser={currentUser}
+            warehouses={state.warehouses}
+            inventory={state.inventory}
+            warehouseMovements={state.warehouseMovements}
+          />
+        </div>
+      );
+    }
     return (
       <div
         data-testid="settings-modal-restricted"
@@ -1406,6 +1452,18 @@ export function ConfigView({
       )}
 
       {/* Formulario Maestro: Matriz de 4 Capas + Umbrales de Alertas + Identidad de Factura JPG */}
+      {showAlmacenes && (
+        <WarehousesConfigSection
+          currentUser={currentUser}
+          warehouses={state.warehouses}
+          inventory={state.inventory}
+          warehouseMovements={state.warehouseMovements}
+          onCreateWarehouse={onCreateWarehouse}
+          onUpdateWarehouse={onUpdateWarehouse}
+          onExecuteWarehouseMovement={onExecuteWarehouseMovement}
+        />
+      )}
+
       {(showMatrizAlertas || showMarcaCatalogo) && (
       <form onSubmit={handleSaveGeneralParameters} className="space-y-6">
         {showMatrizAlertas && (

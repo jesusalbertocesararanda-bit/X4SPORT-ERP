@@ -1,0 +1,38 @@
+{
+  "rules": {
+    "x4sport": {
+      "publicCatalog": {
+        ".read": true,
+        ".write": "auth != null"
+      },
+      "erpState": {
+        ".read": "auth != null",
+        "warehouses": {
+          ".read": "auth != null",
+          "$warehouseId": {
+            ".read": "auth != null",
+            ".write": "auth != null && newData.exists() && ((!data.exists() && newData.child('type').val() != 'no_movilizable') || (data.exists() && data.child('type').val() != 'no_movilizable' && newData.child('type').val() != 'no_movilizable') || (auth.token.email != null && auth.token.email.toLowerCase() === 'jesusalbertocesararanda@gmail.com'))",
+            ".validate": "newData.hasChildren(['id', 'name', 'type', 'active']) && newData.child('id').isString() && newData.child('id').val() === $warehouseId && (!data.exists() || newData.child('id').val() === data.child('id').val()) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 80 && (newData.child('type').val() === 'disponible' || newData.child('type').val() === 'no_movilizable') && newData.child('active').isBoolean()"
+          }
+        },
+        "warehouseMovements": {
+          ".read": "auth != null",
+          "$movementId": {
+            ".read": "auth != null",
+            ".write": "auth != null && !data.exists() && newData.exists() && (((root.child('x4sport/erpState/warehouses').child(newData.child('warehouseId').val()).child('type').val() != 'no_movilizable') && (!newData.child('targetWarehouseId').exists() || root.child('x4sport/erpState/warehouses').child(newData.child('targetWarehouseId').val()).child('type').val() != 'no_movilizable')) || (auth.token.email != null && auth.token.email.toLowerCase() === 'jesusalbertocesararanda@gmail.com'))",
+            ".validate": "newData.hasChildren(['id', 'warehouseId', 'skuId', 'type', 'quantity', 'createdAt', 'createdBy', 'clientOperationId']) && newData.child('quantity').isNumber() && newData.child('quantity').val() > 0 && (newData.child('type').val() === 'entrada' || newData.child('type').val() === 'salida' || newData.child('type').val() === 'transferencia' || newData.child('type').val() === 'ajuste' || newData.child('type').val() === 'venta')"
+          }
+        },
+        "$other": {
+          ".write": "auth != null && $other != 'warehouses' && $other != 'warehouseMovements'"
+        }
+      }
+    },
+    "configuracion": {
+      "general": {
+        ".read": "auth != null",
+        ".write": "auth != null"
+      }
+    }
+  }
+}

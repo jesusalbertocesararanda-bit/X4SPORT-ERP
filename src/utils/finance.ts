@@ -10,6 +10,17 @@ import {
   PARTNER_SHARES,
 } from '../data/initialState';
 import { AUTHORIZED_ADMIN_EMAILS, getMergedAuthorizedUsers } from './auth';
+import {
+  DEFAULT_AVAILABLE_WAREHOUSE_ID,
+  getDefaultOriginWarehouseId,
+  getSkuStockInWarehouse,
+  isRestrictedWarehouseAdmin,
+  materializeStockByWarehouse,
+  resolveEffectiveWarehouses,
+  resolveWarehouseById,
+  resolveWarehouseName,
+  WAREHOUSE_RBAC_ERROR,
+} from './warehouses';
 import type {
   AlertThresholdsConfig,
   AppState,
@@ -62,6 +73,8 @@ import type {
   StandardJerseySize,
   SubModuleId,
   TeamCategory,
+  WarehouseMovementRecord,
+  WarehouseRecord,
 } from '../types/erp';
 import {
   isWalkInCustomerName,
@@ -1211,6 +1224,8 @@ export interface CartSaleItemInput {
   unitPrice: number;
   baseUnitPrice?: number;
   discountLabel?: string;
+  originWarehouseId?: string;
+  originWarehouseName?: string;
 }
 
 export interface RegisterMultiSaleInput {
@@ -1230,6 +1245,7 @@ export interface RegisterMultiSaleInput {
   deliveryDate?: string;
   clientOperationId?: string;
   actorName?: string;
+  actorEmail?: string;
 }
 
 export interface RegisterSaleInput {
@@ -1591,10 +1607,13 @@ export function registerMultiItemSale(
   const cleanDebtor = (input.debtorName?.trim() || cleanCustomer).trim();
   const paymentMethod: PaymentMethod = input.paymentMethod ?? 'Efectivo ($)';
 
-  // Working copy of inventory so multiple lines of the same SKU consume FIFO sequentially
+  const effectiveWarehouses = resolveEffectiveWarehouses(state.warehouses);
   const workingInventory: InventoryItem[] = state.inventory.map((item) => ({
     ...item,
     fifoBatches: (item.fifoBatches ?? []).map((b) => ({ ...b })),
+    ...(item.stockByWarehouse
+      ? { stockByWarehouse: { ...item.stockByWarehouse } }
+      : {}),
   }));
 
   const resolvedLines: SaleLineItem[] = [];
@@ -1628,6 +1647,47 @@ export function registerMultiItemSale(
       };
     }
 
+    // Validar almacén de origen (obligatorio activo y tipo 'disponible')
+    const requestedWarehouseId = line.originWarehouseId?.trim() || '';
+    const originWarehouseId =
+      requestedWarehouseId ||
+      getDefaultOriginWarehouseId(sku, effectiveWarehouses) ||
+      DEFAULT_AVAILABLE_WAREHOUSE_ID;
+    const originWarehouse = resolveWarehouseById(
+      originWarehouseId,
+      effectiveWarehouses,
+    );
+    if (!originWarehouse) {
+      return {
+        ok: false,
+        error: `El almacén de origen seleccionado para ${sku.model} (${sku.size}) no existe.`,
+        state,
+      };
+    }
+    if (!originWarehouse.active) {
+      return {
+        ok: false,
+        error: `El almacén "${originWarehouse.name}" está inactivo y no puede usarse para ventas.`,
+        state,
+      };
+    }
+    if (originWarehouse.type === 'no_movilizable') {
+      return {
+        ok: false,
+        error: `Prohibido vender desde el almacén no movilizable "${originWarehouse.name}". Solo se permite stock de almacenes disponibles.`,
+        state,
+      };
+    }
+
+    const availableInWarehouse = getSkuStockInWarehouse(sku, originWarehouse.id);
+    if (quantity > availableInWarehouse) {
+      return {
+        ok: false,
+        error: `Stock insuficiente en "${originWarehouse.name}" para ${sku.model} (${sku.version} · ${sku.size}). Disponible en ese almacén: ${availableInWarehouse} ud(s), solicitado: ${quantity}.`,
+        state,
+      };
+    }
+
     if (quantity > sku.stock) {
       return {
         ok: false,
@@ -1642,11 +1702,23 @@ export function registerMultiItemSale(
       (b) => b.remainingQuantity > 0,
     );
 
+    const nextStockByWarehouse = materializeStockByWarehouse(sku);
+    const remainingWhQty = Math.max(
+      0,
+      (nextStockByWarehouse[originWarehouse.id] ?? 0) - quantity,
+    );
+    if (remainingWhQty > 0) {
+      nextStockByWarehouse[originWarehouse.id] = remainingWhQty;
+    } else {
+      delete nextStockByWarehouse[originWarehouse.id];
+    }
+
     workingInventory[skuIdx] = {
       ...sku,
       stock: nextStock,
       fifoBatches: fifoResult.updatedBatches,
       cogs: nextActiveBatch ? round2(nextActiveBatch.unitCost) : sku.cogs,
+      stockByWarehouse: nextStockByWarehouse,
     };
 
     resolvedLines.push({
@@ -1666,6 +1738,8 @@ export function registerMultiItemSale(
       unitPrice,
       subtotal: round2(quantity * unitPrice),
       fifoConsumed: fifoResult.consumedDetails,
+      originWarehouseId: originWarehouse.id,
+      originWarehouseName: originWarehouse.name,
     });
   }
 
@@ -1901,6 +1975,34 @@ export function registerMultiItemSale(
     b.createdAt.localeCompare(a.createdAt),
   );
 
+  const distinctOriginIds = Array.from(
+    new Set(
+      resolvedLines
+        .map((l) => l.originWarehouseId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
+  const distinctOriginNames = distinctOriginIds.map((id) =>
+    resolveWarehouseName(id, effectiveWarehouses),
+  );
+  const originSummaryLabel = distinctOriginNames.join(', ');
+  const saleWarehouseMovements: WarehouseMovementRecord[] = resolvedLines.map(
+    (line, idx) => {
+      const lineOpId = opId ? `${opId}-l${idx}` : `${saleId}-l${idx}`;
+      return {
+        id: `wmov-${lineOpId}`,
+        warehouseId: line.originWarehouseId || DEFAULT_AVAILABLE_WAREHOUSE_ID,
+        skuId: line.skuId,
+        type: 'venta',
+        quantity: line.quantity,
+        note: `Venta (Salida) ${invoiceNumber} — Origen: ${line.originWarehouseName || resolveWarehouseName(line.originWarehouseId, effectiveWarehouses)} · ${line.modelLabel} (${line.size})`,
+        createdAt: now,
+        createdBy: input.actorEmail?.trim() || currentUserName,
+        clientOperationId: lineOpId,
+      };
+    },
+  );
+
   const nextState: AppState = {
     ...state,
     cashOnHand: nextCash,
@@ -1910,11 +2012,15 @@ export function registerMultiItemSale(
     ...(nextCustomers ? { customers: nextCustomers } : {}),
     nextInvoiceSeq: invoiceSeq + 1,
     funds: nextFunds,
+    warehouseMovements: [
+      ...saleWarehouseMovements,
+      ...(state.warehouseMovements ?? []),
+    ],
     movements: [
       {
         id: createUniqueMovementId(),
         type: 'sale',
-        description: `${invoiceNumber} · Venta a ${cleanCustomer}: ${summaryItemsText} · ${paymentMethod} · ${
+        description: `${invoiceNumber} · Venta (Salida) — Origen: ${originSummaryLabel} · Cliente: ${cleanCustomer}: ${summaryItemsText} · ${paymentMethod} · ${
           input.paymentStatus === 'Cobrado'
             ? 'Cobrado'
             : paidAtSale > 0
@@ -1922,6 +2028,9 @@ export function registerMultiItemSale(
               : `Crédito (${cleanDebtor})`
         }`,
         amount: totalFinalPrice,
+        warehouseId: distinctOriginIds[0],
+        warehouseName: originSummaryLabel,
+        warehouseIds: distinctOriginIds,
         createdAt: now,
       },
       ...state.movements.slice(0, MAX_RECENT_MOVEMENTS - 1),
@@ -2321,6 +2430,11 @@ export function voidSaleTransaction(
         0,
       );
       const firstActive = nextBatches.find((b) => b.remainingQuantity > 0);
+      const restoredStockMap = materializeStockByWarehouse(targetSku);
+      const restoreWhId =
+        line.originWarehouseId?.trim() || DEFAULT_AVAILABLE_WAREHOUSE_ID;
+      restoredStockMap[restoreWhId] =
+        (restoredStockMap[restoreWhId] ?? 0) + qtyToRestore;
       workingInventory[skuIdx] = {
         ...targetSku,
         stock: Math.max(targetSku.stock + qtyToRestore, computedStock),
@@ -2328,9 +2442,12 @@ export function voidSaleTransaction(
         cogs: firstActive
           ? round2(firstActive.unitCost)
           : round2(line.unitCogs || targetSku.cogs),
+        stockByWarehouse: restoredStockMap,
       };
     } else {
       const unitCost = round4(line.unitCogs || sale.unitCogs || 0);
+      const restoreWhId =
+        line.originWarehouseId?.trim() || DEFAULT_AVAILABLE_WAREHOUSE_ID;
       workingInventory.push({
         id: line.skuId,
         team: line.team || sale.team || extractTeamFromModel(line.modelLabel),
@@ -2343,6 +2460,7 @@ export function voidSaleTransaction(
           line.unitPrice > 0
             ? round2(line.unitPrice)
             : getDefaultSalePrice(line.version || sale.version, line.modelLabel),
+        stockByWarehouse: { [restoreWhId]: qtyToRestore },
         fifoBatches: [
           {
             batchId: `fifo-void-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -2443,9 +2561,12 @@ export interface RegisterImportBatchInput {
   fundingSource?: PurchaseFundingSource;
   retailPricingMode?: PurchasePricingMode;
   isDirectReception?: boolean;
+  destinationWarehouseId?: string;
+  destinationWarehouseName?: string;
   clientOperationId?: string;
   usdtRate?: number;
   actorName?: string;
+  actorEmail?: string;
   items: BatchPurchaseLineInput[];
 }
 
@@ -2474,7 +2595,11 @@ export interface ReceiveImportBatchInput {
   receivedDate?: string;
   actualFreightCost: number;
   retailPricingMode?: PurchasePricingMode;
+  destinationWarehouseId?: string;
+  destinationWarehouseName?: string;
   clientOperationId?: string;
+  actorEmail?: string;
+  actorName?: string;
   receivedItems: ReceiveBatchLineInput[];
   addedItems?: AddReceiveBatchLineInput[];
 }
@@ -2797,6 +2922,36 @@ export function createImportOrder(
       : undefined;
   const cleanSupplier = input.supplier?.trim() || undefined;
 
+  const effectiveWarehousesForOrder = resolveEffectiveWarehouses(state.warehouses);
+  const requestedDestId = input.destinationWarehouseId?.trim();
+  const resolvedDestWarehouse = requestedDestId
+    ? resolveWarehouseById(requestedDestId, effectiveWarehousesForOrder)
+    : undefined;
+  if (requestedDestId && !resolvedDestWarehouse) {
+    return {
+      ok: false,
+      error: 'El almacén de destino seleccionado no existe.',
+      state,
+    };
+  }
+  if (resolvedDestWarehouse && !resolvedDestWarehouse.active) {
+    return {
+      ok: false,
+      error: `El almacén de destino "${resolvedDestWarehouse.name}" está inactivo.`,
+      state,
+    };
+  }
+  if (
+    resolvedDestWarehouse?.type === 'no_movilizable' &&
+    !isRestrictedWarehouseAdmin(input.actorEmail)
+  ) {
+    return {
+      ok: false,
+      error: WAREHOUSE_RBAC_ERROR,
+      state,
+    };
+  }
+
   const currentUserName = input.actorName?.trim() || 'Jesús César';
 
   const batchRecord: PurchaseBatchRecord = {
@@ -2811,6 +2966,12 @@ export function createImportOrder(
     ...(cleanSupplier ? { supplier: cleanSupplier } : {}),
     ...(input.retailPricingMode ? { retailPricingMode: input.retailPricingMode } : {}),
     ...(input.isDirectReception ? { isDirectReception: true } : {}),
+    ...(resolvedDestWarehouse
+      ? {
+          destinationWarehouseId: resolvedDestWarehouse.id,
+          destinationWarehouseName: resolvedDestWarehouse.name,
+        }
+      : {}),
     ...(opId ? { clientOperationId: opId } : {}),
     referenceName: refName,
     shippingType: input.shippingType,
@@ -2963,6 +3124,43 @@ export function receiveImportBatch(
 
   const receivedDate =
     input.receivedDate?.trim() || new Date().toISOString().slice(0, 10);
+
+  // Resolver y validar almacén de destino (obligatorio; RBAC exclusivo para 'no_movilizable')
+  const effectiveWarehousesForRecv = resolveEffectiveWarehouses(state.warehouses);
+  const destinationWarehouseId =
+    input.destinationWarehouseId?.trim() ||
+    targetBatch.destinationWarehouseId?.trim() ||
+    DEFAULT_AVAILABLE_WAREHOUSE_ID;
+  const destinationWarehouse = resolveWarehouseById(
+    destinationWarehouseId,
+    effectiveWarehousesForRecv,
+  );
+  if (!destinationWarehouse) {
+    return {
+      ok: false,
+      error: 'El almacén de destino seleccionado no existe.',
+      state,
+    };
+  }
+  if (!destinationWarehouse.active) {
+    return {
+      ok: false,
+      error: `El almacén de destino "${destinationWarehouse.name}" está inactivo.`,
+      state,
+    };
+  }
+  if (
+    destinationWarehouse.type === 'no_movilizable' &&
+    !isRestrictedWarehouseAdmin(input.actorEmail)
+  ) {
+    return {
+      ok: false,
+      error: WAREHOUSE_RBAC_ERROR,
+      state,
+    };
+  }
+  const purchaseWarehouseMovements: WarehouseMovementRecord[] = [];
+  const recvOpId = input.clientOperationId?.trim() || `recv-${targetBatch.id}-${Date.now()}`;
 
   const lineInputByIndex = new Map<number, ReceiveBatchLineInput>();
   for (const item of input.receivedItems ?? []) {
@@ -3234,12 +3432,16 @@ export function receiveImportBatch(
       ].sort((a, b) => a.entryDate.localeCompare(b.entryDate));
       const nextStock = existing.stock + receivedQty;
       const firstActive = updatedBatches.find((b) => b.remainingQuantity > 0);
+      const nextStockByWarehouse = materializeStockByWarehouse(existing);
+      nextStockByWarehouse[destinationWarehouse.id] =
+        (nextStockByWarehouse[destinationWarehouse.id] ?? 0) + receivedQty;
       nextInventory[existingIdx] = {
         ...existing,
         stock: nextStock,
         fifoBatches: updatedBatches,
         cogs: firstActive ? round2(firstActive.unitCost) : landedUnitCostDisplay,
         salePrice: effectiveSalePrice ?? existing.salePrice,
+        stockByWarehouse: nextStockByWarehouse,
       };
     } else {
       skuId = `sku-imp-${Date.now()}-${lineIdx}-${Math.random().toString(36).slice(2, 5)}`;
@@ -3254,8 +3456,22 @@ export function receiveImportBatch(
         salePrice:
           effectiveSalePrice ?? getDefaultSalePrice(version, model),
         fifoBatches: [fifoBatchEntry],
+        stockByWarehouse: { [destinationWarehouse.id]: receivedQty },
       });
     }
+
+    const lineOpId = `${recvOpId}-l${lineIdx}`;
+    purchaseWarehouseMovements.push({
+      id: `wmov-${lineOpId}`,
+      warehouseId: destinationWarehouse.id,
+      skuId,
+      type: 'entrada',
+      quantity: receivedQty,
+      note: `Compra (Entrada) ${targetBatch.referenceName} — Destino: ${destinationWarehouse.name} · ${model.trim()} (${size})`,
+      createdAt: now,
+      createdBy: input.actorEmail?.trim() || input.actorName?.trim() || targetBatch.userName || 'system',
+      clientOperationId: lineOpId,
+    });
 
     nextLegacyPurchases.unshift({
       id: `pur-${Date.now()}-${lineIdx}`,
@@ -3269,6 +3485,8 @@ export function receiveImportBatch(
       totalCost: lineLandedTotal,
       previousCogs,
       resultingCogs: landedUnitCostDisplay,
+      destinationWarehouseId: destinationWarehouse.id,
+      destinationWarehouseName: destinationWarehouse.name,
       createdAt: now,
     });
 
@@ -3413,6 +3631,8 @@ export function receiveImportBatch(
     freightAdjustment: freightDiff,
     freightPerUnit: freightPerUnitDisplay,
     totalLandedCost,
+    destinationWarehouseId: destinationWarehouse.id,
+    destinationWarehouseName: destinationWarehouse.name,
     items: updatedItems,
   };
 
@@ -3483,6 +3703,10 @@ export function receiveImportBatch(
       purchases: nextLegacyPurchases,
       purchaseBatches: nextBatches,
       funds: reconciledBatchFunds,
+      warehouseMovements: [
+        ...purchaseWarehouseMovements,
+        ...(state.warehouseMovements ?? []),
+      ],
       movements: [
         {
           id: createUniqueMovementId(),
@@ -3491,8 +3715,11 @@ export function receiveImportBatch(
             targetBatch.isDirectReception
               ? 'Recepción Directa EN BODEGA'
               : 'Recepción EN BODEGA'
-          }: ${targetBatch.referenceName} · ${totalReceivedUnits}/${targetBatch.orderedTotalUnits} uds · Flete real ${formatUSD(actualFreightCost)} (${adjustmentNote}${shortageNote}${substitutionNote}${addedNote}${zeroedNote})`,
+          } — Destino: ${destinationWarehouse.name}: ${targetBatch.referenceName} · ${totalReceivedUnits}/${targetBatch.orderedTotalUnits} uds · Flete real ${formatUSD(actualFreightCost)} (${adjustmentNote}${shortageNote}${substitutionNote}${addedNote}${zeroedNote})`,
           amount: freightDiff !== 0 ? -freightDiff : 0,
+          warehouseId: destinationWarehouse.id,
+          warehouseName: destinationWarehouse.name,
+          warehouseIds: [destinationWarehouse.id],
           createdAt: now,
         },
         ...state.movements.slice(0, MAX_RECENT_MOVEMENTS - 1),
@@ -3523,6 +3750,11 @@ export function registerDirectPurchaseBatch(
     receivedDate,
     actualFreightCost: stage1.createdBatch.estimatedFreightCost,
     retailPricingMode: input.retailPricingMode,
+    destinationWarehouseId: input.destinationWarehouseId,
+    destinationWarehouseName: input.destinationWarehouseName,
+    clientOperationId: input.clientOperationId,
+    actorEmail: input.actorEmail,
+    actorName: input.actorName,
     receivedItems: stage1.createdBatch.items.map((item, idx) => ({
       itemIndex: idx,
       receivedQuantity: item.orderedQuantity,
@@ -7478,6 +7710,16 @@ export function normalizeAppState(raw: unknown): AppState {
         : {}),
       ...(parsed.sensitiveAuditLogs
         ? { sensitiveAuditLogs: toArray<SensitiveAuditEntry>(parsed.sensitiveAuditLogs) }
+        : {}),
+      ...(parsed.warehouses
+        ? { warehouses: toArray<WarehouseRecord>(parsed.warehouses) }
+        : {}),
+      ...(parsed.warehouseMovements
+        ? {
+            warehouseMovements: toArray<WarehouseMovementRecord>(
+              parsed.warehouseMovements,
+            ),
+          }
         : {}),
     };
   } catch {

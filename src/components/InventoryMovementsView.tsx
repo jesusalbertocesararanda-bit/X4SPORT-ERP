@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
+  ArrowRightLeft,
   ArrowUpDown,
   ArrowUpRight,
   Calendar,
@@ -9,6 +10,7 @@ import {
   Filter,
   History,
   Layers,
+  Lock,
   Package,
   Receipt,
   RotateCcw,
@@ -22,23 +24,52 @@ import type {
   AppState,
   BrandIdentityConfig,
   MatrixConfigParams,
+  WarehouseMovementRecord,
 } from '../types/erp';
+import type { ERPUser } from '../utils/auth';
 import {
   formatUSD,
   normalizeVersionDisplay,
   round2,
 } from '../utils/finance';
 import { resolveVoucherFromInventoryMovement } from '../utils/movementVoucherResolver';
-import type { VoucherReceiptData } from '../utils/voucherBuilders';
+import {
+  buildWarehouseTransferVoucher,
+  type VoucherReceiptData,
+} from '../utils/voucherBuilders';
 import { VoucherReceiptModal } from './VoucherReceiptModal';
+import { WarehouseTransferModal } from './WarehouseTransferModal';
+import {
+  ALL_WAREHOUSES_FILTER_VALUE,
+  DEFAULT_AVAILABLE_WAREHOUSE_ID,
+  getWarehouseFilterOptions,
+  isAllWarehousesFilter,
+  isRestrictedWarehouseAdmin,
+  resolveWarehouseById,
+  resolveWarehouseName,
+  type TransferLineInput,
+} from '../utils/warehouses';
 
 interface InventoryMovementsViewProps {
   state: AppState;
+  currentUser?: ERPUser | null;
   brandIdentity?: BrandIdentityConfig;
   matrixParams?: MatrixConfigParams;
+  onExecuteWarehouseTransfer?: (params: {
+    sourceWarehouseId: string;
+    targetWarehouseId: string;
+    lines: readonly TransferLineInput[];
+    note?: string;
+    clientOperationId: string;
+  }) => Promise<{
+    ok: boolean;
+    duplicate?: boolean;
+    movement?: WarehouseMovementRecord;
+    error?: string;
+  }>;
 }
 
-type MovementCategory = 'compra' | 'venta' | 'devolucion' | 'ajuste';
+type MovementCategory = 'compra' | 'venta' | 'devolucion' | 'ajuste' | 'traslado';
 type CategoryFilter = 'all' | MovementCategory;
 type SortOrder = 'desc' | 'asc';
 
@@ -55,7 +86,7 @@ interface UnifiedInventoryMovement {
   version: string;
   player: string;
   size: string;
-  flow: 'Entrada' | 'Salida';
+  flow: 'Entrada' | 'Salida' | 'Traslado';
   signedUnits: number;
   unitAmountUsd: number;
   totalAmountUsd: number;
@@ -63,6 +94,12 @@ interface UnifiedInventoryMovement {
   responsible: string;
   status: string;
   isVoided?: boolean;
+  /** Trazabilidad interna estricta de almacén (nunca en factura al cliente). */
+  warehouseId?: string;
+  targetWarehouseId?: string;
+  warehouseLabel?: string;
+  warehouseMovementId?: string;
+  isReadOnlyRestricted?: boolean;
   searchText: string;
 }
 
@@ -132,9 +169,13 @@ function extractPlayerHint(modelLabel: string): string {
   return '—';
 }
 
-function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
+function buildUnifiedMovements(
+  state: AppState,
+  currentUser?: ERPUser | null,
+): UnifiedInventoryMovement[] {
   const list: UnifiedInventoryMovement[] = [];
   const receivedTimestamps = new Set<string>();
+  const canUseRestricted = isRestrictedWarehouseAdmin(currentUser);
 
   // 1) COMPRAS (Entradas +): Lotes recibidos en bodega (excluyendo pedidos EN TRÁNSITO)
   for (const batch of state.purchaseBatches ?? []) {
@@ -156,6 +197,13 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
     const status = batch.isDirectReception
       ? 'Recepción Directa'
       : 'Recibido en Bodega';
+
+    const destWhId =
+      batch.destinationWarehouseId?.trim() || DEFAULT_AVAILABLE_WAREHOUSE_ID;
+    const destWhName =
+      batch.destinationWarehouseName?.trim() ||
+      resolveWarehouseName(destWhId, state.warehouses);
+    const destBadge = `Destino: ${destWhName}`;
 
     (batch.items ?? []).forEach((it, idx) => {
       const qty = Math.max(0, Number(it.receivedQuantity ?? it.quantity) || 0);
@@ -190,6 +238,8 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
         counterpartyOrReason: supplierLabel,
         responsible,
         status,
+        warehouseId: destWhId,
+        warehouseLabel: destBadge,
         searchText: [
           'compra entrada',
           ref,
@@ -201,6 +251,7 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
           supplierLabel,
           responsible,
           status,
+          destBadge,
           dateStr,
         ]
           .join(' ')
@@ -223,6 +274,13 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
     const unitCost = round2(Number(pur.unitCostWithFreight) || 0);
     const totalCost = round2(Number(pur.totalCost) || qty * unitCost);
 
+    const legWhId =
+      pur.destinationWarehouseId?.trim() || DEFAULT_AVAILABLE_WAREHOUSE_ID;
+    const legWhName =
+      pur.destinationWarehouseName?.trim() ||
+      resolveWarehouseName(legWhId, state.warehouses);
+    const legWhBadge = `Destino: ${legWhName}`;
+
     list.push({
       id: `mov-compra-leg-${pur.id}`,
       timestamp: pur.createdAt,
@@ -243,6 +301,8 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
       counterpartyOrReason: 'Compra registrada en inventario',
       responsible: 'Admin',
       status: 'Recibido en Bodega',
+      warehouseId: legWhId,
+      warehouseLabel: legWhBadge,
       searchText: [
         'compra entrada',
         pur.id,
@@ -251,6 +311,7 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
         version,
         player,
         pur.size,
+        legWhBadge,
         dateStr,
       ]
         .join(' ')
@@ -288,6 +349,13 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
         const unitPrice = round2(Number(it.unitPrice) || 0);
         const subtotal = round2(Number(it.subtotal) || qty * unitPrice);
 
+        const originWhId =
+          it.originWarehouseId?.trim() || DEFAULT_AVAILABLE_WAREHOUSE_ID;
+        const originWhName =
+          it.originWarehouseName?.trim() ||
+          resolveWarehouseName(originWhId, state.warehouses);
+        const originBadge = `Origen: ${originWhName}`;
+
         list.push({
           id: `mov-venta-${sale.id}-${idx}`,
           timestamp,
@@ -309,6 +377,8 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
           responsible,
           status,
           isVoided,
+          warehouseId: originWhId,
+          warehouseLabel: originBadge,
           searchText: [
             'venta salida',
             ref,
@@ -322,6 +392,7 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
             status,
             sale.paymentMethod,
             sale.voidReason ?? '',
+            originBadge,
             dateStr,
           ]
             .join(' ')
@@ -336,6 +407,7 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
       const player = extractPlayerHint(productTeam);
       const totalAmount = round2(Number(sale.finalPrice) || 0);
       const unitPrice = qty > 0 ? round2(totalAmount / qty) : totalAmount;
+      const legacyOriginBadge = `Origen: ${resolveWarehouseName(DEFAULT_AVAILABLE_WAREHOUSE_ID, state.warehouses)}`;
 
       list.push({
         id: `mov-venta-${sale.id}`,
@@ -358,6 +430,8 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
         responsible,
         status,
         isVoided,
+        warehouseId: DEFAULT_AVAILABLE_WAREHOUSE_ID,
+        warehouseLabel: legacyOriginBadge,
         searchText: [
           'venta salida',
           ref,
@@ -371,6 +445,7 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
           status,
           sale.paymentMethod,
           sale.voidReason ?? '',
+          legacyOriginBadge,
           dateStr,
         ]
           .join(' ')
@@ -593,6 +668,115 @@ function buildUnifiedMovements(state: AppState): UnifiedInventoryMovement[] {
     }
   }
 
+  // 5) TRASLADOS ENTRE ALMACENES (Fase 4: origen y destino explícitos, sin variar stock total)
+  const invById = new Map((state.inventory ?? []).map((it) => [it.id, it]));
+  for (const wm of state.warehouseMovements ?? []) {
+    if (wm.type !== 'transferencia') continue;
+    const dateStr = extractDateOnly(wm.createdAt);
+    const originWh = resolveWarehouseById(wm.warehouseId, state.warehouses);
+    const destWh = wm.targetWarehouseId
+      ? resolveWarehouseById(wm.targetWarehouseId, state.warehouses)
+      : undefined;
+    const originName =
+      wm.originWarehouseName?.trim() ||
+      resolveWarehouseName(wm.warehouseId, state.warehouses, wm.warehouseId);
+    const destName =
+      wm.destinationWarehouseName?.trim() ||
+      (wm.targetWarehouseId
+        ? resolveWarehouseName(
+            wm.targetWarehouseId,
+            state.warehouses,
+            wm.targetWarehouseId,
+          )
+        : 'Sin destino');
+    const isRestricted =
+      originWh?.type === 'no_movilizable' || destWh?.type === 'no_movilizable';
+
+    const lines =
+      wm.items && wm.items.length > 0
+        ? wm.items
+        : (() => {
+            const sku = invById.get(wm.skuId);
+            return [
+              {
+                skuId: wm.skuId,
+                team: sku?.team,
+                modelLabel: sku?.model || wm.skuId,
+                version: sku?.version,
+                size: sku?.size || '—',
+                quantity: wm.quantity,
+              },
+            ];
+          })();
+
+    const first = lines[0];
+    const extraCount = Math.max(0, lines.length - 1);
+    const productTeam =
+      extraCount > 0
+        ? `${first.modelLabel} (+${extraCount} ${extraCount === 1 ? 'ítem' : 'ítems'})`
+        : first.modelLabel;
+    const version =
+      extraCount > 0
+        ? `${lines.length} líneas`
+        : first.version
+          ? normalizeVersionDisplay(first.version as 'Player' | 'Fan' | 'Retro')
+          : '—';
+    const sizesLabel = Array.from(new Set(lines.map((l) => l.size))).join(', ');
+    const shortId = wm.id
+      .replace(/^wmov-/, '')
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .slice(-6)
+      .toUpperCase();
+    const ref = `TRS-${shortId || 'MOV'}`;
+    const routeBadge = `Origen: ${originName} → Destino: ${destName}`;
+    const reasonText = wm.note?.trim()
+      ? `${wm.note.trim()} (${originName} → ${destName})`
+      : `Traslado interno: ${originName} → ${destName}`;
+    const responsible = wm.createdBy?.trim() || 'Admin';
+
+    list.push({
+      id: `mov-traslado-${wm.id}`,
+      timestamp: wm.createdAt,
+      dateStr,
+      displayDateTime: formatDateTimeDisplay(wm.createdAt, dateStr),
+      category: 'traslado',
+      typeLabel: 'Traslado',
+      reference: ref,
+      productTeam,
+      teamName: first.team || '',
+      version,
+      player: '—',
+      size: sizesLabel,
+      flow: 'Traslado',
+      signedUnits: wm.quantity,
+      unitAmountUsd: 0,
+      totalAmountUsd: 0,
+      counterpartyOrReason: reasonText,
+      responsible,
+      status: isRestricted && !canUseRestricted ? 'Solo lectura' : 'Confirmado',
+      warehouseId: wm.warehouseId,
+      targetWarehouseId: wm.targetWarehouseId,
+      warehouseLabel: routeBadge,
+      warehouseMovementId: wm.id,
+      isReadOnlyRestricted: isRestricted && !canUseRestricted,
+      searchText: [
+        'traslado transferencia movimiento interno almacen',
+        ref,
+        wm.id,
+        wm.clientOperationId,
+        originName,
+        destName,
+        routeBadge,
+        reasonText,
+        responsible,
+        ...lines.map((l) => `${l.modelLabel} ${l.version ?? ''} ${l.size}`),
+        dateStr,
+      ]
+        .join(' ')
+        .toLowerCase(),
+    });
+  }
+
   return list;
 }
 
@@ -609,28 +793,45 @@ function getCategoryBadgeClasses(category: MovementCategory, isVoided?: boolean)
       return 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-300';
     case 'ajuste':
       return 'border-purple-300 bg-purple-50 text-purple-700 dark:border-purple-500/35 dark:bg-purple-500/15 dark:text-purple-300';
+    case 'traslado':
+      return 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-500/35 dark:bg-indigo-500/15 dark:text-indigo-300';
   }
 }
 
 export function InventoryMovementsView({
   state,
+  currentUser,
   brandIdentity,
   matrixParams,
+  onExecuteWarehouseTransfer,
 }: InventoryMovementsViewProps) {
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sizeFilter, setSizeFilter] = useState<string>('Todas');
+  const [warehouseFilter, setWarehouseFilter] = useState<string>(
+    ALL_WAREHOUSES_FILTER_VALUE,
+  );
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
   const [activeVoucher, setActiveVoucher] = useState<VoucherReceiptData | null>(null);
+  const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  const [lastCreatedTransfer, setLastCreatedTransfer] =
+    useState<WarehouseMovementRecord | null>(null);
   const [exportFeedback, setExportFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
 
-  const allMovements = useMemo(() => buildUnifiedMovements(state), [state]);
+  const allMovements = useMemo(
+    () => buildUnifiedMovements(state, currentUser),
+    [state, currentUser],
+  );
+  const warehouseFilterOptions = useMemo(
+    () => getWarehouseFilterOptions(state.warehouses),
+    [state.warehouses],
+  );
 
   const availableSizes = useMemo(() => {
     const extra = new Set<string>();
@@ -642,21 +843,30 @@ export function InventoryMovementsView({
     return ['Todas', ...STANDARD_SIZES, ...Array.from(extra).sort()];
   }, [allMovements]);
 
-  // Coincidencias aplicando búsqueda + talla + rango de fechas (sin filtro de categoría aún, para calcular contadores por pestaña)
+  // Coincidencias aplicando búsqueda + talla + almacén + rango de fechas (sin filtro de categoría aún, para calcular contadores por pestaña)
   const baseFilteredMovements = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const filterByWh = !isAllWarehousesFilter(warehouseFilter);
     return allMovements.filter((m) => {
-      if (sizeFilter !== 'Todas' && m.size !== sizeFilter) return false;
+      if (sizeFilter !== 'Todas' && m.size !== sizeFilter && !m.size.split(', ').includes(sizeFilter)) return false;
+      if (filterByWh) {
+        const movWhId = m.warehouseId?.trim() || DEFAULT_AVAILABLE_WAREHOUSE_ID;
+        const targetWhId = m.targetWarehouseId?.trim();
+        if (movWhId !== warehouseFilter && targetWhId !== warehouseFilter) {
+          return false;
+        }
+      }
       if (dateFrom && (!m.dateStr || m.dateStr < dateFrom)) return false;
       if (dateTo && (!m.dateStr || m.dateStr > dateTo)) return false;
       if (q && !m.searchText.includes(q)) return false;
       return true;
     });
-  }, [allMovements, dateFrom, dateTo, searchQuery, sizeFilter]);
+  }, [allMovements, dateFrom, dateTo, searchQuery, sizeFilter, warehouseFilter]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<CategoryFilter, number> = {
       all: baseFilteredMovements.length,
+      traslado: 0,
       compra: 0,
       venta: 0,
       devolucion: 0,
@@ -684,7 +894,7 @@ export function InventoryMovementsView({
 
   useEffect(() => {
     setVisibleLimit(PAGE_SIZE);
-  }, [categoryFilter, searchQuery, sizeFilter, dateFrom, dateTo, sortOrder]);
+  }, [categoryFilter, searchQuery, sizeFilter, warehouseFilter, dateFrom, dateTo, sortOrder]);
 
   const summary = useMemo(() => {
     let entriesUnits = 0;
@@ -692,6 +902,10 @@ export function InventoryMovementsView({
     let voidedUnits = 0;
 
     for (const m of filteredMovements) {
+      if (m.category === 'traslado') {
+        // Los traslados internos no alteran el balance físico global (evita doble conteo)
+        continue;
+      }
       if (m.isVoided) {
         voidedUnits += Math.abs(m.signedUnits);
         continue;
@@ -721,6 +935,7 @@ export function InventoryMovementsView({
     categoryFilter !== 'all' ||
     searchQuery.trim() !== '' ||
     sizeFilter !== 'Todas' ||
+    !isAllWarehousesFilter(warehouseFilter) ||
     dateFrom !== '' ||
     dateTo !== '';
 
@@ -728,6 +943,7 @@ export function InventoryMovementsView({
     setCategoryFilter('all');
     setSearchQuery('');
     setSizeFilter('Todas');
+    setWarehouseFilter(ALL_WAREHOUSES_FILTER_VALUE);
     setDateFrom('');
     setDateTo('');
     setExportFeedback(null);
@@ -846,6 +1062,7 @@ export function InventoryMovementsView({
     icon: typeof History;
   }> = [
     { id: 'all', label: 'Todos', icon: Layers },
+    { id: 'traslado', label: 'Traslados', icon: ArrowRightLeft },
     { id: 'compra', label: 'Compras', icon: ShoppingCart },
     { id: 'venta', label: 'Ventas', icon: ShoppingBag },
     { id: 'devolucion', label: 'Devoluciones y Cambios', icon: RotateCcw },
@@ -861,16 +1078,25 @@ export function InventoryMovementsView({
             <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
               Movimientos de Inventario
             </h1>
-            <span className="rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300">
-              Solo lectura
-            </span>
           </div>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Historial cronológico unificado de entradas, salidas, devoluciones y ajustes (solo lectura)
+            Historial cronológico unificado de traslados entre almacenes, compras, ventas, devoluciones y ajustes
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onExecuteWarehouseTransfer && (
+            <button
+              type="button"
+              data-testid="btn-open-warehouse-transfer"
+              onClick={() => setIsTransferModalOpen(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Nuevo Traslado</span>
+            </button>
+          )}
+
           <button
             type="button"
             data-testid="btn-toggle-sort-order"
@@ -898,6 +1124,52 @@ export function InventoryMovementsView({
           </button>
         </div>
       </div>
+
+      {lastCreatedTransfer && (
+        <div
+          role="status"
+          data-testid="transfer-success-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-4 py-2.5 text-xs font-medium text-indigo-800 dark:text-indigo-200"
+        >
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            Traslado registrado ({lastCreatedTransfer.quantity} uds):{' '}
+            <strong>
+              {lastCreatedTransfer.originWarehouseName || lastCreatedTransfer.warehouseId}
+            </strong>{' '}
+            →{' '}
+            <strong>
+              {lastCreatedTransfer.destinationWarehouseName ||
+                lastCreatedTransfer.targetWarehouseId}
+            </strong>
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setActiveVoucher(
+                  buildWarehouseTransferVoucher(lastCreatedTransfer, {
+                    warehouses: state.warehouses,
+                    inventory: state.inventory,
+                  }),
+                )
+              }
+              className="inline-flex items-center gap-1 rounded-md border border-indigo-500/40 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 dark:bg-indigo-500/20 dark:text-indigo-100"
+            >
+              <Receipt className="h-3.5 w-3.5" aria-hidden="true" />
+              Ver comprobante
+            </button>
+            <button
+              type="button"
+              onClick={() => setLastCreatedTransfer(null)}
+              className="rounded p-0.5 opacity-75 hover:opacity-100"
+              aria-label="Cerrar aviso de traslado"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {exportFeedback && (
         <div
@@ -1117,6 +1389,28 @@ export function InventoryMovementsView({
               />
             </div>
           </div>
+
+          <div className="lg:col-span-3">
+            <label className="sr-only" htmlFor="mov-warehouse-filter">
+              Almacén / Ubicación
+            </label>
+            <select
+              id="mov-warehouse-filter"
+              data-testid="select-movement-warehouse"
+              value={warehouseFilter}
+              onChange={(e) => setWarehouseFilter(e.target.value)}
+              className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#080F1E] dark:text-white"
+            >
+              <option value={ALL_WAREHOUSES_FILTER_VALUE}>
+                Almacén: Todos
+              </option>
+              {warehouseFilterOptions.map((wh) => (
+                <option key={wh.id} value={wh.id}>
+                  Almacén: {wh.label}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {hasActiveFilters && (
@@ -1190,6 +1484,20 @@ export function InventoryMovementsView({
                           >
                             {m.typeLabel}
                           </span>
+                          {m.warehouseLabel && (
+                            <span
+                              data-testid={`movement-warehouse-${m.id}`}
+                              className="inline-flex items-center rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300"
+                            >
+                              {m.warehouseLabel}
+                            </span>
+                          )}
+                          {m.isReadOnlyRestricted && (
+                            <span className="inline-flex items-center gap-0.5 rounded border border-amber-400/50 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                              Solo lectura
+                            </span>
+                          )}
                           {m.isVoided && (
                             <span className="inline-flex items-center rounded border border-red-400/50 bg-red-500/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-red-600 dark:text-red-300">
                               Anulada
@@ -1224,14 +1532,18 @@ export function InventoryMovementsView({
                           className={`font-mono-num text-sm font-bold ${
                             m.isVoided
                               ? 'line-through text-slate-400 dark:text-slate-500'
-                              : m.signedUnits >= 0
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-red-600 dark:text-red-400'
+                              : m.category === 'traslado'
+                                ? 'text-indigo-600 dark:text-indigo-300'
+                                : m.signedUnits >= 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-red-600 dark:text-red-400'
                           }`}
                         >
-                          {m.signedUnits >= 0
-                            ? `+${m.signedUnits}`
-                            : m.signedUnits}
+                          {m.category === 'traslado'
+                            ? `${m.signedUnits}`
+                            : m.signedUnits >= 0
+                              ? `+${m.signedUnits}`
+                              : m.signedUnits}
                         </span>
                         <span className="block text-[10px] text-slate-500 dark:text-slate-400">
                           {m.flow}
@@ -1299,6 +1611,11 @@ export function InventoryMovementsView({
                     >
                       {m.typeLabel}
                     </span>
+                    {m.warehouseLabel && (
+                      <span className="inline-flex items-center rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300">
+                        {m.warehouseLabel}
+                      </span>
+                    )}
                     {m.isVoided && (
                       <span className="inline-flex items-center rounded border border-red-400/50 bg-red-500/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-red-600 dark:text-red-300">
                         Anulada
@@ -1313,12 +1630,19 @@ export function InventoryMovementsView({
                     className={`font-mono-num text-sm font-bold shrink-0 ${
                       m.isVoided
                         ? 'line-through text-slate-400'
-                        : m.signedUnits >= 0
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-red-600 dark:text-red-400'
+                        : m.category === 'traslado'
+                          ? 'text-indigo-600 dark:text-indigo-300'
+                          : m.signedUnits >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-red-600 dark:text-red-400'
                     }`}
                   >
-                    {m.signedUnits >= 0 ? `+${m.signedUnits}` : m.signedUnits} uds
+                    {m.category === 'traslado'
+                      ? `${m.signedUnits}`
+                      : m.signedUnits >= 0
+                        ? `+${m.signedUnits}`
+                        : m.signedUnits}{' '}
+                    uds
                   </span>
                 </div>
 
@@ -1412,6 +1736,20 @@ export function InventoryMovementsView({
         brandIdentity={brandIdentity}
         onClose={() => setActiveVoucher(null)}
       />
+
+      {onExecuteWarehouseTransfer && (
+        <WarehouseTransferModal
+          isOpen={isTransferModalOpen}
+          state={state}
+          currentUser={currentUser}
+          onClose={() => setIsTransferModalOpen(false)}
+          onSubmitTransfer={onExecuteWarehouseTransfer}
+          onSuccess={(movement) => {
+            setLastCreatedTransfer(movement);
+            setExportFeedback(null);
+          }}
+        />
+      )}
     </div>
   );
 }

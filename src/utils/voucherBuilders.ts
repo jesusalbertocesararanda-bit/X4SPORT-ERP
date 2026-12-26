@@ -2,6 +2,7 @@ import type {
   AppState,
   CapitalInjectionDestination,
   CapitalInjectionRecord,
+  InventoryItem,
   MatrixConfigParams,
   OperatingExpenseRecord,
   PaymentSplit,
@@ -11,6 +12,8 @@ import type {
   ReceivableItem,
   ReturnExchangeRecord,
   SaleRecord,
+  WarehouseMovementRecord,
+  WarehouseRecord,
 } from '../types/erp';
 import {
   DEFAULT_GENERAL_CONFIG,
@@ -254,6 +257,31 @@ export interface AdminMovementVoucherData {
   };
 }
 
+export interface WarehouseTransferVoucherItem {
+  skuId: string;
+  team?: string;
+  modelLabel: string;
+  version: string;
+  size: string;
+  quantity: number;
+}
+
+export interface WarehouseTransferVoucherData {
+  type: 'warehouse_transfer';
+  movementId: string;
+  receiptCode: string;
+  clientOperationId: string;
+  createdAt: string;
+  operatorName: string;
+  originWarehouseId: string;
+  originWarehouseName: string;
+  destinationWarehouseId: string;
+  destinationWarehouseName: string;
+  note?: string;
+  totalUnits: number;
+  items: WarehouseTransferVoucherItem[];
+}
+
 export type VoucherReceiptData =
   | CxcPaymentVoucherData
   | PurchaseDirectVoucherData
@@ -266,7 +294,8 @@ export type VoucherReceiptData =
   | PartnerReinvestmentVoucherData
   | ExpenseVoucherData
   | SaleVoucherData
-  | AdminMovementVoucherData;
+  | AdminMovementVoucherData
+  | WarehouseTransferVoucherData;
 
 export interface SaleVoucherSummary {
   invoiceCode: string;
@@ -388,6 +417,11 @@ export function getVoucherFilename(voucher: VoucherReceiptData): string {
         .replace(/^#/, 'Factura_')
         .replace(/[^a-zA-Z0-9_-]/g, '');
       return `X4SPORT_${cleanInv || 'Venta'}_${dateIso}.jpg`;
+    }
+    case 'warehouse_transfer': {
+      const cleanRef = (voucher.receiptCode || voucher.movementId || 'Traslado')
+        .replace(/[^a-zA-Z0-9_-]/g, '');
+      return `X4SPORT_Traslado_${cleanRef}_${dateIso}.jpg`;
     }
     case 'admin_movement':
       if (voucher.subType === 'adjustment') {
@@ -988,6 +1022,96 @@ export function buildSaleVoucher(
     voidReason: sale.voidReason?.trim() || undefined,
     convertedToCredit: Boolean(sale.convertedToCreditAt || options?.forceConvertedToCredit),
     bcvRate,
+    items,
+  };
+}
+
+/**
+ * Construye AL VUELO (100% puro y sin efectos secundarios) un comprobante dinámico 1:1
+ * a partir del registro existente en `warehouseMovements`.
+ * No persiste copias estáticas, base64 ni registros espejo en Firebase.
+ */
+export function buildWarehouseTransferVoucher(
+  movement: WarehouseMovementRecord,
+  options?: {
+    warehouses?: readonly WarehouseRecord[];
+    inventory?: readonly InventoryItem[];
+    operatorFallback?: string;
+  },
+): WarehouseTransferVoucherData {
+  const whMap = new Map<string, string>();
+  for (const w of options?.warehouses ?? []) {
+    whMap.set(w.id, w.name);
+  }
+  const invMap = new Map<string, InventoryItem>();
+  for (const it of options?.inventory ?? []) {
+    invMap.set(it.id, it);
+  }
+
+  const originWarehouseId = movement.warehouseId;
+  const destinationWarehouseId = movement.targetWarehouseId || '';
+  const originWarehouseName =
+    movement.originWarehouseName?.trim() ||
+    whMap.get(originWarehouseId) ||
+    originWarehouseId;
+  const destinationWarehouseName =
+    movement.destinationWarehouseName?.trim() ||
+    (destinationWarehouseId ? whMap.get(destinationWarehouseId) : undefined) ||
+    destinationWarehouseId ||
+    'No especificado';
+
+  const items: WarehouseTransferVoucherItem[] =
+    movement.items && movement.items.length > 0
+      ? movement.items.map((line) => {
+          const rawVer = line.version || invMap.get(line.skuId)?.version;
+          return {
+            skuId: line.skuId,
+            team: line.team,
+            modelLabel: line.modelLabel || invMap.get(line.skuId)?.model || line.skuId,
+            version: rawVer
+              ? normalizeVersionDisplay(rawVer as 'Player' | 'Fan' | 'Retro')
+              : '—',
+            size: line.size || invMap.get(line.skuId)?.size || '—',
+            quantity: Math.max(1, Math.floor(Number(line.quantity) || 1)),
+          };
+        })
+      : (() => {
+          const sku = invMap.get(movement.skuId);
+          return [
+            {
+              skuId: movement.skuId,
+              team: sku?.team,
+              modelLabel: sku?.model || movement.skuId,
+              version: sku?.version ? normalizeVersionDisplay(sku.version) : '—',
+              size: sku?.size || '—',
+              quantity: Math.max(1, Math.floor(Number(movement.quantity) || 1)),
+            },
+          ];
+        })();
+
+  const totalUnits = items.reduce((sum, it) => sum + it.quantity, 0);
+  const shortId = movement.id
+    .replace(/^wmov-/, '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(-6)
+    .toUpperCase();
+
+  return {
+    type: 'warehouse_transfer',
+    movementId: movement.id,
+    receiptCode: `TRS-${shortId || 'MOV'}`,
+    clientOperationId: movement.clientOperationId || movement.id,
+    createdAt: movement.createdAt,
+    operatorName: resolveVoucherOperator(
+      movement.createdBy,
+      options?.operatorFallback,
+    ),
+    originWarehouseId,
+    originWarehouseName,
+    destinationWarehouseId,
+    destinationWarehouseName,
+    ...(movement.note?.trim() ? { note: movement.note.trim() } : {}),
+    totalUnits,
     items,
   };
 }

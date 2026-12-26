@@ -121,6 +121,7 @@ const CONFIG_TREE_MODULE: TreeBranchNode = {
   icon: Settings,
   children: [
     { id: 'config-matriz-alertas', label: 'Matriz y Alertas' },
+    { id: 'config-almacenes', label: 'Gestión de Almacenes' },
     { id: 'config-marca-catalogo', label: 'Marca y Catálogo' },
     { id: 'config-usuarios-seguridad', label: 'Usuarios y Seguridad' },
     { id: 'config-tasas', label: 'Tasas de Cambio' },

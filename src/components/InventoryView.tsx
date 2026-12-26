@@ -32,6 +32,11 @@ import {
   resolveModelPhotoAnywhere,
 } from '../utils/publicCatalog';
 import { buildAvailableStockExcelPayload } from '../utils/reports';
+import {
+  ALL_WAREHOUSES_FILTER_VALUE,
+  getFilteredStateForWarehouse,
+  getWarehouseFilterOptions,
+} from '../utils/warehouses';
 
 export interface BulkUpdateInventoryModelInput {
   originalModel: string;
@@ -140,6 +145,9 @@ export function InventoryView({
   const [displayMode, setDisplayMode] = useState<InventoryDisplayMode>('matrix');
   const [query, setQuery] = useState('');
   const [teamFilter, setTeamFilter] = useState<'Todos' | TeamCategory>('Todos');
+  const [warehouseFilter, setWarehouseFilter] = useState<string>(
+    ALL_WAREHOUSES_FILTER_VALUE,
+  );
   const [onlyLowStock, setOnlyLowStock] = useState(false);
   const [onlyAvailable, setOnlyAvailable] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<{
@@ -346,13 +354,22 @@ export function InventoryView({
     return ['Todos', ...orderedCanonical, ...customTeams];
   }, [state.inventory]);
 
+  const warehouseFilterOptions = useMemo(
+    () => getWarehouseFilterOptions(state.warehouses),
+    [state.warehouses],
+  );
+  const scopedInventory = useMemo(
+    () => getFilteredStateForWarehouse(state, warehouseFilter).inventory,
+    [state, warehouseFilter],
+  );
+
   const matrixRows = useMemo(
     () =>
       consolidateMatrixRowsByModelIdentity(
-        getInventorySizeMatrix(state.inventory, threshold),
+        getInventorySizeMatrix(scopedInventory, threshold),
         threshold,
       ),
-    [state.inventory, threshold],
+    [scopedInventory, threshold],
   );
 
   const filteredMatrixRows = useMemo(() => {
@@ -372,7 +389,7 @@ export function InventoryView({
 
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return state.inventory.filter((item) => {
+    return scopedInventory.filter((item) => {
       if (teamFilter !== 'Todos' && item.team !== teamFilter) return false;
       if (onlyLowStock && item.stock > threshold) return false;
       if (onlyAvailable && item.stock <= 0) return false;
@@ -384,7 +401,7 @@ export function InventoryView({
         item.size.toLowerCase().includes(q)
       );
     });
-  }, [onlyAvailable, onlyLowStock, query, state.inventory, teamFilter, threshold]);
+  }, [onlyAvailable, onlyLowStock, query, scopedInventory, teamFilter, threshold]);
 
   const totalUnits = getTotalUnits(state);
   const totalValue = getTotalInventoryCostValue(state);
@@ -603,6 +620,31 @@ export function InventoryView({
                   ? `Mostrando Stock Bajo (≤ ${threshold})`
                   : `Filtrar Stock Bajo (≤ ${threshold})`}
               </button>
+
+              <div className="flex items-center gap-2 rounded-lg border border-slate-700 bg-[#070D19] px-2.5 min-h-[42px]">
+                <label
+                  htmlFor="inventory-warehouse-filter"
+                  className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 whitespace-nowrap"
+                >
+                  Almacén:
+                </label>
+                <select
+                  id="inventory-warehouse-filter"
+                  data-testid="filter-inventory-warehouse"
+                  value={warehouseFilter}
+                  onChange={(e) => setWarehouseFilter(e.target.value)}
+                  className="bg-transparent py-1 text-xs font-medium text-white focus:outline-none"
+                >
+                  <option value={ALL_WAREHOUSES_FILTER_VALUE} className="bg-[#070D19]">
+                    Todos
+                  </option>
+                  {warehouseFilterOptions.map((wh) => (
+                    <option key={wh.id} value={wh.id} className="bg-[#070D19]">
+                      {wh.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
         </div>

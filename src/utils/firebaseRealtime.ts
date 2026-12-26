@@ -19,11 +19,17 @@ import type {
   SaleRecord,
   ShippingType,
   TeamCategory,
+  WarehouseMovementRecord,
+  WarehouseMovementType,
+  WarehouseRecord,
+  WarehouseStockSummary,
+  WarehouseType,
 } from '../types/erp';
 import {
   getMergedAuthorizedUsers,
   isMainAdminEmail,
   MAIN_ADMIN_EMAIL,
+  type ERPUser,
 } from './auth';
 import {
   normalizeCustomerText,
@@ -48,6 +54,20 @@ import {
   appendSensitiveAuditLog,
   createSensitiveAuditEntry,
 } from './sensitiveAuditLog';
+import {
+  assertCanManageWarehouseType,
+  assertCanMoveWarehouseStock,
+  buildInitialWarehouses,
+  computeWarehouseStockSummaries,
+  getSellableSkuStock,
+  normalizeWarehouseMovements,
+  normalizeWarehouses,
+  planMultiItemWarehouseTransfer,
+  planWarehouseStockMovement,
+  validateAndApplyWarehouseUpdate,
+  validateAndBuildNewWarehouse,
+  type TransferLineInput,
+} from './warehouses';
 
 // Configuración de Firebase
 export const firebaseConfig = {
@@ -66,6 +86,9 @@ export const RTDB_AUTHORIZED_USERS_PATH = `${RTDB_ERP_PATH}/authorizedUsers`;
 export const RTDB_CUSTOMERS_PATH = `${RTDB_ERP_PATH}/customers`;
 export const RTDB_LOAN_REPAYMENTS_PATH = `${RTDB_ERP_PATH}/loanRepayments`;
 export const RTDB_COMMISSION_WITHDRAWALS_PATH = `${RTDB_ERP_PATH}/commissionWithdrawals`;
+export const RTDB_WAREHOUSES_PATH = `${RTDB_ERP_PATH}/warehouses`;
+export const RTDB_WAREHOUSE_MOVEMENTS_PATH = `${RTDB_ERP_PATH}/warehouseMovements`;
+export const RTDB_INVENTORY_PATH = `${RTDB_ERP_PATH}/inventory`;
 export const RTDB_PUBLIC_CATALOG_PATH = 'x4sport/publicCatalog';
 export const RTDB_CONFIG_PATH = 'configuracion/general';
 export const LOCAL_BACKUP_KEY = 'x4sport_erp_backup_v2';
@@ -560,26 +583,110 @@ export async function transactErpState(
   let lastActionResult: ActionResult | null = null;
 
   try {
-    const txResult = await db.ref(RTDB_ERP_PATH).transaction((currentRaw) => {
-      rejectedError = undefined;
-      lastActionResult = null;
+    const erpRef = db.ref(RTDB_ERP_PATH);
+
+    const runTargetedUpdateFallback = async (): Promise<TransactErpStateOutcome | null> => {
+      if (typeof erpRef.once !== 'function' || typeof erpRef.update !== 'function') {
+        return null;
+      }
+      const snap = await erpRef.once('value');
+      const currentRaw = snap.exists() ? snap.val() : null;
+      const baseState =
+        currentRaw !== null && currentRaw !== undefined
+          ? normalizeAppState(currentRaw)
+          : fallbackState;
+
+      let res: ActionResult;
       try {
-        const baseState =
-          currentRaw !== null && currentRaw !== undefined
-            ? normalizeAppState(currentRaw)
-            : fallbackState;
-        const res = mutator(baseState);
-        if (!res.ok) {
-          rejectedError = res.error ?? 'Operación rechazada por validación.';
+        res = mutator(baseState);
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: formatFirebaseError(err),
+          source: 'rejected',
+        };
+      }
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: res.error ?? 'Operación rechazada por validación.',
+          source: 'rejected',
+        };
+      }
+
+      const patch: Record<string, unknown> = {};
+      const baseRecord = baseState as unknown as Record<string, unknown>;
+      const nextRecord = res.state as unknown as Record<string, unknown>;
+
+      for (const key of Object.keys(nextRecord)) {
+        // Nunca sobrescribir `warehouses` desde mutaciones generales ni reemplazar todo `warehouseMovements`
+        if (key === 'warehouses' || key === 'warehouseMovements') continue;
+        const nextVal = nextRecord[key];
+        const prevVal = baseRecord[key];
+        if (nextVal === undefined) continue;
+        if (nextVal === prevVal) continue;
+        patch[key] = sanitizeForFirebase(nextVal);
+      }
+
+      const prevMovIds = new Set(
+        (baseState.warehouseMovements ?? []).map((m) => m.id),
+      );
+      for (const mov of res.state.warehouseMovements ?? []) {
+        if (!mov.id || prevMovIds.has(mov.id)) continue;
+        patch[`warehouseMovements/${mov.id}`] = sanitizeForFirebase(mov);
+      }
+
+      if (Object.keys(patch).length > 0) {
+        await erpRef.update(patch);
+      }
+
+      saveLocalStateBackup(res.state, { allowOverwriteEmpty: true });
+      return {
+        ok: true,
+        state: res.state,
+        createdBatch: res.createdBatch,
+        createdSale: res.createdSale,
+        source: 'firebase',
+      };
+    };
+
+    let txResult: {
+      committed: boolean;
+      snapshot?: { exists: () => boolean; val: () => unknown };
+    };
+    try {
+      txResult = await erpRef.transaction((currentRaw) => {
+        rejectedError = undefined;
+        lastActionResult = null;
+        try {
+          const baseState =
+            currentRaw !== null && currentRaw !== undefined
+              ? normalizeAppState(currentRaw)
+              : fallbackState;
+          const res = mutator(baseState);
+          if (!res.ok) {
+            rejectedError = res.error ?? 'Operación rechazada por validación.';
+            return undefined;
+          }
+          lastActionResult = res;
+          return sanitizeForFirebase(res.state);
+        } catch (err: unknown) {
+          rejectedError = formatFirebaseError(err);
           return undefined;
         }
-        lastActionResult = res;
-        return sanitizeForFirebase(res.state);
-      } catch (err: unknown) {
-        rejectedError = formatFirebaseError(err);
-        return undefined;
+      });
+    } catch (txErr: unknown) {
+      const msg = formatFirebaseError(txErr);
+      const isPermissionDenied = /permission_denied|permission denied|permiso/i.test(
+        `${msg} ${(txErr as { code?: string })?.code ?? ''}`,
+      );
+      if (isPermissionDenied) {
+        const fallbackOutcome = await runTargetedUpdateFallback();
+        if (fallbackOutcome) return fallbackOutcome;
       }
-    });
+      throw txErr;
+    }
 
     if (rejectedError) {
       return {
@@ -1432,18 +1539,23 @@ function normalizePublicCatalogStringMap(rawMap: unknown): Record<string, string
 
 export function buildPublicCatalogSnapshot(state: AppState): PublicCatalogSnapshot {
   const rawInventory = toArray<InventoryItem>(state.inventory);
+  const warehouses = toArray<WarehouseRecord>(state.warehouses);
   const publicInventory: PublicCatalogInventoryItem[] = rawInventory
     .filter((item) => Boolean(item && item.id))
-    .map((item) => ({
-      id: item.id,
-      team: item.team,
-      model: item.model,
-      version: item.version,
-      size: item.size,
-      stock: Number.isFinite(item.stock) ? item.stock : 0,
-      salePrice: Number.isFinite(item.salePrice) ? item.salePrice : 0,
-      ...(item.imageUrl?.trim() ? { imageUrl: item.imageUrl.trim() } : {}),
-    }));
+    .map((item) => {
+      const sellableStock = getSellableSkuStock(item, warehouses);
+      return {
+        id: item.id,
+        team: item.team,
+        model: item.model,
+        version: item.version,
+        size: item.size,
+        stock: sellableStock,
+        salePrice: Number.isFinite(item.salePrice) ? item.salePrice : 0,
+        ...(item.imageUrl?.trim() ? { imageUrl: item.imageUrl.trim() } : {}),
+      };
+    })
+    .filter((item) => item.stock > 0);
 
   const rawBatches = toArray<PurchaseBatchRecord>(state.purchaseBatches);
   const publicTransitBatches: PublicCatalogBatch[] = rawBatches
@@ -1789,6 +1901,558 @@ export function subscribePublicCatalog(
     }
   };
 }
+
+// =============================================================================
+// FASE 2: OPERACIONES ATÓMICAS DE ALMACENES (POR RUTA ESPECÍFICA, SIN SET RAÍZ)
+// =============================================================================
+
+export interface WarehouseMutationResult<T = WarehouseRecord> {
+  ok: boolean;
+  record?: T;
+  warehouses?: WarehouseRecord[];
+  duplicate?: boolean;
+  error?: string;
+}
+
+/**
+ * Carga inicial idempotente de los almacenes base (`wh-principal` y `wh-no-movilizable`)
+ * usando transacción atómica sobre `x4sport/erpState/warehouses`.
+ * Nunca duplica ni sobrescribe almacenes existentes en recargas o sesiones concurrentes.
+ */
+export async function seedInitialWarehousesInFirebase(): Promise<{
+  ok: boolean;
+  addedIds: string[];
+  warehouses: WarehouseRecord[];
+  error?: string;
+}> {
+  try {
+    await ensureSilentFirebaseAuth();
+    const db = getFirebaseDatabase();
+    const seeds = buildInitialWarehouses();
+    let addedIds: string[] = [];
+
+    const tx = await db.ref(RTDB_WAREHOUSES_PATH).transaction((currentRaw) => {
+      addedIds = [];
+      const currentObj =
+        currentRaw && typeof currentRaw === 'object' && !Array.isArray(currentRaw)
+          ? { ...(currentRaw as Record<string, WarehouseRecord>) }
+          : (() => {
+              const map: Record<string, WarehouseRecord> = {};
+              for (const item of normalizeWarehouses(currentRaw)) {
+                map[item.id] = item;
+              }
+              return map;
+            })();
+
+      let changed = false;
+      for (const seed of seeds) {
+        if (!currentObj[seed.id]) {
+          currentObj[seed.id] = sanitizeForFirebase(seed);
+          addedIds.push(seed.id);
+          changed = true;
+        }
+      }
+
+      if (!changed && currentRaw !== null && currentRaw !== undefined) {
+        return undefined; // Sin cambios: aborta escritura innecesaria
+      }
+      return currentObj;
+    });
+
+    const warehouses = normalizeWarehouses(tx.snapshot.val());
+    return { ok: true, addedIds, warehouses };
+  } catch (err) {
+    return {
+      ok: false,
+      addedIds: [],
+      warehouses: [],
+      error: formatFirebaseError(err),
+    };
+  }
+}
+
+/**
+ * Crea un nuevo almacén mediante transacción atómica en `x4sport/erpState/warehouses/{id}`
+ * validando RBAC y clave única de idempotencia (`clientOperationId`).
+ */
+export async function createWarehouseInFirebase(params: {
+  actor: ERPUser | null | undefined;
+  name: string;
+  type: WarehouseType;
+  description?: string;
+  location?: string;
+  clientOperationId: string;
+}): Promise<WarehouseMutationResult<WarehouseRecord>> {
+  try {
+    assertCanManageWarehouseType(params.actor, params.type);
+    await ensureSilentFirebaseAuth();
+    const db = getFirebaseDatabase();
+    const warehousesRef = db.ref(RTDB_WAREHOUSES_PATH);
+
+    const existingSnap = warehousesRef.once
+      ? await warehousesRef.once('value')
+      : null;
+    const existingList = normalizeWarehouses(existingSnap?.val());
+
+    const validation = validateAndBuildNewWarehouse(
+      {
+        name: params.name,
+        type: params.type,
+        description: params.description,
+        location: params.location,
+        clientOperationId: params.clientOperationId,
+      },
+      existingList,
+      params.actor,
+    );
+
+    if (!validation.ok) {
+      return { ok: false, error: validation.error };
+    }
+    if (validation.duplicate) {
+      return {
+        ok: true,
+        duplicate: true,
+        record: validation.record,
+        warehouses: existingList,
+      };
+    }
+
+    const record = sanitizeForFirebase(validation.record);
+    await db.ref(`${RTDB_WAREHOUSES_PATH}/${record.id}`).transaction((cur) => {
+      if (cur !== null && cur !== undefined) {
+        return undefined; // No sobrescribir un ID existente en concurrencia
+      }
+      return record;
+    });
+
+    return {
+      ok: true,
+      record,
+      warehouses: normalizeWarehouses([...existingList, record]),
+    };
+  } catch (err) {
+    return { ok: false, error: formatFirebaseError(err) };
+  }
+}
+
+/**
+ * Edita o desactiva lógicamente un almacén mediante transacción atómica en su ruta específica.
+ * Nunca elimina físicamente ningún almacén y valida RBAC antes de escribir.
+ */
+export async function updateWarehouseInFirebase(params: {
+  actor: ERPUser | null | undefined;
+  warehouseId: string;
+  patch: {
+    id?: string;
+    name?: string;
+    type?: WarehouseType;
+    active?: boolean;
+    description?: string;
+    location?: string;
+  };
+  inventory: readonly InventoryItem[];
+  movements?: readonly WarehouseMovementRecord[];
+}): Promise<WarehouseMutationResult<WarehouseRecord>> {
+  try {
+    await ensureSilentFirebaseAuth();
+    const db = getFirebaseDatabase();
+    const warehousesRef = db.ref(RTDB_WAREHOUSES_PATH);
+    const existingSnap = warehousesRef.once
+      ? await warehousesRef.once('value')
+      : null;
+    const existingList = normalizeWarehouses(existingSnap?.val());
+    const target = existingList.find((w) => w.id === params.warehouseId);
+
+    if (!target) {
+      return { ok: false, error: 'El almacén solicitado no existe.' };
+    }
+
+    // Validación RBAC explícita antes de cualquier transacción
+    assertCanManageWarehouseType(params.actor, target.type);
+    if (params.patch.type && params.patch.type !== target.type) {
+      assertCanManageWarehouseType(params.actor, params.patch.type);
+    }
+
+    const summaries: Record<string, WarehouseStockSummary> =
+      computeWarehouseStockSummaries(
+        existingList,
+        params.inventory,
+        params.movements ?? [],
+      );
+
+    const validation = validateAndApplyWarehouseUpdate(
+      target,
+      params.patch,
+      existingList,
+      summaries[target.id],
+      params.actor,
+    );
+    if (!validation.ok) {
+      return { ok: false, error: validation.error };
+    }
+
+    const cleanRecord = sanitizeForFirebase(validation.record);
+    await db
+      .ref(`${RTDB_WAREHOUSES_PATH}/${target.id}`)
+      .transaction((currentRaw) => {
+        if (!currentRaw || typeof currentRaw !== 'object') {
+          return undefined;
+        }
+        return cleanRecord;
+      });
+
+    return {
+      ok: true,
+      record: cleanRecord,
+      warehouses: normalizeWarehouses(
+        existingList.map((w) => (w.id === target.id ? cleanRecord : w)),
+      ),
+    };
+  } catch (err) {
+    return { ok: false, error: formatFirebaseError(err) };
+  }
+}
+
+/**
+ * Ejecuta de forma atómica una entrada, salida, transferencia o ajuste de stock por almacén.
+ * Actualiza únicamente el nodo del SKU afectado y agrega el movimiento con clave de idempotencia,
+ * sin sobrescribir la raíz de `x4sport/erpState`.
+ */
+export async function executeWarehouseStockMovementInFirebase(params: {
+  actor: ERPUser | null | undefined;
+  sourceWarehouseId: string;
+  targetWarehouseId?: string;
+  skuId: string;
+  type: WarehouseMovementType;
+  quantity: number;
+  note?: string;
+  clientOperationId: string;
+}): Promise<{
+  ok: boolean;
+  duplicate?: boolean;
+  updatedItem?: InventoryItem;
+  movement?: WarehouseMovementRecord;
+  error?: string;
+}> {
+  try {
+    await ensureSilentFirebaseAuth();
+    const db = getFirebaseDatabase();
+
+    // 1) Cargar almacenes actuales y validar RBAC estrictamente antes de tocar inventario
+    const warehousesRef = db.ref(RTDB_WAREHOUSES_PATH);
+    const whSnap = warehousesRef.once ? await warehousesRef.once('value') : null;
+    const warehouses = normalizeWarehouses(whSnap?.val());
+    const sourceWarehouse = warehouses.find(
+      (w) => w.id === params.sourceWarehouseId,
+    );
+    if (!sourceWarehouse) {
+      return { ok: false, error: 'Almacén de origen no encontrado.' };
+    }
+
+    const targetWarehouse = params.targetWarehouseId
+      ? warehouses.find((w) => w.id === params.targetWarehouseId)
+      : undefined;
+    if (params.type === 'transferencia' && !targetWarehouse) {
+      return { ok: false, error: 'Almacén de destino no encontrado.' };
+    }
+
+    assertCanMoveWarehouseStock(params.actor, sourceWarehouse, targetWarehouse);
+
+    // 2) Guard idempotente: verificar si la operación ya existe en warehouseMovements
+    const movementId = `wmov-${params.clientOperationId.trim()}`;
+    const movementRef = db.ref(`${RTDB_WAREHOUSE_MOVEMENTS_PATH}/${movementId}`);
+    if (movementRef.once) {
+      const existingMovSnap = await movementRef.once('value');
+      if (existingMovSnap.exists() && existingMovSnap.val()) {
+        return {
+          ok: true,
+          duplicate: true,
+          movement: existingMovSnap.val() as WarehouseMovementRecord,
+        };
+      }
+    }
+
+    // 3) Transacción atómica sobre `x4sport/erpState/inventory` (sin tocar ventas, fondos ni clientes)
+    let plannedItem: InventoryItem | undefined;
+    let plannedMovement: WarehouseMovementRecord | undefined;
+    let planError: string | undefined;
+
+    const invTx = await db.ref(RTDB_INVENTORY_PATH).transaction((currentRaw) => {
+      planError = undefined;
+      if (!currentRaw) {
+        planError = 'No se encontró el inventario en Firebase.';
+        return undefined;
+      }
+
+      const isArray = Array.isArray(currentRaw);
+      const entries = isArray
+        ? (currentRaw as InventoryItem[])
+        : Object.values(currentRaw as Record<string, InventoryItem>);
+      const keys = isArray
+        ? entries.map((_, i) => String(i))
+        : Object.keys(currentRaw as Record<string, InventoryItem>);
+
+      const idx = entries.findIndex((it) => it && it.id === params.skuId);
+      if (idx < 0) {
+        planError = 'El producto (SKU) seleccionado no existe en el inventario.';
+        return undefined;
+      }
+
+      const plan = planWarehouseStockMovement({
+        item: entries[idx],
+        sourceWarehouse,
+        targetWarehouse,
+        type: params.type,
+        quantity: params.quantity,
+        note: params.note,
+        actor: params.actor,
+        clientOperationId: params.clientOperationId,
+      });
+
+      if (!plan.ok) {
+        planError = plan.error;
+        return undefined;
+      }
+
+      plannedItem = sanitizeForFirebase(plan.updatedItem);
+      plannedMovement = sanitizeForFirebase(plan.movement);
+
+      if (isArray) {
+        const nextArr = [...entries];
+        nextArr[idx] = plannedItem;
+        return nextArr;
+      }
+      const nextObj = { ...(currentRaw as Record<string, InventoryItem>) };
+      nextObj[keys[idx]] = plannedItem;
+      return nextObj;
+    });
+
+    if (planError) {
+      return { ok: false, error: planError };
+    }
+    if (!invTx.committed || !plannedItem || !plannedMovement) {
+      return {
+        ok: false,
+        error: 'No se pudo confirmar la transacción de inventario por concurrencia.',
+      };
+    }
+
+    // 4) Registrar movimiento inmutable con update atómico por ruta
+    await db.ref(RTDB_WAREHOUSE_MOVEMENTS_PATH).update({
+      [plannedMovement.id]: plannedMovement,
+    });
+
+    return {
+      ok: true,
+      updatedItem: plannedItem,
+      movement: plannedMovement,
+    };
+  } catch (err) {
+    return { ok: false, error: formatFirebaseError(err) };
+  }
+}
+
+/**
+ * Ejecuta de forma atómica (todo-o-nada) un traslado multi-ítem entre almacenes:
+ * - Valida RBAC en almacenes de origen y destino ('no_movilizable' exclusivo para jesusalbertocesararanda@gmail.com).
+ * - Comprueba idempotencia por `clientOperationId` en `warehouseMovements/wmov-{opId}`.
+ * - Ejecuta una única `.transaction()` sobre `x4sport/erpState/inventory` (nunca sobrescribe la raíz `x4sport/erpState`).
+ * - Registra el movimiento inmutable en `warehouseMovements/{id}` con compensación automática si la escritura falla.
+ */
+export async function executeMultiItemWarehouseTransferInFirebase(params: {
+  actor: ERPUser | null | undefined;
+  sourceWarehouseId: string;
+  targetWarehouseId: string;
+  lines: readonly TransferLineInput[];
+  note?: string;
+  clientOperationId: string;
+}): Promise<{
+  ok: boolean;
+  duplicate?: boolean;
+  updatedItems?: InventoryItem[];
+  movement?: WarehouseMovementRecord;
+  error?: string;
+}> {
+  try {
+    await ensureSilentFirebaseAuth();
+    const db = getFirebaseDatabase();
+
+    const opId = params.clientOperationId.trim();
+    if (!opId) {
+      return { ok: false, error: 'Falta clave única de idempotencia (clientOperationId).' };
+    }
+
+    // 1) Cargar almacenes actuales y validar RBAC estrictamente antes de tocar inventario
+    const warehousesRef = db.ref(RTDB_WAREHOUSES_PATH);
+    const whSnap = warehousesRef.once ? await warehousesRef.once('value') : null;
+    const warehouses = normalizeWarehouses(whSnap?.val());
+    const sourceWarehouse = warehouses.find((w) => w.id === params.sourceWarehouseId);
+    const targetWarehouse = warehouses.find((w) => w.id === params.targetWarehouseId);
+    if (!sourceWarehouse) {
+      return { ok: false, error: 'Almacén de origen no encontrado.' };
+    }
+    if (!targetWarehouse) {
+      return { ok: false, error: 'Almacén de destino no encontrado.' };
+    }
+    if (sourceWarehouse.id === targetWarehouse.id) {
+      return {
+        ok: false,
+        error: 'El almacén de origen y el de destino deben ser distintos.',
+      };
+    }
+
+    assertCanMoveWarehouseStock(params.actor, sourceWarehouse, targetWarehouse);
+
+    // 2) Guard idempotente: verificar si la operación ya existe en warehouseMovements
+    const movementId = `wmov-${opId}`;
+    const movementRef = db.ref(`${RTDB_WAREHOUSE_MOVEMENTS_PATH}/${movementId}`);
+    if (movementRef.once) {
+      const existingMovSnap = await movementRef.once('value');
+      if (existingMovSnap.exists() && existingMovSnap.val()) {
+        return {
+          ok: true,
+          duplicate: true,
+          movement: existingMovSnap.val() as WarehouseMovementRecord,
+        };
+      }
+    }
+
+    // 3) Transacción atómica todo-o-nada sobre `x4sport/erpState/inventory`
+    let plannedUpdatedItems: InventoryItem[] | undefined;
+    let plannedMovement: WarehouseMovementRecord | undefined;
+    let planError: string | undefined;
+
+    const invTx = await db.ref(RTDB_INVENTORY_PATH).transaction((currentRaw) => {
+      planError = undefined;
+      if (!currentRaw) {
+        planError = 'No se encontró el inventario en Firebase.';
+        return undefined;
+      }
+
+      const isArray = Array.isArray(currentRaw);
+      const entries = isArray
+        ? (currentRaw as InventoryItem[])
+        : Object.values(currentRaw as Record<string, InventoryItem>);
+      const keys = isArray
+        ? entries.map((_, i) => String(i))
+        : Object.keys(currentRaw as Record<string, InventoryItem>);
+
+      const plan = planMultiItemWarehouseTransfer({
+        inventory: entries.filter(Boolean),
+        sourceWarehouse,
+        targetWarehouse,
+        lines: params.lines,
+        note: params.note,
+        actor: params.actor,
+        clientOperationId: opId,
+      });
+
+      if (!plan.ok) {
+        planError = plan.error;
+        return undefined;
+      }
+
+      const updatedById = new Map<string, InventoryItem>();
+      plan.updatedItems.forEach((it) =>
+        updatedById.set(it.id, sanitizeForFirebase(it)),
+      );
+
+      plannedUpdatedItems = Array.from(updatedById.values());
+      plannedMovement = sanitizeForFirebase(plan.movement);
+
+      if (isArray) {
+        return entries.map((it) => (it && updatedById.get(it.id)) || it);
+      }
+      const nextObj: Record<string, InventoryItem> = {
+        ...(currentRaw as Record<string, InventoryItem>),
+      };
+      entries.forEach((it, idx) => {
+        if (it && updatedById.has(it.id)) {
+          nextObj[keys[idx]] = updatedById.get(it.id)!;
+        }
+      });
+      return nextObj;
+    });
+
+    if (planError) {
+      return { ok: false, error: planError };
+    }
+    if (!invTx.committed || !plannedUpdatedItems || !plannedMovement) {
+      return {
+        ok: false,
+        error: 'No se pudo confirmar la transacción de traslado por concurrencia.',
+      };
+    }
+
+    // 4) Escribir registro inmutable en `warehouseMovements/{id}` con rollback compensatorio ante fallo
+    try {
+      await db.ref(RTDB_WAREHOUSE_MOVEMENTS_PATH).update({
+        [plannedMovement.id]: plannedMovement,
+      });
+    } catch (movErr) {
+      // Intentar rollback compensatorio inverso en inventario para preservar integridad todo-o-nada
+      try {
+        await db.ref(RTDB_INVENTORY_PATH).transaction((currentRaw) => {
+          if (!currentRaw) return undefined;
+          const isArray = Array.isArray(currentRaw);
+          const entries = isArray
+            ? (currentRaw as InventoryItem[])
+            : Object.values(currentRaw as Record<string, InventoryItem>);
+          const keys = isArray
+            ? entries.map((_, i) => String(i))
+            : Object.keys(currentRaw as Record<string, InventoryItem>);
+
+          const revert = planMultiItemWarehouseTransfer({
+            inventory: entries.filter(Boolean),
+            sourceWarehouse: targetWarehouse,
+            targetWarehouse: sourceWarehouse,
+            lines: (plannedMovement!.items ?? []).map((l) => ({
+              skuId: l.skuId,
+              quantity: l.quantity,
+            })),
+            actor: params.actor,
+            clientOperationId: `${opId}-rollback`,
+          });
+          if (!revert.ok) return undefined;
+          const revertedById = new Map<string, InventoryItem>();
+          revert.updatedItems.forEach((it) =>
+            revertedById.set(it.id, sanitizeForFirebase(it)),
+          );
+          if (isArray) {
+            return entries.map((it) => (it && revertedById.get(it.id)) || it);
+          }
+          const nextObj: Record<string, InventoryItem> = {
+            ...(currentRaw as Record<string, InventoryItem>),
+          };
+          entries.forEach((it, idx) => {
+            if (it && revertedById.has(it.id)) {
+              nextObj[keys[idx]] = revertedById.get(it.id)!;
+            }
+          });
+          return nextObj;
+        });
+      } catch {
+        // Si el rollback compensatorio falla, reportamos el error original
+      }
+      return {
+        ok: false,
+        error: `No se pudo registrar el comprobante del traslado (inventario revertido): ${formatFirebaseError(movErr)}`,
+      };
+    }
+
+    return {
+      ok: true,
+      updatedItems: plannedUpdatedItems,
+      movement: plannedMovement,
+    };
+  } catch (err) {
+    return { ok: false, error: formatFirebaseError(err) };
+  }
+}
+
+export { normalizeWarehouseMovements, normalizeWarehouses };
+
 
 
 

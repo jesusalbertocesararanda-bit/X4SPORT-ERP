@@ -21,6 +21,7 @@ import {
   DEFAULT_PLAYER_COMBO_SETTINGS,
   type PlayerComboCartEvaluation,
 } from './playerComboPricing';
+import { getSellableSkuStock } from './warehouses';
 
 export interface CatalogWhatsAppAdvisor {
   id: 'jesus' | 'josue';
@@ -734,7 +735,9 @@ export function buildPublicCatalogGroups(
   >();
 
   for (const item of state.inventory ?? []) {
-    if (!item || item.stock <= 0) continue;
+    if (!item) continue;
+    const sellableStock = getSellableSkuStock(item, state.warehouses);
+    if (sellableStock <= 0) continue;
     const version = normalizeVersionDisplay(item.version);
     const key = getModelIdentityKey({ model: item.model, version });
 
@@ -754,11 +757,11 @@ export function buildPublicCatalogGroups(
 
     const existingSize = entry.sizeMap.get(item.size);
     if (existingSize) {
-      existingSize.stock += item.stock;
+      existingSize.stock += sellableStock;
       existingSize.salePrice = item.salePrice;
     } else {
       entry.sizeMap.set(item.size, {
-        stock: item.stock,
+        stock: sellableStock,
         salePrice: item.salePrice,
       });
     }

@@ -27,6 +27,7 @@ import {
   buildPurchaseVoucher,
   buildReturnOrExchangeVoucher,
   buildSaleVoucher,
+  buildWarehouseTransferVoucher,
   formatFullPartnerName,
   resolveVoucherOperator,
   safeNonNegAmount,
@@ -55,13 +56,13 @@ export interface InventoryMovementVoucherSource {
   id: string;
   timestamp: string;
   dateStr: string;
-  category: 'compra' | 'venta' | 'devolucion' | 'ajuste';
+  category: 'compra' | 'venta' | 'devolucion' | 'ajuste' | 'traslado';
   typeLabel: string;
   reference: string;
   productTeam: string;
   version: string;
   size: string;
-  flow: 'Entrada' | 'Salida';
+  flow: 'Entrada' | 'Salida' | 'Traslado';
   signedUnits: number;
   unitAmountUsd: number;
   totalAmountUsd: number;
@@ -69,6 +70,7 @@ export interface InventoryMovementVoucherSource {
   responsible: string;
   status: string;
   isVoided?: boolean;
+  warehouseMovementId?: string;
 }
 
 function normalizeText(value: unknown): string {
@@ -1178,6 +1180,20 @@ export function resolveVoucherFromInventoryMovement(
 ): VoucherReceiptData {
   const bcvRate = getBcvRate(erpState);
   const movActor = invMov.responsible || options?.fallbackOperator;
+
+  if (invMov.category === 'traslado' || invMov.warehouseMovementId) {
+    const targetId = invMov.warehouseMovementId;
+    const matched = (erpState.warehouseMovements ?? []).find(
+      (wm) => wm.id === targetId || invMov.id.startsWith(`mov-traslado-${wm.id}`),
+    );
+    if (matched) {
+      return buildWarehouseTransferVoucher(matched, {
+        warehouses: erpState.warehouses,
+        inventory: erpState.inventory,
+        operatorFallback: movActor,
+      });
+    }
+  }
 
   if (invMov.category === 'compra') {
     const matchedBatch = (erpState.purchaseBatches ?? []).find((b) =>

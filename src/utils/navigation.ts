@@ -183,6 +183,12 @@ export const SUBMODULE_ROUTES: Record<SubModuleId, SubModuleRouteMeta> = {
     moduleLabel: 'Configuración',
     subModuleLabel: 'Bitácora de Auditoría',
   },
+  'config-almacenes': {
+    id: 'config-almacenes',
+    tab: 'configuracion',
+    moduleLabel: 'Configuración',
+    subModuleLabel: 'Gestión de Almacenes',
+  },
 };
 
 export function tabToDefaultSubModule(tab: TabId): SubModuleId {

@@ -43,7 +43,8 @@ export type SubModuleId =
   | 'config-usuarios-seguridad'
   | 'config-tasas'
   | 'config-respaldo'
-  | 'config-bitacora-auditoria';
+  | 'config-bitacora-auditoria'
+  | 'config-almacenes';
 
 export interface MatrixConfigParams {
   commissionPct: number; // Default 4%
@@ -148,6 +149,69 @@ export interface InventoryItem {
   salePrice: number; // Retail unit price in USD / USDT
   imageUrl?: string;
   fifoBatches: FifoBatch[];
+  /**
+   * Segregación opcional de existencias por almacén (`warehouseId -> cantidad`).
+   * Si está ausente (datos legacy), todo `stock` se considera `disponible`.
+   */
+  stockByWarehouse?: Record<string, number>;
+}
+
+export type WarehouseType = 'disponible' | 'no_movilizable';
+
+export interface WarehouseRecord {
+  id: string; // ID único inmutable
+  name: string;
+  type: WarehouseType;
+  active: boolean;
+  description?: string;
+  location?: string;
+  isSystemSeed?: boolean;
+  createdAt: string;
+  createdBy?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+  deactivatedAt?: string;
+  deactivatedBy?: string;
+  clientOperationId?: string;
+}
+
+export interface WarehouseStockSummary {
+  warehouseId: string;
+  totalUnits: number;
+  skuCount: number;
+  hasHistory: boolean;
+}
+
+export type WarehouseMovementType =
+  | 'entrada'
+  | 'salida'
+  | 'transferencia'
+  | 'ajuste'
+  | 'venta';
+
+export interface WarehouseMovementItemLine {
+  skuId: string;
+  team?: string;
+  modelLabel: string;
+  version?: string;
+  size: string;
+  quantity: number;
+}
+
+export interface WarehouseMovementRecord {
+  id: string;
+  warehouseId: string;
+  targetWarehouseId?: string;
+  originWarehouseName?: string;
+  destinationWarehouseName?: string;
+  skuId: string;
+  type: WarehouseMovementType;
+  quantity: number;
+  items?: WarehouseMovementItemLine[];
+  note?: string;
+  createdAt: string;
+  createdBy: string;
+  clientOperationId: string;
 }
 
 export interface ReceivableInstallment {
@@ -211,6 +275,9 @@ export interface SaleLineItem {
   unitPrice: number;
   subtotal: number;
   fifoConsumed?: FifoConsumptionDetail[];
+  /** Trazabilidad interna estricta: NUNCA mostrar en factura/comprobante al cliente. */
+  originWarehouseId?: string;
+  originWarehouseName?: string;
 }
 
 export interface SaleRecord {
@@ -347,6 +414,8 @@ export interface PurchaseBatchRecord {
   totalLandedCost: number;
   usdtRate?: number; // Tasa USDT real del lote (editable / importada de Excel)
   items: PurchaseBatchItemRecord[];
+  destinationWarehouseId?: string;
+  destinationWarehouseName?: string;
   userName?: string;
   createdBy?: string;
   operatorName?: string;
@@ -368,6 +437,8 @@ export interface PurchaseRecord {
   previousCogs: number | null;
   resultingCogs: number;
   imageUrl?: string;
+  destinationWarehouseId?: string;
+  destinationWarehouseName?: string;
   createdAt: string;
 }
 
@@ -557,6 +628,10 @@ export interface AuditMovement {
   registeredBy?: string;
   operatorName?: string;
   performedBy?: string;
+  /** Trazabilidad interna de almacén (nunca expuesta en factura del cliente). */
+  warehouseId?: string;
+  warehouseName?: string;
+  warehouseIds?: string[];
   createdAt: string;
 }
 
@@ -619,6 +694,7 @@ export type SensitiveAuditActionType =
   | 'ARQUEO_CAJA'
   | 'DEVOLUCION_PRESTAMO_CAPITAL'
   | 'GESTION_USUARIO_CONFIG'
+  | 'GESTION_ALMACEN'
   | 'VENTA_BAJO_MARGEN';
 
 export interface SensitiveAuditEntry {
@@ -664,6 +740,8 @@ export interface AppState {
   authorizedUsers?: AuthorizedUserRecord[];
   bulkImports?: BulkImportRecord[];
   sensitiveAuditLogs?: SensitiveAuditEntry[];
+  warehouses?: WarehouseRecord[];
+  warehouseMovements?: WarehouseMovementRecord[];
   settings?: {
     playerCombo?: PlayerComboSettings;
   };

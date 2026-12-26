@@ -60,6 +60,11 @@ export const SENSITIVE_AUDIT_ACTION_META: Record<
     label: 'Usuarios / Config',
     severity: 'blue',
   },
+  GESTION_ALMACEN: {
+    type: 'GESTION_ALMACEN',
+    label: 'Gestión de Almacenes',
+    severity: 'amber',
+  },
 };
 
 export interface CreateSensitiveAuditEntryInput {

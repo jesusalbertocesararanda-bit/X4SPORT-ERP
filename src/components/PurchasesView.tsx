@@ -78,6 +78,15 @@ import {
 } from '../utils/transactionConfirm';
 import { PurchaseSalesCalendarModal } from './PurchaseSalesCalendarModal';
 import {
+  ALL_WAREHOUSES_FILTER_VALUE,
+  DEFAULT_AVAILABLE_WAREHOUSE_ID,
+  doesBatchMatchWarehouse,
+  getActiveDestinationWarehouses,
+  getWarehouseFilterOptions,
+  isAllWarehousesFilter,
+  resolveWarehouseName,
+} from '../utils/warehouses';
+import {
   getLocalTodayKey,
   parseLocalDateKey,
   resolvePurchaseArrival,
@@ -478,6 +487,14 @@ export function PurchasesView({
   const [receivingBatch, setReceivingBatch] =
     useState<PurchaseBatchRecord | null>(null);
   const [receiveDate, setReceiveDate] = useState(todayStr);
+  const [destinationWarehouseId, setDestinationWarehouseId] = useState(
+    DEFAULT_AVAILABLE_WAREHOUSE_ID,
+  );
+  const [receiveDestinationWarehouseId, setReceiveDestinationWarehouseId] =
+    useState(DEFAULT_AVAILABLE_WAREHOUSE_ID);
+  const [warehouseFilter, setWarehouseFilter] = useState<string>(
+    ALL_WAREHOUSES_FILTER_VALUE,
+  );
   const [actualFreightInput, setActualFreightInput] = useState('');
   const [receivedQtys, setReceivedQtys] = useState<Record<number, string>>({});
   const [stage2PricingMode, setStage2PricingMode] =
@@ -538,6 +555,29 @@ export function PurchasesView({
     transitUnits,
     transitCapital,
   } = useMemo(() => getTransitCapitalSummary(state), [state]);
+
+  const activeDestinationWarehouses = useMemo(
+    () => getActiveDestinationWarehouses(state.warehouses, currentUser),
+    [state.warehouses, currentUser],
+  );
+  const allWarehouseFilterOptions = useMemo(
+    () => getWarehouseFilterOptions(state.warehouses),
+    [state.warehouses],
+  );
+  const filteredTransitBatches = useMemo(
+    () =>
+      isAllWarehousesFilter(warehouseFilter)
+        ? transitBatches
+        : transitBatches.filter((b) => doesBatchMatchWarehouse(b, warehouseFilter)),
+    [transitBatches, warehouseFilter],
+  );
+  const filteredReceivedBatches = useMemo(
+    () =>
+      isAllWarehousesFilter(warehouseFilter)
+        ? receivedBatches
+        : receivedBatches.filter((b) => doesBatchMatchWarehouse(b, warehouseFilter)),
+    [receivedBatches, warehouseFilter],
+  );
 
   const replacementFundBalance = round2(Math.max(0, state.funds.replacement));
   const reinvestmentFundBalance = round2(
@@ -990,6 +1030,14 @@ export function PurchasesView({
       return;
     }
 
+    if (flowType === 'direct' && !destinationWarehouseId.trim()) {
+      setFeedback({
+        type: 'error',
+        text: 'Selecciona un almacén de destino obligatorio antes de ingresar la compra.',
+      });
+      return;
+    }
+
     createLockRef.current = true;
     setIsSubmittingCreate(true);
 
@@ -1038,6 +1086,15 @@ export function PurchasesView({
           fundingSource,
           retailPricingMode: stage1PricingMode,
           isDirectReception: flowType === 'direct',
+          ...(destinationWarehouseId.trim()
+            ? {
+                destinationWarehouseId: destinationWarehouseId.trim(),
+                destinationWarehouseName: resolveWarehouseName(
+                  destinationWarehouseId.trim(),
+                  state.warehouses,
+                ),
+              }
+            : {}),
           clientOperationId,
           usdtRate:
             parsedBatchUsdt > 0 ? parsedBatchUsdt : state.exchangeRates.usdt,
@@ -1152,6 +1209,11 @@ export function PurchasesView({
 
     setReceivingBatch(batch);
     setReceiveDate(getTodayLocalDateIso());
+    setReceiveDestinationWarehouseId(
+      batch.destinationWarehouseId?.trim() ||
+        activeDestinationWarehouses[0]?.id ||
+        DEFAULT_AVAILABLE_WAREHOUSE_ID,
+    );
     setActualFreightInput(
       (batch.estimatedFreightCost ?? batch.totalFreightCost).toFixed(2),
     );
@@ -1396,6 +1458,13 @@ export function PurchasesView({
       };
     }
 
+    if (!receiveDestinationWarehouseId.trim()) {
+      return {
+        ok: false,
+        error: 'Selecciona un almacén de destino obligatorio para confirmar la recepción.',
+      };
+    }
+
     const clientOperationId = generateOperationId(`op-recv-${receivingBatch.id}`);
     return {
       ok: true,
@@ -1406,6 +1475,11 @@ export function PurchasesView({
         receivedDate: receiveDate,
         actualFreightCost: parsedActualFreight,
         retailPricingMode: stage2PricingMode,
+        destinationWarehouseId: receiveDestinationWarehouseId.trim(),
+        destinationWarehouseName: resolveWarehouseName(
+          receiveDestinationWarehouseId.trim(),
+          state.warehouses,
+        ),
         clientOperationId,
         receivedItems,
         ...(addedItemsPayload.length > 0 ? { addedItems: addedItemsPayload } : {}),
@@ -1595,44 +1669,69 @@ export function PurchasesView({
         </article>
       </div>
 
-      {/* Segmented Sub-Navigation */}
-      <div
-        role="tablist"
-        aria-label="Secciones de compras"
-        className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-slate-800 bg-[#0D1526] p-1.5"
-      >
-        {(
-          [
-            { id: 'all', label: 'Vista Completa' },
-            { id: 'create', label: 'Registrar Compra / Recepción' },
-            {
-              id: 'transit',
-              label: `Pedidos en Tránsito (${transitCount})`,
-            },
-            {
-              id: 'history',
-              label: `Historial Recibido (${receivedBatches.length})`,
-            },
-          ] as Array<{ id: PurchasesSubView; label: string }>
-        ).map((tab) => {
-          const active = subView === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setSubView(tab.id)}
-              className={`min-h-[40px] rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-                active
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
+      {/* Segmented Sub-Navigation + Filtro global de almacén */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div
+          role="tablist"
+          aria-label="Secciones de compras"
+          className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-slate-800 bg-[#0D1526] p-1.5"
+        >
+          {(
+            [
+              { id: 'all', label: 'Vista Completa' },
+              { id: 'create', label: 'Registrar Compra / Recepción' },
+              {
+                id: 'transit',
+                label: `Pedidos en Tránsito (${filteredTransitBatches.length})`,
+              },
+              {
+                id: 'history',
+                label: `Historial Recibido (${filteredReceivedBatches.length})`,
+              },
+            ] as Array<{ id: PurchasesSubView; label: string }>
+          ).map((tab) => {
+            const active = subView === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSubView(tab.id)}
+                className={`min-h-[40px] rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                  active
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 rounded-xl border border-slate-800 bg-[#0D1526] px-3 py-1.5">
+          <label
+            htmlFor="purchases-warehouse-filter"
+            className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 whitespace-nowrap"
+          >
+            Almacén:
+          </label>
+          <select
+            id="purchases-warehouse-filter"
+            data-testid="filter-purchases-warehouse"
+            value={warehouseFilter}
+            onChange={(e) => setWarehouseFilter(e.target.value)}
+            className="min-h-[34px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+          >
+            <option value={ALL_WAREHOUSES_FILTER_VALUE}>Todos</option>
+            {allWarehouseFilterOptions.map((wh) => (
+              <option key={wh.id} value={wh.id}>
+                {wh.label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {calendarAuth && onConnectGoogleCalendar && onDisconnectGoogleCalendar && (
@@ -2243,6 +2342,35 @@ export function PurchasesView({
                         <span className="text-[11px] text-emerald-300/90">
                           Ingresa de inmediato a bodega como RECIBIDO (0 días en tránsito).
                         </span>
+                      </div>
+                      <div className="mt-2.5 flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
+                        <label
+                          htmlFor="batch-destination-warehouse"
+                          className="text-[11px] font-semibold text-emerald-300 whitespace-nowrap"
+                        >
+                          Almacén de destino *
+                        </label>
+                        <select
+                          id="batch-destination-warehouse"
+                          data-testid="batch-destination-warehouse"
+                          required
+                          value={destinationWarehouseId}
+                          onChange={(e) => {
+                            setDestinationWarehouseId(e.target.value);
+                            setFeedback(null);
+                          }}
+                          className="w-full sm:max-w-[260px] min-h-[36px] rounded-lg border border-emerald-500/40 bg-[#070D19] px-2.5 py-1.5 text-xs text-white focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                        >
+                          <option value="">Selecciona un almacén…</option>
+                          {activeDestinationWarehouses.map((wh) => (
+                            <option key={wh.id} value={wh.id}>
+                              {wh.name}
+                              {wh.type === 'no_movilizable'
+                                ? ' (No movilizable · Admin)'
+                                : ''}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     </div>
                   )}
@@ -3167,7 +3295,7 @@ export function PurchasesView({
             </div>
           </div>
 
-          {transitBatches.length === 0 ? (
+          {filteredTransitBatches.length === 0 ? (
             <div className="mt-5 rounded-lg border border-dashed border-slate-700/80 bg-[#080E1C] p-6 text-center">
               <p className="text-sm font-medium text-slate-300">
                 No hay pedidos en tránsito en este momento
@@ -3178,7 +3306,7 @@ export function PurchasesView({
             </div>
           ) : (
             <div className="mt-5 divide-y divide-slate-800">
-              {transitBatches.map((batch) => {
+              {filteredTransitBatches.map((batch) => {
                 const transitAlert = getTransitAlertStatus(
                   batch,
                   undefined,
@@ -3371,14 +3499,14 @@ export function PurchasesView({
               Historial de Compras y Lotes Recibidos en Bodega
             </h2>
             <span className="font-mono-num text-xs text-slate-400">
-              {receivedBatches.length}{' '}
-              {receivedBatches.length === 1 ? 'lote' : 'lotes'}
+              {filteredReceivedBatches.length}{' '}
+              {filteredReceivedBatches.length === 1 ? 'lote' : 'lotes'}
             </span>
           </div>
 
-          {receivedBatches.length === 0 ? (
+          {filteredReceivedBatches.length === 0 ? (
             <p className="mt-4 text-sm text-slate-400">
-              Aún no hay lotes recibidos en bodega. Al confirmar recepción o registrar una recepción directa aparecerá aquí con sus días transcurridos y Landed Cost definitivo.
+              Aún no hay lotes recibidos en bodega para el filtro actual. Al confirmar recepción o registrar una recepción directa aparecerá aquí con sus días transcurridos y Landed Cost definitivo.
             </p>
           ) : (
             <>
@@ -3396,7 +3524,7 @@ export function PurchasesView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
-                    {receivedBatches.map((b) => {
+                    {filteredReceivedBatches.map((b) => {
                       const diff = b.freightAdjustment ?? 0;
                       const dias =
                         typeof b.diasTranscurridos === 'number'
@@ -3557,7 +3685,7 @@ export function PurchasesView({
               </div>
 
               <div className="mt-4 divide-y divide-slate-800/80 md:hidden">
-                {receivedBatches.map((b) => {
+                {filteredReceivedBatches.map((b) => {
                   const dias =
                     typeof b.diasTranscurridos === 'number'
                       ? b.diasTranscurridos
@@ -3756,6 +3884,36 @@ export function PurchasesView({
                     }}
                     className="font-mono-num mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
                   />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="receive-destination-warehouse"
+                    className="block text-xs font-medium text-slate-300"
+                  >
+                    Almacén de destino (obligatorio) *
+                  </label>
+                  <select
+                    id="receive-destination-warehouse"
+                    data-testid="receive-destination-warehouse"
+                    required
+                    value={receiveDestinationWarehouseId}
+                    onChange={(e) => {
+                      setReceiveDestinationWarehouseId(e.target.value);
+                      setReceiveError(null);
+                    }}
+                    className="mt-1.5 w-full min-h-[44px] rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  >
+                    <option value="">Selecciona un almacén…</option>
+                    {activeDestinationWarehouses.map((wh) => (
+                      <option key={wh.id} value={wh.id}>
+                        {wh.name}
+                        {wh.type === 'no_movilizable'
+                          ? ' (No movilizable · Exclusivo Admin)'
+                          : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 

@@ -76,6 +76,12 @@ import type { VoucherReceiptData } from '../utils/voucherBuilders';
 import { MultiSelectDropdown } from './MultiSelectDropdown';
 import { ReportDocumentModal } from './ReportDocumentModal';
 import { VoucherReceiptModal } from './VoucherReceiptModal';
+import {
+  ALL_WAREHOUSES_FILTER_VALUE,
+  getFilteredStateForWarehouse,
+  getWarehouseFilterOptions,
+  isAllWarehousesFilter,
+} from '../utils/warehouses';
 
 interface ReportsViewProps {
   state: AppState;
@@ -425,6 +431,9 @@ export function ReportsView({
   const [filters, setFilters] = useState<MultiReportFilters>(
     DEFAULT_MULTI_REPORT_FILTERS,
   );
+  const [warehouseFilter, setWarehouseFilter] = useState<string>(
+    ALL_WAREHOUSES_FILTER_VALUE,
+  );
   const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
   const [sortState, setSortState] = useState<ReportSortState>(
     EMPTY_REPORT_SORT_STATE,
@@ -458,6 +467,16 @@ export function ReportsView({
     }));
   };
 
+  const warehouseFilterOptions = useMemo(
+    () => getWarehouseFilterOptions(state.warehouses),
+    [state.warehouses],
+  );
+
+  const effectiveState = useMemo(
+    () => getFilteredStateForWarehouse(state, warehouseFilter),
+    [state, warehouseFilter],
+  );
+
   const activeTabMeta = useMemo(
     () => REPORT_TABS.find((t) => t.id === reportType) ?? REPORT_TABS[0],
     [reportType],
@@ -470,16 +489,17 @@ export function ReportsView({
 
   const activeFilterCount = useMemo(
     () =>
-      countActiveMultiReportFilters(filters, activeTabMeta.applicableFilters),
-    [filters, activeTabMeta],
+      countActiveMultiReportFilters(filters, activeTabMeta.applicableFilters) +
+      (isAllWarehousesFilter(warehouseFilter) ? 0 : 1),
+    [filters, activeTabMeta, warehouseFilter],
   );
 
   const availableSizes = useMemo(() => {
     const sizeSet = new Set<string>(STANDARD_SIZES);
-    (state.inventory ?? []).forEach((item) => {
+    (effectiveState.inventory ?? []).forEach((item) => {
       if (item.size?.trim()) sizeSet.add(item.size.trim());
     });
-    (state.sales ?? []).forEach((sale) => {
+    (effectiveState.sales ?? []).forEach((sale) => {
       if (sale.size?.trim()) sizeSet.add(sale.size.trim());
       (sale.items ?? []).forEach((li) => {
         if (li.size?.trim()) sizeSet.add(li.size.trim());
@@ -489,35 +509,41 @@ export function ReportsView({
       .filter((s) => !(STANDARD_SIZES as readonly string[]).includes(s))
       .sort((a, b) => a.localeCompare(b));
     return [...STANDARD_SIZES, ...extraSizes];
-  }, [state.inventory, state.sales]);
+  }, [effectiveState.inventory, effectiveState.sales]);
 
   const sizeOptions = useMemo<MultiSelectOption[]>(
     () => availableSizes.map((s) => ({ value: s, label: s })),
     [availableSizes],
   );
 
-  // Filas base de cada pestaña (memorizadas una sola vez por cambio de state)
-  const baseSalesRows = useMemo(() => buildSalesReportRows(state), [state]);
-  const basePurchasesRows = useMemo(
-    () => buildPurchasesReportRows(state),
-    [state],
+  // Filas base de cada pestaña (memorizadas una sola vez por cambio de effectiveState)
+  const baseSalesRows = useMemo(
+    () => buildSalesReportRows(effectiveState),
+    [effectiveState],
   );
-  const baseReturnsRows = useMemo(() => buildReturnsReportRows(state), [state]);
+  const basePurchasesRows = useMemo(
+    () => buildPurchasesReportRows(effectiveState),
+    [effectiveState],
+  );
+  const baseReturnsRows = useMemo(
+    () => buildReturnsReportRows(effectiveState),
+    [effectiveState],
+  );
   const baseAdjustmentsRows = useMemo(
-    () => buildAdjustmentsReportRows(state),
-    [state],
+    () => buildAdjustmentsReportRows(effectiveState),
+    [effectiveState],
   );
   const baseMovementsRows = useMemo(
-    () => buildStockMovementsReportRows(state),
-    [state],
+    () => buildStockMovementsReportRows(effectiveState),
+    [effectiveState],
   );
   const baseBulkImportsRows = useMemo(
-    () => buildBulkImportsReportRows(state),
-    [state],
+    () => buildBulkImportsReportRows(effectiveState),
+    [effectiveState],
   );
   const baseAvailableStockRows = useMemo(
-    () => buildAvailableStockReportRows(state),
-    [state],
+    () => buildAvailableStockReportRows(effectiveState),
+    [effectiveState],
   );
 
   // Opciones canónicas de Equipo(s) por pestaña real (evita duplicados y solo muestra "Sin equipo" si aplica)
@@ -532,7 +558,7 @@ export function ReportsView({
         entries.push({ team: r.team, model: r.model }),
       );
     } else if (reportType === 'clientes') {
-      (state.sales ?? []).forEach((s) => {
+      (effectiveState.sales ?? []).forEach((s) => {
         if (s.voided) return;
         if (s.items && s.items.length > 0) {
           s.items.forEach((it) =>
@@ -568,7 +594,7 @@ export function ReportsView({
     return buildCanonicalTeamOptions(entries);
   }, [
     reportType,
-    state.sales,
+    effectiveState.sales,
     baseSalesRows,
     basePurchasesRows,
     baseReturnsRows,
@@ -611,11 +637,11 @@ export function ReportsView({
   );
   const salesLayerSummary = useMemo(() => {
     if (reportType !== 'ventas') return null;
-    return summarizeSalesLayers(state.sales ?? [], {
+    return summarizeSalesLayers(effectiveState.sales ?? [], {
       matchedRows: salesResult.rows,
-      receivables: state.receivables,
+      receivables: effectiveState.receivables,
     });
-  }, [reportType, state.sales, state.receivables, salesResult.rows]);
+  }, [reportType, effectiveState.sales, effectiveState.receivables, salesResult.rows]);
 
   const purchasesResult = useMemo(
     () => filterPurchasesMulti(basePurchasesRows, filters),
@@ -627,8 +653,8 @@ export function ReportsView({
   );
 
   const customersResult = useMemo(
-    () => filterCustomersMulti(state, filters),
-    [state, filters],
+    () => filterCustomersMulti(effectiveState, filters),
+    [effectiveState, filters],
   );
   const sortedCustomersRows = useMemo(
     () => sortCustomersReportRows(customersResult.rows, sortState.clientes),
@@ -733,6 +759,7 @@ export function ReportsView({
     setFeedback(null);
     setOpenDropdownId(null);
     setFilters(DEFAULT_MULTI_REPORT_FILTERS);
+    setWarehouseFilter(ALL_WAREHOUSES_FILTER_VALUE);
   };
 
   const handleExportExcel = () => {
@@ -958,6 +985,32 @@ export function ReportsView({
               </div>
             </div>
           )}
+
+          {/* Almacén / Ubicación (filtro global AND) */}
+          <div>
+            <label
+              htmlFor="filter-warehouse"
+              className="block text-[11px] font-medium text-slate-300 mb-1"
+            >
+              Almacén / Ubicación
+            </label>
+            <select
+              id="filter-warehouse"
+              data-testid="filter-reports-warehouse"
+              value={warehouseFilter}
+              onChange={(e) => setWarehouseFilter(e.target.value)}
+              className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 text-xs text-white focus:border-blue-500 focus:outline-none"
+            >
+              <option value={ALL_WAREHOUSES_FILTER_VALUE}>
+                Todos los almacenes
+              </option>
+              {warehouseFilterOptions.map((wh) => (
+                <option key={wh.id} value={wh.id}>
+                  {wh.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
           {/* Equipo(s) */}
           {supportsFilter('teams') && (

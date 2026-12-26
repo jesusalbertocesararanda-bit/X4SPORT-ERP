@@ -97,6 +97,18 @@ import {
   type TransactionConfirmRequest,
 } from '../utils/transactionConfirm';
 import {
+  ALL_WAREHOUSES_FILTER_VALUE,
+  doesSaleMatchWarehouse,
+  getAvailableOriginWarehousesForSku,
+  getDefaultOriginWarehouseId,
+  getSellableSkuStock,
+  getSkuStockInWarehouse,
+  getWarehouseFilterOptions,
+  isAllWarehousesFilter,
+  resolveEffectiveWarehouses,
+  resolveWarehouseName,
+} from '../utils/warehouses';
+import {
   calculatePlayerComboCart,
   DEFAULT_PLAYER_COMBO_SETTINGS,
   evaluateSaleMarginFloor,
@@ -148,6 +160,9 @@ interface CartLine {
   unitPrice: number;
   subtotal: number;
   isManualPrice?: boolean;
+  /** Almacén de origen interno (estrictamente oculto en la factura del cliente). */
+  originWarehouseId?: string;
+  originWarehouseName?: string;
 }
 
 interface MinimalModelCardGroup {
@@ -535,12 +550,17 @@ export function SalesView({
     useState<boolean>(false);
   const [modelSearch, setModelSearch] = useState<string>('');
   const [selectedTeamFilter, setSelectedTeamFilter] = useState<string>('Todos');
+  const [selectedWarehouseFilter, setSelectedWarehouseFilter] = useState<string>(
+    ALL_WAREHOUSES_FILTER_VALUE,
+  );
   const [teamsDropdownOpen, setTeamsDropdownOpen] = useState<boolean>(false);
   const [selectedQtyBySku, setSelectedQtyBySku] = useState<
     Record<string, string>
   >({});
   const [editingSkuId, setEditingSkuId] = useState<string | null>(null);
   const inlineQtyInputRef = useRef<HTMLInputElement | null>(null);
+  const modelGridRef = useRef<HTMLDivElement | null>(null);
+  const modelGridInnerRef = useRef<HTMLDivElement | null>(null);
   const prevSingleModelRef = useRef<{
     groupKey: string | null;
     wasMulti: boolean;
@@ -903,6 +923,7 @@ export function SalesView({
   const [filterAmountMin, setFilterAmountMin] = useState<string>('');
   const [filterAmountMax, setFilterAmountMax] = useState<string>('');
   const [filterModel, setFilterModel] = useState<string>('');
+  const [filterWarehouse, setFilterWarehouse] = useState<string>('');
   const [receiptPreview, setReceiptPreview] = useState<{
     sale: SaleRecord;
     dataUrl: string;
@@ -934,14 +955,19 @@ export function SalesView({
   const availableSkus = useMemo(
     () =>
       state.inventory
-        .filter((item) => item.stock - (qtyInCartBySku.get(item.id) ?? 0) > 0)
+        .filter(
+          (item) =>
+            getSellableSkuStock(item, state.warehouses) -
+              (qtyInCartBySku.get(item.id) ?? 0) >
+            0,
+        )
         .sort(
           (a, b) =>
             a.model.localeCompare(b.model) ||
             a.version.localeCompare(b.version) ||
             compareJerseySizes(a.size, b.size),
         ),
-    [qtyInCartBySku, state.inventory],
+    [qtyInCartBySku, state.inventory, state.warehouses],
   );
 
   const teamFilterOptions = useMemo(() => {
@@ -959,11 +985,28 @@ export function SalesView({
     ];
   }, [availableSkus]);
 
+  const sellableWarehouseFilterOptions = useMemo(
+    () =>
+      getWarehouseFilterOptions(state.warehouses).filter(
+        (w) => w.type === 'disponible',
+      ),
+    [state.warehouses],
+  );
+  const allWarehouseFilterOptions = useMemo(
+    () => getWarehouseFilterOptions(state.warehouses),
+    [state.warehouses],
+  );
+
   const filteredSelectorSkus = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
+    const filterByWh = !isAllWarehousesFilter(selectedWarehouseFilter);
     return availableSkus.filter((item) => {
       if (!doesItemMatchTeamFilter(item, selectedTeamFilter)) {
         return false;
+      }
+      if (filterByWh) {
+        const whStock = getSkuStockInWarehouse(item, selectedWarehouseFilter);
+        if (whStock <= 0) return false;
       }
       if (!q) return true;
       const ver = normalizeVersionDisplay(item.version).toLowerCase();
@@ -978,12 +1021,16 @@ export function SalesView({
         canonicalTeam.includes(q)
       );
     });
-  }, [availableSkus, modelSearch, selectedTeamFilter]);
+  }, [availableSkus, modelSearch, selectedTeamFilter, selectedWarehouseFilter]);
 
   const groupedModelCards = useMemo((): MinimalModelCardGroup[] => {
     const groupsMap = new Map<string, MinimalModelCardGroup>();
+    const filterByWh = !isAllWarehousesFilter(selectedWarehouseFilter);
     for (const item of filteredSelectorSkus) {
-      const avail = item.stock - (qtyInCartBySku.get(item.id) ?? 0);
+      const baseAvail = filterByWh
+        ? getSkuStockInWarehouse(item, selectedWarehouseFilter)
+        : getSellableSkuStock(item, state.warehouses);
+      const avail = baseAvail - (qtyInCartBySku.get(item.id) ?? 0);
       if (avail <= 0) continue;
       const ver = normalizeVersionDisplay(item.version);
       const groupKey = `${item.model.trim().toLowerCase()}::${ver}`;
@@ -1014,13 +1061,197 @@ export function SalesView({
   const availableSkuById = useMemo(() => {
     const map = new Map<string, { item: InventoryItem; availableStock: number }>();
     for (const item of availableSkus) {
-      const avail = item.stock - (qtyInCartBySku.get(item.id) ?? 0);
+      const avail =
+        getSellableSkuStock(item, state.warehouses) -
+        (qtyInCartBySku.get(item.id) ?? 0);
       if (avail > 0) {
         map.set(item.id, { item, availableStock: avail });
       }
     }
     return map;
-  }, [availableSkus, qtyInCartBySku]);
+  }, [availableSkus, qtyInCartBySku, state.warehouses]);
+
+  // Efecto visual cilíndrico 3D + rebote elástico en bordes para el selector vertical de modelos
+  useEffect(() => {
+    if (activeSection !== 'registrar') return;
+    if (typeof window === 'undefined') return;
+    const container = modelGridRef.current;
+    const inner = modelGridInnerRef.current;
+    if (!container || !inner) return;
+
+    const prefersReducedMotion =
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
+    let rafId: number | null = null;
+    let bounceResetTimer: ReturnType<typeof setTimeout> | null = null;
+    let wheelBounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let touchStartY: number | null = null;
+    let isPullingEdge = false;
+
+    const resetCards = (cards: HTMLElement[]) => {
+      for (const card of cards) {
+        if (card.style.transform) card.style.transform = '';
+        if (card.style.opacity) card.style.opacity = '';
+        if (card.style.transformOrigin) card.style.transformOrigin = '';
+      }
+    };
+
+    const applyCylinderTransforms = () => {
+      rafId = null;
+      const cards = Array.from(
+        inner.querySelectorAll<HTMLElement>('[data-cylinder-card="true"]'),
+      );
+      if (cards.length === 0) return;
+
+      const overflows = container.scrollHeight > container.clientHeight + 4;
+      if (prefersReducedMotion || !overflows) {
+        resetCards(cards);
+        return;
+      }
+
+      const containerRect = container.getBoundingClientRect();
+      const halfHeight = Math.max(1, containerRect.height / 2);
+      const containerCenter = containerRect.top + halfHeight;
+
+      for (const card of cards) {
+        if (card.dataset.hasEditing === 'true') {
+          card.style.transform = 'none';
+          card.style.opacity = '1';
+          card.style.transformOrigin = 'center center';
+          continue;
+        }
+        const rect = card.getBoundingClientRect();
+        const cardCenter = rect.top + rect.height / 2;
+        const norm = (cardCenter - containerCenter) / halfHeight;
+        const absNorm = Math.abs(norm);
+
+        if (absNorm <= 0.44) {
+          card.style.transform =
+            'perspective(900px) translateZ(0px) rotateX(0deg) scale(1)';
+          card.style.opacity = '1';
+          card.style.transformOrigin = 'center center';
+          continue;
+        }
+
+        const edge = Math.min(1.35, (absNorm - 0.44) / 0.72);
+        const rotateX = (norm < 0 ? 1 : -1) * edge * 18;
+        const translateZ = -edge * 20;
+        const scale = Math.max(0.9, 1 - edge * 0.068);
+        const opacity = Math.max(0.52, 1 - edge * 0.36);
+
+        card.style.transformOrigin = norm < 0 ? 'center bottom' : 'center top';
+        card.style.transform = `perspective(900px) translateZ(${translateZ.toFixed(1)}px) rotateX(${rotateX.toFixed(1)}deg) scale(${scale.toFixed(3)})`;
+        card.style.opacity = opacity.toFixed(3);
+      }
+    };
+
+    const scheduleCylinder = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(applyCylinderTransforms);
+    };
+
+    const snapBounceBack = () => {
+      if (bounceResetTimer !== null) clearTimeout(bounceResetTimer);
+      inner.style.transition =
+        'transform 460ms cubic-bezier(0.22, 1.38, 0.36, 1)';
+      inner.style.transform = 'translate3d(0, 0, 0)';
+      bounceResetTimer = setTimeout(() => {
+        inner.style.transition = '';
+        scheduleCylinder();
+      }, 480);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (prefersReducedMotion || e.touches.length !== 1) return;
+      touchStartY = e.touches[0].clientY;
+      isPullingEdge = false;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (prefersReducedMotion || touchStartY === null || e.touches.length !== 1) {
+        return;
+      }
+      if (container.scrollHeight <= container.clientHeight + 4) return;
+      const dy = e.touches[0].clientY - touchStartY;
+      const atTop = container.scrollTop <= 0 && dy > 0;
+      const atBottom =
+        container.scrollTop + container.clientHeight >=
+          container.scrollHeight - 1 && dy < 0;
+
+      if (atTop || atBottom) {
+        isPullingEdge = true;
+        if (bounceResetTimer !== null) {
+          clearTimeout(bounceResetTimer);
+          bounceResetTimer = null;
+        }
+        const damped =
+          Math.sign(dy) * Math.min(32, Math.pow(Math.abs(dy), 0.78) * 1.15);
+        inner.style.transition = 'none';
+        inner.style.transform = `translate3d(0, ${damped.toFixed(1)}px, 0)`;
+        scheduleCylinder();
+      } else if (isPullingEdge) {
+        isPullingEdge = false;
+        inner.style.transition = 'none';
+        inner.style.transform = 'translate3d(0, 0, 0)';
+        scheduleCylinder();
+      }
+    };
+
+    const onTouchEnd = () => {
+      touchStartY = null;
+      if (isPullingEdge) {
+        isPullingEdge = false;
+        snapBounceBack();
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (prefersReducedMotion) return;
+      if (container.scrollHeight <= container.clientHeight + 4) return;
+      const atTop = container.scrollTop <= 0 && e.deltaY < 0;
+      const atBottom =
+        container.scrollTop + container.clientHeight >=
+          container.scrollHeight - 1 && e.deltaY > 0;
+      if (!atTop && !atBottom) return;
+
+      const offset = atTop ? 10 : -10;
+      inner.style.transition = 'transform 110ms ease-out';
+      inner.style.transform = `translate3d(0, ${offset}px, 0)`;
+      scheduleCylinder();
+      if (wheelBounceTimer !== null) clearTimeout(wheelBounceTimer);
+      wheelBounceTimer = setTimeout(() => {
+        snapBounceBack();
+      }, 105);
+    };
+
+    scheduleCylinder();
+    container.addEventListener('scroll', scheduleCylinder, { passive: true });
+    container.addEventListener('touchstart', onTouchStart, { passive: true });
+    container.addEventListener('touchmove', onTouchMove, { passive: true });
+    container.addEventListener('touchend', onTouchEnd, { passive: true });
+    container.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    container.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('resize', scheduleCylinder, { passive: true });
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (bounceResetTimer !== null) clearTimeout(bounceResetTimer);
+      if (wheelBounceTimer !== null) clearTimeout(wheelBounceTimer);
+      container.removeEventListener('scroll', scheduleCylinder);
+      container.removeEventListener('touchstart', onTouchStart);
+      container.removeEventListener('touchmove', onTouchMove);
+      container.removeEventListener('touchend', onTouchEnd);
+      container.removeEventListener('touchcancel', onTouchEnd);
+      container.removeEventListener('wheel', onWheel);
+      window.removeEventListener('resize', scheduleCylinder);
+      inner.style.transform = '';
+      inner.style.transition = '';
+      const cards = Array.from(
+        inner.querySelectorAll<HTMLElement>('[data-cylinder-card="true"]'),
+      );
+      resetCards(cards);
+    };
+  }, [activeSection, groupedModelCards.length, modelSearch, selectedTeamFilter, editingSkuId]);
 
   const selectedEntries = useMemo(() => {
     const entries: Array<{
@@ -1772,13 +2003,33 @@ export function SalesView({
     setCart((prev) => {
       const nextCart = [...prev];
       const baseStamp = Date.now();
+      const activeWhFilter = !isAllWarehousesFilter(selectedWarehouseFilter)
+        ? selectedWarehouseFilter
+        : '';
+      const effectiveWhs = resolveEffectiveWarehouses(state.warehouses);
       linesToInsert.forEach((entry, idx) => {
+        const originOptions = getAvailableOriginWarehousesForSku(
+          entry.sku,
+          effectiveWhs,
+        );
+        const preferredFromFilter = activeWhFilter
+          ? originOptions.find((o) => o.warehouse.id === activeWhFilter)
+              ?.warehouse.id
+          : '';
+        const chosenWarehouseId =
+          preferredFromFilter ||
+          getDefaultOriginWarehouseId(entry.sku, effectiveWhs);
+        const chosenWarehouseName = chosenWarehouseId
+          ? resolveWarehouseName(chosenWarehouseId, effectiveWhs)
+          : undefined;
+
         const matchIdx = nextCart.findIndex(
           (line) =>
             line.skuId === entry.sku.id &&
             line.unitPrice === entry.unitPrice &&
             line.discountLabel === entry.discountLabel &&
-            Boolean(line.isManualPrice) === Boolean(entry.isManualPrice),
+            Boolean(line.isManualPrice) === Boolean(entry.isManualPrice) &&
+            (line.originWarehouseId ?? '') === (chosenWarehouseId ?? ''),
         );
         if (matchIdx >= 0) {
           const existing = nextCart[matchIdx];
@@ -1803,6 +2054,12 @@ export function SalesView({
           unitPrice: entry.unitPrice,
           subtotal: round2(entry.quantity * entry.unitPrice),
           ...(entry.isManualPrice ? { isManualPrice: true } : {}),
+          ...(chosenWarehouseId
+            ? {
+                originWarehouseId: chosenWarehouseId,
+                originWarehouseName: chosenWarehouseName,
+              }
+            : {}),
         });
       });
       return nextCart;
@@ -1838,6 +2095,69 @@ export function SalesView({
     });
     setDraftOpId(createDraftOpId());
     setFeedback(null);
+  };
+
+  const handleChangeCartLineWarehouse = (
+    lineId: string,
+    nextWarehouseId: string,
+  ) => {
+    const nextWarehouseName = nextWarehouseId
+      ? resolveWarehouseName(nextWarehouseId, state.warehouses)
+      : undefined;
+    setCart((prev) =>
+      prev.map((line) =>
+        line.lineId === lineId
+          ? {
+              ...line,
+              originWarehouseId: nextWarehouseId || undefined,
+              originWarehouseName: nextWarehouseName,
+            }
+          : line,
+      ),
+    );
+    setDraftOpId(createDraftOpId());
+    setFeedback(null);
+  };
+
+  const validateCartWarehousesStock = (): string | null => {
+    const demandBySkuAndWh = new Map<
+      string,
+      { sku: InventoryItem; warehouseId: string; warehouseName: string; qty: number }
+    >();
+    const effectiveWhs = resolveEffectiveWarehouses(state.warehouses);
+    for (const line of cart) {
+      const sku = state.inventory.find((i) => i.id === line.skuId);
+      if (!sku) {
+        return `El producto "${line.modelLabel}" ya no existe en inventario.`;
+      }
+      const whId = line.originWarehouseId?.trim() || '';
+      if (!whId) {
+        return `Selecciona un almacén de origen para "${line.modelLabel} (${line.size})" antes de confirmar la venta.`;
+      }
+      const wh = effectiveWhs.find((w) => w.id === whId);
+      if (!wh || !wh.active || wh.type !== 'disponible') {
+        return `El almacén seleccionado para "${line.modelLabel} (${line.size})" no está disponible para ventas.`;
+      }
+      const key = `${sku.id}::${wh.id}`;
+      const existing = demandBySkuAndWh.get(key);
+      if (existing) {
+        existing.qty += line.quantity;
+      } else {
+        demandBySkuAndWh.set(key, {
+          sku,
+          warehouseId: wh.id,
+          warehouseName: wh.name,
+          qty: line.quantity,
+        });
+      }
+    }
+    for (const entry of demandBySkuAndWh.values()) {
+      const available = getSkuStockInWarehouse(entry.sku, entry.warehouseId);
+      if (entry.qty > available) {
+        return `Stock insuficiente en "${entry.warehouseName}" para ${entry.sku.model} (${entry.sku.size}). Disponible: ${available}, solicitado: ${entry.qty}.`;
+      }
+    }
+    return null;
   };
 
   const handleUpdateCartLine = (
@@ -1994,6 +2314,12 @@ export function SalesView({
       return;
     }
 
+    const whValidationError = validateCartWarehousesStock();
+    if (whValidationError) {
+      setFeedback({ type: 'error', text: whValidationError });
+      return;
+    }
+
     if (!saleDate.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(saleDate.trim())) {
       setFeedback({
         type: 'error',
@@ -2076,6 +2402,12 @@ export function SalesView({
       return;
     }
 
+    const whValidationError = validateCartWarehousesStock();
+    if (whValidationError) {
+      setFeedback({ type: 'error', text: whValidationError });
+      return;
+    }
+
     if (!saleDate.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(saleDate.trim())) {
       setFeedback({
         type: 'error',
@@ -2151,6 +2483,8 @@ export function SalesView({
             unitPrice: line.effectiveUnitPrice,
             baseUnitPrice: line.baseUnitPrice,
             discountLabel: line.effectiveDiscountLabel,
+            originWarehouseId: line.originWarehouseId,
+            originWarehouseName: line.originWarehouseName,
           })),
           saleDate: saleDate.trim(),
           customerName: cleanCustomer,
@@ -2305,6 +2639,7 @@ export function SalesView({
     if (filterDateFrom !== '' || filterDateTo !== '') count += 1;
     if (hasValidMinAmount || hasValidMaxAmount) count += 1;
     if (filterModel.trim() !== '') count += 1;
+    if (filterWarehouse.trim() !== '') count += 1;
     return count;
   }, [
     filterCustomer,
@@ -2313,6 +2648,7 @@ export function SalesView({
     hasValidMinAmount,
     hasValidMaxAmount,
     filterModel,
+    filterWarehouse,
   ]);
 
   const clearHistoryFilters = () => {
@@ -2322,6 +2658,7 @@ export function SalesView({
     setFilterAmountMin('');
     setFilterAmountMax('');
     setFilterModel('');
+    setFilterWarehouse('');
   };
 
   const filteredSalesHistory = useMemo(() => {
@@ -2333,6 +2670,10 @@ export function SalesView({
 
     return sortedSalesHistory.filter((sale) => {
       if (q && !doesSaleMatchSearchQuery(sale, q)) return false;
+
+      if (filterWarehouse && !doesSaleMatchWarehouse(sale, filterWarehouse)) {
+        return false;
+      }
 
       if (normCustomer) {
         const saleCustomerNorm = (sale.customerName ?? '').trim().toLowerCase();
@@ -2390,6 +2731,7 @@ export function SalesView({
     filterAmountMin,
     filterAmountMax,
     filterModel,
+    filterWarehouse,
   ]);
 
   const filteredHistoryRevenue = useMemo(
@@ -2743,7 +3085,7 @@ export function SalesView({
               )
             ))}
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:gap-6">
             {/* Columna Izquierda: Tarjetas Minimalistas + Carrito */}
             <div className="lg:col-span-7">
               {/* Centinela y barra unificada flotante sticky de Registrar Venta */}
@@ -3017,6 +3359,68 @@ export function SalesView({
                                       </span>
                                     ) : null}
                                   </p>
+                                  {(() => {
+                                    const skuItem = state.inventory.find(
+                                      (i) => i.id === line.skuId,
+                                    );
+                                    const originOptions =
+                                      getAvailableOriginWarehousesForSku(
+                                        skuItem,
+                                        state.warehouses,
+                                      );
+                                    const currentWh = line.originWarehouseId ?? '';
+                                    const currentStock = skuItem && currentWh
+                                      ? getSkuStockInWarehouse(skuItem, currentWh)
+                                      : 0;
+                                    const insufficient =
+                                      !currentWh || currentStock < line.quantity;
+                                    return (
+                                      <div
+                                        className="mt-1.5 flex items-center gap-1.5"
+                                        onClick={(e) => e.stopPropagation()}
+                                        onMouseDown={(e) => e.stopPropagation()}
+                                        onTouchStart={(e) => e.stopPropagation()}
+                                      >
+                                        <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                                          Origen (interno):
+                                        </span>
+                                        <select
+                                          aria-label={`Almacén de origen para ${line.modelLabel} ${line.size}`}
+                                          data-testid={`cart-line-warehouse-${line.lineId}`}
+                                          value={currentWh}
+                                          onChange={(e) =>
+                                            handleChangeCartLineWarehouse(
+                                              line.lineId,
+                                              e.target.value,
+                                            )
+                                          }
+                                          required
+                                          className={`max-w-[200px] rounded border bg-[#070D19] px-1.5 py-0.5 text-[11px] font-medium focus:outline-none focus:ring-1 ${
+                                            insufficient
+                                              ? 'border-rose-500/70 text-rose-300 focus:ring-rose-500'
+                                              : 'border-slate-700 text-slate-200 focus:border-blue-500 focus:ring-blue-500'
+                                          }`}
+                                        >
+                                          <option value="">
+                                            Seleccionar almacén…
+                                          </option>
+                                          {originOptions.map(({ warehouse, stock }) => (
+                                            <option
+                                              key={warehouse.id}
+                                              value={warehouse.id}
+                                            >
+                                              {warehouse.name} ({stock})
+                                            </option>
+                                          ))}
+                                        </select>
+                                        {insufficient && (
+                                          <span className="text-[10px] font-semibold text-rose-400">
+                                            Stock insuf.
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
                                 <td className="py-2.5 text-right font-mono-num font-semibold text-white">
                                   {line.quantity}
@@ -3114,6 +3518,65 @@ export function SalesView({
                                   {formatUSD(line.effectiveUnitPrice)} c/u
                                 </span>
                               </p>
+                              {(() => {
+                                const skuItem = state.inventory.find(
+                                  (i) => i.id === line.skuId,
+                                );
+                                const originOptions =
+                                  getAvailableOriginWarehousesForSku(
+                                    skuItem,
+                                    state.warehouses,
+                                  );
+                                const currentWh = line.originWarehouseId ?? '';
+                                const currentStock = skuItem && currentWh
+                                  ? getSkuStockInWarehouse(skuItem, currentWh)
+                                  : 0;
+                                const insufficient =
+                                  !currentWh || currentStock < line.quantity;
+                                return (
+                                  <div
+                                    className="mt-1.5 flex items-center gap-1.5"
+                                    onClick={(e) => e.stopPropagation()}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onTouchStart={(e) => e.stopPropagation()}
+                                  >
+                                    <select
+                                      aria-label={`Almacén de origen para ${line.modelLabel} ${line.size}`}
+                                      data-testid={`cart-line-warehouse-mobile-${line.lineId}`}
+                                      value={currentWh}
+                                      onChange={(e) =>
+                                        handleChangeCartLineWarehouse(
+                                          line.lineId,
+                                          e.target.value,
+                                        )
+                                      }
+                                      required
+                                      className={`max-w-[205px] rounded border bg-[#070D19] px-1.5 py-0.5 text-[11px] font-medium focus:outline-none focus:ring-1 ${
+                                        insufficient
+                                          ? 'border-rose-500/70 text-rose-300 focus:ring-rose-500'
+                                          : 'border-slate-700 text-slate-200 focus:border-blue-500 focus:ring-blue-500'
+                                      }`}
+                                    >
+                                      <option value="">
+                                        Origen (obligatorio)…
+                                      </option>
+                                      {originOptions.map(({ warehouse, stock }) => (
+                                        <option
+                                          key={warehouse.id}
+                                          value={warehouse.id}
+                                        >
+                                          Origen: {warehouse.name} ({stock})
+                                        </option>
+                                      ))}
+                                    </select>
+                                    {insufficient && (
+                                      <span className="text-[10px] font-semibold text-rose-400">
+                                        Insuf.
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                             <span className="font-mono-num text-sm font-bold text-white shrink-0">
                               {formatUSD(line.lineFinalTotal)}
@@ -3190,7 +3653,7 @@ export function SalesView({
 
               <section
                 aria-labelledby="add-item-heading"
-                className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6"
+                className="-mx-2 rounded-xl border border-slate-800 bg-[#0D1526] px-2 py-3 sm:mx-0 sm:p-6"
               >
                 <h2
                   id="add-item-heading"
@@ -3206,7 +3669,7 @@ export function SalesView({
                       : 'No hay inventario disponible en este momento. Registra una compra en Compras.'}
                   </div>
                 ) : (
-                  <form onSubmit={handleAddToCart} className="mt-4 space-y-4">
+                  <form onSubmit={handleAddToCart} className="mt-2.5 space-y-2.5 sm:mt-4 sm:space-y-4">
                     {/* Buscador */}
                     <div>
                       <label htmlFor="sale-model-search" className="sr-only">
@@ -3265,28 +3728,56 @@ export function SalesView({
                         <div
                           id="sales-team-filter-panel"
                           role="group"
-                          aria-label="Filtrar por equipo"
-                          className="flex flex-wrap gap-2 rounded-lg border border-slate-800 bg-[#080E1C] p-2.5"
+                          aria-label="Filtrar por equipo y almacén"
+                          className="space-y-2.5 rounded-lg border border-slate-800 bg-[#080E1C] p-2.5"
                         >
-                          {teamFilterOptions.map((team) => {
-                            const isActive = selectedTeamFilter === team;
-                            return (
-                              <button
-                                key={team}
-                                type="button"
-                                data-testid={`team-filter-${team}`}
-                                aria-pressed={isActive}
-                                onClick={() => setSelectedTeamFilter(team)}
-                                className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-                                  isActive
-                                    ? 'border-blue-500 bg-blue-600 text-white'
-                                    : 'border-slate-700/80 bg-[#070D19] text-slate-300 hover:border-slate-600 hover:text-white'
-                                }`}
-                              >
-                                {team}
-                              </button>
-                            );
-                          })}
+                          <div className="flex flex-wrap gap-2">
+                            {teamFilterOptions.map((team) => {
+                              const isActive = selectedTeamFilter === team;
+                              return (
+                                <button
+                                  key={team}
+                                  type="button"
+                                  data-testid={`team-filter-${team}`}
+                                  aria-pressed={isActive}
+                                  onClick={() => setSelectedTeamFilter(team)}
+                                  className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                                    isActive
+                                      ? 'border-blue-500 bg-blue-600 text-white'
+                                      : 'border-slate-700/80 bg-[#070D19] text-slate-300 hover:border-slate-600 hover:text-white'
+                                  }`}
+                                >
+                                  {team}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-2">
+                            <label
+                              htmlFor="sales-register-warehouse-filter"
+                              className="text-[11px] font-semibold uppercase tracking-wider text-slate-400"
+                            >
+                              Almacén / Ubicación:
+                            </label>
+                            <select
+                              id="sales-register-warehouse-filter"
+                              data-testid="filter-sales-register-warehouse"
+                              value={selectedWarehouseFilter}
+                              onChange={(e) =>
+                                setSelectedWarehouseFilter(e.target.value)
+                              }
+                              className="min-h-[34px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                            >
+                              <option value={ALL_WAREHOUSES_FILTER_VALUE}>
+                                Todos los almacenes disponibles
+                              </option>
+                              {sellableWarehouseFilterOptions.map((wh) => (
+                                <option key={wh.id} value={wh.id}>
+                                  {wh.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -3304,10 +3795,20 @@ export function SalesView({
                         .
                       </div>
                     ) : (
-                      <div
-                        data-testid="model-cards-grid"
-                        className="grid max-h-[400px] grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2"
-                      >
+                      <div className="relative">
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-4 bg-gradient-to-b from-white/75 dark:from-[#0D1526]/85 to-transparent"
+                        />
+                        <div
+                          ref={modelGridRef}
+                          data-testid="model-cards-grid"
+                          className="max-h-[380px] sm:max-h-[400px] overflow-y-auto overscroll-contain pr-0.5 sm:pr-1 py-1.5"
+                        >
+                          <div
+                            ref={modelGridInnerRef}
+                            className="grid grid-cols-1 gap-0 sm:grid-cols-2 sm:gap-3 will-change-transform"
+                          >
                         {groupedModelCards.map((group) => {
                           const totalGroupStock = group.sizeItems.reduce(
                             (sum, si) => sum + si.availableStock,
@@ -3368,10 +3869,12 @@ export function SalesView({
                             <article
                               key={group.groupKey}
                               data-testid={`model-group-card-${group.groupKey}`}
-                              className={`flex flex-col justify-between rounded-xl border p-4 transition-colors ${
+                              data-cylinder-card="true"
+                              data-has-editing={editingSizeEntry ? 'true' : 'false'}
+                              className={`flex flex-col justify-between transition-colors will-change-transform ${
                                 isGroupActive
-                                  ? 'border-blue-500 bg-blue-600/10'
-                                  : 'border-slate-800 bg-[#080E1C]'
+                                  ? 'rounded-lg border-b border-blue-500/70 bg-blue-600/10 px-2 py-2.5 sm:rounded-xl sm:border sm:border-blue-500 sm:bg-blue-600/10 sm:p-4'
+                                  : 'rounded-none border-b border-slate-800/85 bg-transparent px-1.5 py-2.5 last:border-b-0 sm:rounded-xl sm:border sm:border-slate-800 sm:bg-[#080E1C] sm:p-4'
                               }`}
                             >
                               <div>
@@ -3384,7 +3887,7 @@ export function SalesView({
                                   </span>
                                 </div>
 
-                                <div className="mt-3 flex items-start justify-between gap-2.5">
+                                <div className="mt-2 flex items-start justify-between gap-2 sm:mt-3 sm:gap-2.5">
                                   <div
                                     className="flex min-w-0 flex-1 flex-wrap gap-1.5"
                                     role="group"
@@ -3572,7 +4075,7 @@ export function SalesView({
                               </div>
 
                               {/* Datos 2 y 3: Stock disponible y Precio de venta (USDT) */}
-                              <div className="mt-3.5 flex items-baseline justify-between border-t border-slate-800/80 pt-2.5">
+                              <div className="mt-2 flex items-baseline justify-between border-t border-slate-800/70 pt-1.5 sm:mt-3.5 sm:border-slate-800/80 sm:pt-2.5">
                                 <span
                                   data-testid={`group-stock-${group.groupKey}`}
                                   className="font-mono-num text-xs text-slate-400"
@@ -3586,18 +4089,24 @@ export function SalesView({
                             </article>
                           );
                         })}
+                          </div>
+                        </div>
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-4 bg-gradient-to-t from-white/75 dark:from-[#0D1526]/85 to-transparent"
+                        />
                       </div>
                     )}
 
                     {/* Controles de precio y vista previa de la selección */}
                     {selectedEntries.length === 0 ? (
-                      <div className="pt-1">
-                        <p className="text-xs text-slate-400">
-                          Subtotal de la selección:{' '}
-                          <strong className="font-mono-num text-sm text-white">
+                      <div className="pt-0.5">
+                        <p className="flex flex-nowrap items-baseline gap-1 overflow-x-auto whitespace-nowrap text-[11px] leading-tight tracking-tight text-slate-400 sm:gap-1.5 sm:text-xs sm:tracking-normal">
+                          <span className="shrink-0">Subtotal de la selección:</span>
+                          <strong className="shrink-0 font-mono-num tabular-nums text-xs text-white sm:text-sm">
                             {formatUSD(0)}
                           </strong>
-                          <span className="ml-2 font-mono-num text-slate-400">
+                          <span className="shrink-0 font-mono-num tabular-nums text-[11px] text-slate-400 sm:text-xs">
                             · {formatVES(0)} BCV
                           </span>
                         </p>
@@ -3644,7 +4153,7 @@ export function SalesView({
                               </span>
                             </div>
 
-                            <div className="mt-1.5 flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                            <div className="mt-1 flex flex-nowrap items-center gap-1.5 sm:mt-1.5 sm:gap-2">
                               {isMultiModelSelection ? (
                                 <input
                                   id="sale-unit-price"
@@ -3653,14 +4162,14 @@ export function SalesView({
                                   inputMode="decimal"
                                   step="0.01"
                                   min="0"
-                                  placeholder="Varios modelos (precio lista)"
+                                  placeholder="Precio lista"
                                   aria-label="Precio unitario global para varios modelos seleccionados"
                                   value={multiModelPriceInput}
                                   onChange={(e) => {
                                     setMultiModelPriceInput(e.target.value);
                                     setFeedback(null);
                                   }}
-                                  className="font-mono-num min-h-[44px] w-full sm:w-56 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#070D19] px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-xs placeholder:font-sans placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                  className="font-mono-num min-h-[40px] w-[112px] shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#070D19] px-2.5 py-1.5 text-sm text-slate-900 dark:text-white placeholder:text-[11px] placeholder:font-sans placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 sm:min-h-[44px] sm:w-56 sm:px-3 sm:py-2 sm:placeholder:text-xs"
                                 />
                               ) : (
                                 <input
@@ -3676,7 +4185,7 @@ export function SalesView({
                                     setPricingMode('manual');
                                     setFeedback(null);
                                   }}
-                                  className="font-mono-num min-h-[44px] w-full sm:w-32 rounded-lg border border-slate-700 bg-[#070D19] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                  className="font-mono-num min-h-[40px] w-[92px] shrink-0 rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1.5 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 sm:min-h-[44px] sm:w-32 sm:px-3 sm:py-2"
                                 />
                               )}
 
@@ -3685,14 +4194,15 @@ export function SalesView({
                                 data-testid="btn-wholesale"
                                 onClick={handleToggleWholesale}
                                 aria-pressed={pricingMode === 'wholesale'}
-                                className={`inline-flex min-h-[44px] flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                                className={`inline-flex min-h-[40px] min-w-0 flex-1 sm:min-h-[44px] sm:flex-none items-center justify-center gap-1 sm:gap-1.5 rounded-lg border px-2 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
                                   pricingMode === 'wholesale'
                                     ? 'border-blue-500 bg-blue-600/25 text-white'
                                     : 'border-slate-700 bg-[#080E1C] text-slate-300 hover:bg-slate-800 hover:text-white'
                                 }`}
                               >
                                 <Tag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                Al Mayor (-{WHOLESALE_DISCOUNT_PCT}%)
+                                <span className="sm:hidden">Mayor -{WHOLESALE_DISCOUNT_PCT}%</span>
+                                <span className="hidden sm:inline">Al Mayor (-{WHOLESALE_DISCOUNT_PCT}%)</span>
                               </button>
 
                               <button
@@ -3700,7 +4210,7 @@ export function SalesView({
                                 data-testid="btn-discount"
                                 onClick={handleToggleCustomDiscount}
                                 aria-pressed={isDiscountOpen}
-                                className={`inline-flex min-h-[44px] flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+                                className={`inline-flex min-h-[40px] min-w-0 flex-1 sm:min-h-[44px] sm:flex-none items-center justify-center gap-1 sm:gap-1.5 rounded-lg border px-2 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
                                   isDiscountOpen
                                     ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
                                     : 'border-slate-700 bg-[#080E1C] text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -3710,7 +4220,8 @@ export function SalesView({
                                   className="h-3.5 w-3.5 shrink-0"
                                   aria-hidden="true"
                                 />
-                                Descuento
+                                <span className="sm:hidden">% Desc.</span>
+                                <span className="hidden sm:inline">Descuento</span>
                               </button>
                             </div>
                           </div>
@@ -3785,13 +4296,13 @@ export function SalesView({
                           </div>
                         )}
 
-                        <div className="pt-1">
-                          <p className="text-xs text-slate-400">
-                            Subtotal de la selección:{' '}
-                            <strong className="font-mono-num text-sm text-white">
+                        <div className="pt-0.5">
+                          <p className="flex flex-nowrap items-baseline gap-1 overflow-x-auto whitespace-nowrap text-[11px] leading-tight tracking-tight text-slate-400 sm:gap-1.5 sm:text-xs sm:tracking-normal">
+                            <span className="shrink-0">Subtotal de la selección:</span>
+                            <strong className="shrink-0 font-mono-num tabular-nums text-xs text-white sm:text-sm">
                               {formatUSD(linePreviewSubtotal)}
                             </strong>
-                            <span className="ml-2 font-mono-num text-slate-400">
+                            <span className="shrink-0 font-mono-num tabular-nums text-[11px] text-slate-400 sm:text-xs">
                               · {formatVES(linePreviewSubtotal * state.exchangeRates.bcv)}{' '}
                               BCV
                             </span>
@@ -3822,7 +4333,7 @@ export function SalesView({
             <div className="space-y-6 lg:col-span-5">
               <section
                 aria-labelledby="global-sale-heading"
-                className="rounded-xl border border-slate-800 bg-[#0D1526] p-5 sm:p-6"
+                className="-mx-2 rounded-xl border border-slate-800 bg-[#0D1526] px-2.5 py-3.5 sm:mx-0 sm:p-6"
               >
                 <h2
                   id="global-sale-heading"
@@ -4923,6 +5434,29 @@ export function SalesView({
                         className="w-full min-w-0 min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1.5 font-mono-num text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
                       />
                     </div>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="history-filter-warehouse"
+                      className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-400"
+                    >
+                      Almacén / Ubicación (interno)
+                    </label>
+                    <select
+                      id="history-filter-warehouse"
+                      data-testid="filter-history-warehouse"
+                      value={filterWarehouse}
+                      onChange={(e) => setFilterWarehouse(e.target.value)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-700 bg-[#070D19] px-2.5 py-1.5 text-xs text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    >
+                      <option value="">Todos los almacenes</option>
+                      {allWarehouseFilterOptions.map((wh) => (
+                        <option key={wh.id} value={wh.id}>
+                          {wh.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 

@@ -101,6 +101,8 @@ function getHeaderTitle(voucher: VoucherReceiptData): string {
         return 'FACTURA DE VENTA · CRÉDITO (CxC)';
       }
       return 'FACTURA OFICIAL DE VENTA';
+    case 'warehouse_transfer':
+      return 'COMPROBANTE DE TRASLADO ENTRE ALMACENES';
     case 'admin_movement':
       return voucher.headerTitle;
   }
@@ -130,6 +132,8 @@ function getModalLabel(voucher: VoucherReceiptData): string {
       return `Comprobante de Gasto · ${voucher.receiptCode}`;
     case 'sale':
       return `Factura de Venta · ${voucher.invoiceNumber}`;
+    case 'warehouse_transfer':
+      return `Traslado · ${voucher.receiptCode}`;
     case 'admin_movement':
       return voucher.modalLabel;
   }
@@ -700,6 +704,24 @@ export function VoucherReceiptModal({
                   : voucher.paymentStatus === 'Pendiente'
                     ? `CRÉDITO (CxC) · SALDO PENDIENTE ${formatUSD(safeNonNegAmount(voucher.pendingBalance))}`
                     : 'CONTADO · COBRADO EN TOTALIDAD'}
+              </div>
+            )}
+
+            {voucher.type === 'warehouse_transfer' && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  borderRadius: '8px',
+                  padding: '7px 10px',
+                  textAlign: 'center',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  backgroundColor: '#eef2ff',
+                  color: '#3730a3',
+                  border: '1px solid #c7d2fe',
+                }}
+              >
+                TRASLADO INTERNO CONFIRMADO · SIN VARIACIÓN EN STOCK TOTAL
               </div>
             )}
 
@@ -1298,6 +1320,87 @@ export function VoucherReceiptModal({
                 </>
               )}
 
+              {voucher.type === 'warehouse_transfer' && (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Origen:</span>
+                    <span style={{ color: '#b45309', fontWeight: 800, textAlign: 'right' }}>
+                      {voucher.originWarehouseName}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Destino:</span>
+                    <span style={{ color: '#047857', fontWeight: 800, textAlign: 'right' }}>
+                      {voucher.destinationWarehouseName}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>Responsable:</span>
+                    <span style={{ color: '#0f172a', fontWeight: 700, textAlign: 'right' }}>
+                      {voucher.operatorName}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '5px',
+                    }}
+                  >
+                    <span style={{ color: '#64748b', fontWeight: 600 }}>ID Movimiento:</span>
+                    <span
+                      style={{
+                        color: '#4338ca',
+                        fontWeight: 800,
+                        textAlign: 'right',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: '10px',
+                        wordBreak: 'break-all',
+                      }}
+                    >
+                      {voucher.movementId}
+                    </span>
+                  </div>
+                  {voucher.note && (
+                    <div
+                      style={{
+                        marginTop: '6px',
+                        borderRadius: '8px',
+                        backgroundColor: '#f8fafc',
+                        border: '1px solid #e2e8f0',
+                        padding: '6px 9px',
+                        fontSize: '11px',
+                        color: '#334155',
+                      }}
+                    >
+                      <strong>Motivo / Nota:</strong> {voucher.note}
+                    </div>
+                  )}
+                </>
+              )}
+
               {voucher.type === 'admin_movement' && (
                 <>
                   <div
@@ -1624,6 +1727,67 @@ export function VoucherReceiptModal({
                       }}
                     >
                       {formatUSD(item.subtotal)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {voucher.type === 'warehouse_transfer' && voucher.items.length > 0 && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  borderRadius: '10px',
+                  border: '1px solid #e2e8f0',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    backgroundColor: '#f8fafc',
+                    padding: '6px 10px',
+                    fontSize: '10px',
+                    fontWeight: 800,
+                    color: '#475569',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.04em',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <span>Prenda / Versión / Talla</span>
+                  <span>Cant.</span>
+                </div>
+                {voucher.items.map((line, idx) => (
+                  <div
+                    key={`${line.skuId}-${idx}`}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '7px 10px',
+                      borderTop: '1px solid #f1f5f9',
+                      fontSize: '11px',
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontWeight: 700, color: '#0f172a' }}>
+                        {line.modelLabel}
+                      </div>
+                      <div style={{ fontSize: '10px', color: '#64748b' }}>
+                        {line.version} · Talla {line.size}
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontWeight: 800,
+                        color: '#3730a3',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {line.quantity} {line.quantity === 1 ? 'ud' : 'uds'}
                     </span>
                   </div>
                 ))}
@@ -2534,6 +2698,30 @@ export function VoucherReceiptModal({
                     </div>
                   )}
                 </>
+              )}
+
+              {voucher.type === 'warehouse_transfer' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'baseline',
+                  }}
+                >
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#0f172a' }}>
+                    Total Unidades Trasladadas
+                  </span>
+                  <span
+                    style={{
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      fontSize: '18px',
+                      fontWeight: 800,
+                      color: '#3730a3',
+                    }}
+                  >
+                    {voucher.totalUnits} {voucher.totalUnits === 1 ? 'ud' : 'uds'}
+                  </span>
+                </div>
               )}
 
               {voucher.type === 'admin_movement' && (

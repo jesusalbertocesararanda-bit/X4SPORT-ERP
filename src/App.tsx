@@ -174,7 +174,10 @@ import {
   commitCommissionWithdrawalToFirebase,
   commitImportBatchReceptionToFirebase,
   commitLoanRepaymentToFirebase,
+  createWarehouseInFirebase,
   deleteSingleAuthorizedUserFromFirebase,
+  executeMultiItemWarehouseTransferInFirebase,
+  executeWarehouseStockMovementInFirebase,
   formatFirebaseError,
   normalizePublicCatalogToAppState,
   purgeAllDataInFirebase,
@@ -187,11 +190,13 @@ import {
   saveLocalStateBackup,
   saveSingleAuthorizedUserToFirebase,
   saveSingleCustomerProfileToFirebase,
+  seedInitialWarehousesInFirebase,
   subscribeErpState,
   subscribeGeneralConfig,
   subscribePublicCatalog,
   transactErpState,
   updateErpState,
+  updateWarehouseInFirebase,
   writeErpState,
   writeExchangeRatesOnly,
   writeGeneralConfig,
@@ -979,8 +984,187 @@ export default function App() {
     state.catalogPhotos,
     state.catalogKeywords,
     state.inventory,
+    state.warehouses,
     state.purchaseBatches,
   ]);
+
+  const warehouseSeedAttemptedRef = useRef(false);
+  useEffect(() => {
+    if (isPublicCatalogRoute || isHydratingDb || !currentUser) return;
+    if (warehouseSeedAttemptedRef.current) return;
+    const hasSeeded =
+      Array.isArray(state.warehouses) &&
+      state.warehouses.some((w) => w.id === 'wh-principal') &&
+      state.warehouses.some((w) => w.id === 'wh-no-movilizable');
+    if (hasSeeded) {
+      warehouseSeedAttemptedRef.current = true;
+      return;
+    }
+    warehouseSeedAttemptedRef.current = true;
+    void seedInitialWarehousesInFirebase().then((res) => {
+      if (res.ok && res.warehouses.length > 0) {
+        setState((prev) => ({
+          ...prev,
+          warehouses: res.warehouses,
+        }));
+      }
+    });
+  }, [isPublicCatalogRoute, isHydratingDb, currentUser, state.warehouses]);
+
+  const handleCreateWarehouse = useCallback(
+    async (params: {
+      name: string;
+      type: 'disponible' | 'no_movilizable';
+      description?: string;
+      location?: string;
+      clientOperationId: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const res = await createWarehouseInFirebase({
+        actor: currentUser,
+        ...params,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      if (res.warehouses) {
+        setState((prev) => ({ ...prev, warehouses: res.warehouses }));
+      }
+      if (res.record && !res.duplicate) {
+        persistSensitiveAuditEntryNonBlocking(
+          createSensitiveAuditEntry({
+            actionType: 'GESTION_ALMACEN',
+            actorName: currentUser?.name?.trim() || 'Administrador',
+            actorRole: currentUser?.role ?? 'admin',
+            summary: `Almacén creado: ${res.record.name}`,
+            details: `Tipo: ${res.record.type} · ID: ${res.record.id}`,
+          }),
+        );
+      }
+      return { ok: true };
+    },
+    [currentUser, persistSensitiveAuditEntryNonBlocking],
+  );
+
+  const handleUpdateWarehouse = useCallback(
+    async (params: {
+      warehouseId: string;
+      patch: {
+        name?: string;
+        type?: 'disponible' | 'no_movilizable';
+        active?: boolean;
+        description?: string;
+        location?: string;
+      };
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const res = await updateWarehouseInFirebase({
+        actor: currentUser,
+        warehouseId: params.warehouseId,
+        patch: params.patch,
+        inventory: latestStateRef.current.inventory,
+        movements: latestStateRef.current.warehouseMovements,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      if (res.warehouses) {
+        setState((prev) => ({ ...prev, warehouses: res.warehouses }));
+      }
+      if (res.record) {
+        persistSensitiveAuditEntryNonBlocking(
+          createSensitiveAuditEntry({
+            actionType: 'GESTION_ALMACEN',
+            actorName: currentUser?.name?.trim() || 'Administrador',
+            actorRole: currentUser?.role ?? 'admin',
+            summary: `Almacén actualizado: ${res.record.name}`,
+            details: `ID: ${res.record.id} · Tipo: ${res.record.type} · Activo: ${res.record.active ? 'Sí' : 'No'}`,
+          }),
+        );
+      }
+      return { ok: true };
+    },
+    [currentUser, persistSensitiveAuditEntryNonBlocking],
+  );
+
+  const handleExecuteWarehouseMovement = useCallback(
+    async (params: {
+      sourceWarehouseId: string;
+      targetWarehouseId?: string;
+      skuId: string;
+      type: 'entrada' | 'salida' | 'transferencia' | 'ajuste' | 'venta';
+      quantity: number;
+      note?: string;
+      clientOperationId: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const res = await executeWarehouseStockMovementInFirebase({
+        actor: currentUser,
+        ...params,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      if (res.updatedItem && res.movement) {
+        setState((prev) => ({
+          ...prev,
+          inventory: prev.inventory.map((it) =>
+            it.id === res.updatedItem!.id ? res.updatedItem! : it,
+          ),
+          warehouseMovements: [
+            res.movement!,
+            ...(prev.warehouseMovements ?? []),
+          ],
+        }));
+        persistSensitiveAuditEntryNonBlocking(
+          createSensitiveAuditEntry({
+            actionType: 'GESTION_ALMACEN',
+            actorName: currentUser?.name?.trim() || 'Administrador',
+            actorRole: currentUser?.role ?? 'admin',
+            summary: `Movimiento de almacén (${res.movement.type})`,
+            details: `SKU: ${res.movement.skuId} · Cant.: ${res.movement.quantity} · Origen: ${res.movement.warehouseId}${res.movement.targetWarehouseId ? ` → Destino: ${res.movement.targetWarehouseId}` : ''}`,
+          }),
+        );
+      }
+      return { ok: true };
+    },
+    [currentUser, persistSensitiveAuditEntryNonBlocking],
+  );
+
+  const handleExecuteWarehouseTransfer = useCallback(
+    async (params: {
+      sourceWarehouseId: string;
+      targetWarehouseId: string;
+      lines: readonly { skuId: string; quantity: number }[];
+      note?: string;
+      clientOperationId: string;
+    }) => {
+      const res = await executeMultiItemWarehouseTransferInFirebase({
+        actor: currentUser,
+        ...params,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      if (res.updatedItems && res.movement && !res.duplicate) {
+        const updatedMap = new Map(res.updatedItems.map((it) => [it.id, it]));
+        setState((prev) => ({
+          ...prev,
+          inventory: prev.inventory.map((it) => updatedMap.get(it.id) ?? it),
+          warehouseMovements: [
+            res.movement!,
+            ...(prev.warehouseMovements ?? []).filter(
+              (m) => m.id !== res.movement!.id,
+            ),
+          ],
+        }));
+        persistSensitiveAuditEntryNonBlocking(
+          createSensitiveAuditEntry({
+            actionType: 'GESTION_ALMACEN',
+            actorName: currentUser?.name?.trim() || 'Administrador',
+            actorRole: currentUser?.role ?? 'admin',
+            summary: `Traslado entre almacenes (${res.movement.quantity} uds)`,
+            details: `Origen: ${res.movement.originWarehouseName || res.movement.warehouseId} → Destino: ${res.movement.destinationWarehouseName || res.movement.targetWarehouseId} · Ítems: ${res.movement.items?.length ?? 1}`,
+          }),
+        );
+      }
+      return {
+        ok: true,
+        duplicate: res.duplicate,
+        movement: res.movement,
+      };
+    },
+    [currentUser, persistSensitiveAuditEntryNonBlocking],
+  );
 
   const handleSaveGeneralConfig = useCallback(
     async (
@@ -1387,7 +1571,7 @@ export default function App() {
     return runAtomicErpOperation(opKey, (current) => {
       const res = registerMultiItemSale(
         current,
-        { ...input, actorName },
+        { ...input, actorName, actorEmail: currentUser?.email },
         generalConfig.matrixParams,
       );
       if (!res.ok) return res;
@@ -1519,6 +1703,7 @@ export default function App() {
       const res = registerImportBatch(current, {
         ...cleanBatchInput,
         actorName,
+        actorEmail: currentUser?.email,
       });
       if (!res.ok) return res;
       const syncedState = propagateModelPhotosAfterBatchMutation(res.state, {
@@ -1578,7 +1763,11 @@ export default function App() {
         batchId: input.batchId,
         fallbackState: latestStateRef.current,
         mutator: (current) => {
-          const res = receiveImportBatch(current, input);
+          const res = receiveImportBatch(current, {
+            ...input,
+            actorName,
+            actorEmail: currentUser?.email,
+          });
           if (!res.ok) return res;
           const syncedState = propagateModelPhotosAfterBatchMutation(res.state, {
             targetBatch: res.createdBatch,
@@ -3599,8 +3788,10 @@ export default function App() {
               {activeTab === 'inventario' && activeSubModule === 'inventario-movimientos' && (
                 <InventoryMovementsView
                   state={state}
+                  currentUser={currentUser}
                   brandIdentity={generalConfig.brandIdentity}
                   matrixParams={generalConfig.matrixParams}
+                  onExecuteWarehouseTransfer={handleExecuteWarehouseTransfer}
                 />
               )}
 
@@ -3746,17 +3937,19 @@ export default function App() {
                   rateSync={rateSync}
                   calendarAuth={calendarAuth}
                   activeSection={
-                    activeSubModule === 'config-marca-catalogo'
-                      ? 'marca-catalogo'
-                      : activeSubModule === 'config-usuarios-seguridad'
-                        ? 'usuarios-seguridad'
-                        : activeSubModule === 'config-tasas'
-                          ? 'tasas'
-                          : activeSubModule === 'config-respaldo'
-                            ? 'respaldo'
-                            : activeSubModule === 'config-bitacora-auditoria'
-                              ? 'bitacora-auditoria'
-                              : 'matriz-alertas'
+                    activeSubModule === 'config-almacenes'
+                      ? 'almacenes'
+                      : activeSubModule === 'config-marca-catalogo'
+                        ? 'marca-catalogo'
+                        : activeSubModule === 'config-usuarios-seguridad'
+                          ? 'usuarios-seguridad'
+                          : activeSubModule === 'config-tasas'
+                            ? 'tasas'
+                            : activeSubModule === 'config-respaldo'
+                              ? 'respaldo'
+                              : activeSubModule === 'config-bitacora-auditoria'
+                                ? 'bitacora-auditoria'
+                                : 'matriz-alertas'
                   }
                   onOpenChangePassword={() => setIsChangePasswordOpen(true)}
                   onSaveGeneralConfig={handleSaveGeneralConfig}
@@ -3776,6 +3969,9 @@ export default function App() {
                   onUpdateAuthorizedUsers={handleUpdateAuthorizedUsers}
                   onDeleteAuthorizedUser={handleDeleteAuthorizedUser}
                   onEditAuthorizedUserEmail={handleEditAuthorizedUserEmail}
+                  onCreateWarehouse={handleCreateWarehouse}
+                  onUpdateWarehouse={handleUpdateWarehouse}
+                  onExecuteWarehouseMovement={handleExecuteWarehouseMovement}
                 />
               )}
             </>
