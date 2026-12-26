@@ -141,6 +141,8 @@ export function WarehouseTransferView({
   const submittingLockRef = useRef(false);
   const inlineQtyInputRef = useRef<HTMLInputElement | null>(null);
   const topAnchorRef = useRef<HTMLDivElement | null>(null);
+  const modelGridRef = useRef<HTMLDivElement | null>(null);
+  const modelGridInnerRef = useRef<HTMLDivElement | null>(null);
 
   // Asegurar origen/destino válidos si cambia la lista de almacenes elegibles
   useEffect(() => {
@@ -324,6 +326,248 @@ export function WarehouseTransferView({
     () => selectedEntries.reduce((sum, entry) => sum + entry.qty, 0),
     [selectedEntries],
   );
+
+  // Efecto visual cilíndrico/cubo 3D + rebote elástico + límite de máx. 3 modelos visibles en móvil (réplica de SalesView.tsx)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const container = modelGridRef.current;
+    const inner = modelGridInnerRef.current;
+    if (!container || !inner) return;
+
+    const prefersReducedMotion =
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
+    let rafId: number | null = null;
+    let bounceResetTimer: ReturnType<typeof setTimeout> | null = null;
+    let wheelBounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let touchStartY: number | null = null;
+    let isPullingEdge = false;
+
+    const resetCards = (cards: HTMLElement[]) => {
+      for (const card of cards) {
+        if (card.style.transform) card.style.transform = '';
+        if (card.style.opacity) card.style.opacity = '';
+        if (card.style.transformOrigin) card.style.transformOrigin = '';
+      }
+    };
+
+    const syncMobileThreeModelCap = () => {
+      if (editingSkuId !== null) return;
+      const cards = Array.from(
+        inner.querySelectorAll<HTMLElement>('[data-cylinder-card="true"]'),
+      );
+      if (window.innerWidth < 640 && cards.length > 3) {
+        // offsetHeight no se ve afectado por transformaciones 3D (rotateX/translateZ/scale)
+        const threeCardsHeight =
+          cards[0].offsetHeight +
+          cards[1].offsetHeight +
+          cards[2].offsetHeight;
+        if (threeCardsHeight > 0) {
+          container.style.maxHeight = `${Math.ceil(threeCardsHeight + 12)}px`;
+          return;
+        }
+      }
+      container.style.maxHeight = '';
+    };
+
+    const applyCylinderTransforms = () => {
+      rafId = null;
+      const cards = Array.from(
+        inner.querySelectorAll<HTMLElement>('[data-cylinder-card="true"]'),
+      );
+      if (cards.length === 0) return;
+
+      const overflows = container.scrollHeight > container.clientHeight + 4;
+      if (prefersReducedMotion || !overflows) {
+        resetCards(cards);
+        return;
+      }
+
+      const containerRect = container.getBoundingClientRect();
+      const halfHeight = Math.max(1, containerRect.height / 2);
+      const containerCenter = containerRect.top + halfHeight;
+
+      for (const card of cards) {
+        if (card.dataset.hasEditing === 'true') {
+          card.style.transform =
+            'perspective(900px) translateZ(0px) rotateX(0deg) scale(1)';
+          card.style.opacity = '1';
+          card.style.transformOrigin = 'center center';
+          continue;
+        }
+        const rect = card.getBoundingClientRect();
+        const cardCenter = rect.top + rect.height / 2;
+        const norm = (cardCenter - containerCenter) / halfHeight;
+        const absNorm = Math.abs(norm);
+
+        if (absNorm <= 0.26) {
+          card.style.transform =
+            'perspective(900px) translateZ(0px) rotateX(0deg) scale(1)';
+          card.style.opacity = '1';
+          card.style.transformOrigin = 'center center';
+          continue;
+        }
+
+        const edge = Math.min(1.35, (absNorm - 0.26) / 0.72);
+        const rotateX = (norm < 0 ? 1 : -1) * Math.min(24, edge * 18);
+        const translateZ = -Math.min(28, edge * 21);
+        const scale = Math.max(0.88, 1 - edge * 0.08);
+        const opacity = Math.max(0.48, 1 - edge * 0.36);
+
+        card.style.transformOrigin = norm < 0 ? 'center bottom' : 'center top';
+        card.style.transform = `perspective(900px) translateZ(${translateZ.toFixed(1)}px) rotateX(${rotateX.toFixed(1)}deg) scale(${scale.toFixed(3)})`;
+        card.style.opacity = opacity.toFixed(3);
+      }
+    };
+
+    const scheduleCylinder = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(applyCylinderTransforms);
+    };
+
+    const handleResize = () => {
+      syncMobileThreeModelCap();
+      scheduleCylinder();
+    };
+
+    const snapBounceBack = () => {
+      if (bounceResetTimer !== null) clearTimeout(bounceResetTimer);
+      inner.style.transition =
+        'transform 460ms cubic-bezier(0.22, 1.38, 0.36, 1)';
+      inner.style.transform = 'translate3d(0, 0, 0)';
+      bounceResetTimer = setTimeout(() => {
+        inner.style.transition = '';
+        scheduleCylinder();
+      }, 480);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (prefersReducedMotion || e.touches.length !== 1) return;
+      touchStartY = e.touches[0].clientY;
+      isPullingEdge = false;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (
+        prefersReducedMotion ||
+        touchStartY === null ||
+        e.touches.length !== 1
+      ) {
+        return;
+      }
+      if (container.scrollHeight <= container.clientHeight + 4) return;
+      const dy = e.touches[0].clientY - touchStartY;
+      const atTop = container.scrollTop <= 0 && dy > 0;
+      const atBottom =
+        container.scrollTop + container.clientHeight >=
+          container.scrollHeight - 1 && dy < 0;
+
+      if (atTop || atBottom) {
+        isPullingEdge = true;
+        if (bounceResetTimer !== null) {
+          clearTimeout(bounceResetTimer);
+          bounceResetTimer = null;
+        }
+        const damped =
+          Math.sign(dy) * Math.min(32, Math.pow(Math.abs(dy), 0.78) * 1.15);
+        inner.style.transition = 'none';
+        inner.style.transform = `translate3d(0, ${damped.toFixed(1)}px, 0)`;
+        scheduleCylinder();
+      } else if (isPullingEdge) {
+        isPullingEdge = false;
+        inner.style.transition = 'none';
+        inner.style.transform = 'translate3d(0, 0, 0)';
+        scheduleCylinder();
+      }
+    };
+
+    const onTouchEnd = () => {
+      touchStartY = null;
+      if (isPullingEdge) {
+        isPullingEdge = false;
+        snapBounceBack();
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (prefersReducedMotion) return;
+      if (container.scrollHeight <= container.clientHeight + 4) return;
+      const atTop = container.scrollTop <= 0 && e.deltaY < 0;
+      const atBottom =
+        container.scrollTop + container.clientHeight >=
+          container.scrollHeight - 1 && e.deltaY > 0;
+      if (!atTop && !atBottom) return;
+
+      const offset = atTop ? 10 : -10;
+      inner.style.transition = 'transform 110ms ease-out';
+      inner.style.transform = `translate3d(0, ${offset}px, 0)`;
+      scheduleCylinder();
+      if (wheelBounceTimer !== null) clearTimeout(wheelBounceTimer);
+      wheelBounceTimer = setTimeout(() => {
+        snapBounceBack();
+      }, 105);
+    };
+
+    container.style.perspective = '900px';
+    inner.style.transformStyle = 'preserve-3d';
+
+    let layoutRafId: number | null = null;
+    const syncAndSchedule = () => {
+      syncMobileThreeModelCap();
+      if (layoutRafId !== null) window.cancelAnimationFrame(layoutRafId);
+      layoutRafId = window.requestAnimationFrame(() => {
+        layoutRafId = null;
+        scheduleCylinder();
+      });
+    };
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            syncAndSchedule();
+          })
+        : null;
+    resizeObserver?.observe(inner);
+
+    syncAndSchedule();
+    container.addEventListener('scroll', scheduleCylinder, { passive: true });
+    container.addEventListener('touchstart', onTouchStart, { passive: true });
+    container.addEventListener('touchmove', onTouchMove, { passive: true });
+    container.addEventListener('touchend', onTouchEnd, { passive: true });
+    container.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    container.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('resize', handleResize, { passive: true });
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (layoutRafId !== null) window.cancelAnimationFrame(layoutRafId);
+      if (bounceResetTimer !== null) clearTimeout(bounceResetTimer);
+      if (wheelBounceTimer !== null) clearTimeout(wheelBounceTimer);
+      resizeObserver?.disconnect();
+      container.removeEventListener('scroll', scheduleCylinder);
+      container.removeEventListener('touchstart', onTouchStart);
+      container.removeEventListener('touchmove', onTouchMove);
+      container.removeEventListener('touchend', onTouchEnd);
+      container.removeEventListener('touchcancel', onTouchEnd);
+      container.removeEventListener('wheel', onWheel);
+      window.removeEventListener('resize', handleResize);
+      inner.style.transform = '';
+      inner.style.transition = '';
+      inner.style.transformStyle = '';
+      container.style.perspective = '';
+      container.style.maxHeight = '';
+      const cards = Array.from(
+        inner.querySelectorAll<HTMLElement>('[data-cylinder-card="true"]'),
+      );
+      resetCards(cards);
+    };
+  }, [
+    sourceWarehouseId,
+    groupedModelCards.length,
+    modelSearch,
+    selectedTeamFilter,
+    editingSkuId,
+  ]);
 
   // Si cambia el almacén de origen, asegurar destino distinto, recalcular selecciones y avisar
   const handleSourceChange = (nextSourceId: string) => {
@@ -917,7 +1161,7 @@ export function WarehouseTransferView({
                     )}
                   </div>
 
-                  {/* Tarjetas agrupadas por modelo con scroll natural de pantalla */}
+                  {/* Tarjetas agrupadas por modelo en contenedor compacto (máx. 3 en móvil) con efecto 3D */}
                   {groupedModelCards.length === 0 ? (
                     <div className="rounded-lg border border-slate-800 bg-[#080E1C] p-6 text-center text-sm text-slate-300">
                       No hay franelas disponibles en{' '}
@@ -930,11 +1174,21 @@ export function WarehouseTransferView({
                       .
                     </div>
                   ) : (
-                    <div
-                      data-testid="transfer-model-cards-grid"
-                      className="grid grid-cols-1 gap-0 sm:grid-cols-2 sm:gap-3 xl:grid-cols-3"
-                    >
-                      {groupedModelCards.map((group) => {
+                    <div className="relative">
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-white via-white/70 to-transparent dark:from-[#0D1526] dark:via-[#0D1526]/70 dark:to-transparent"
+                      />
+                      <div
+                        ref={modelGridRef}
+                        data-testid="transfer-model-cards-grid"
+                        className="max-h-[430px] overflow-y-auto overscroll-contain py-1.5 pr-0.5 [perspective:900px] sm:max-h-[420px] sm:pr-1 xl:max-h-[440px]"
+                      >
+                        <div
+                          ref={modelGridInnerRef}
+                          className="grid grid-cols-1 gap-0 will-change-transform [transform-style:preserve-3d] sm:grid-cols-2 sm:gap-3 xl:grid-cols-3"
+                        >
+                          {groupedModelCards.map((group) => {
                         const totalGroupStock = group.sizeItems.reduce(
                           (sum, si) => sum + si.availableStock,
                           0,
@@ -990,7 +1244,9 @@ export function WarehouseTransferView({
                           <article
                             key={group.groupKey}
                             data-testid={`transfer-model-group-card-${group.groupKey}`}
-                            className={`flex min-w-0 flex-col justify-between transition-colors ${
+                            data-cylinder-card="true"
+                            data-has-editing={editingSizeEntry ? 'true' : 'false'}
+                            className={`flex min-w-0 flex-col justify-between transition-colors will-change-transform [backface-visibility:hidden] ${
                               isGroupActive
                                 ? 'rounded-lg border-b border-blue-500/80 bg-blue-600/15 px-2.5 py-3 sm:rounded-xl sm:border sm:border-blue-400 sm:bg-blue-600/15 sm:p-4'
                                 : 'rounded-none border-b border-slate-800 bg-transparent px-1.5 py-3 last:border-b-0 sm:rounded-xl sm:border sm:border-slate-800 sm:bg-[#080E1C] sm:p-4'
@@ -1210,6 +1466,12 @@ export function WarehouseTransferView({
                           </article>
                         );
                       })}
+                        </div>
+                      </div>
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-6 bg-gradient-to-t from-white via-white/70 to-transparent dark:from-[#0D1526] dark:via-[#0D1526]/70 dark:to-transparent"
+                      />
                     </div>
                   )}
                 </div>
