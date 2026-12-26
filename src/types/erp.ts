@@ -27,6 +27,7 @@ export type SubModuleId =
   | 'inventario-auditoria'
   | 'inventario-ajustes'
   | 'inventario-movimientos'
+  | 'inventario-traslados'
   | 'inventario-reposicion'
   | 'finanzas-matriz'
   | 'finanzas-gastos'

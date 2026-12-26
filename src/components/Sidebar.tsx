@@ -91,6 +91,7 @@ const TREE_MODULES: TreeBranchNode[] = [
       { id: 'inventario-auditoria', label: 'Auditoría y Conteos' },
       { id: 'inventario-ajustes', label: 'Ajustes de Inventario' },
       { id: 'inventario-movimientos', label: 'Movimientos' },
+      { id: 'inventario-traslados', label: 'Traslados' },
       { id: 'inventario-reposicion', label: 'Reposición y Pedidos' },
     ],
   },

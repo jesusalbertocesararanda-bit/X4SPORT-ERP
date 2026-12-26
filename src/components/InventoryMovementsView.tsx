@@ -38,7 +38,6 @@ import {
   type VoucherReceiptData,
 } from '../utils/voucherBuilders';
 import { VoucherReceiptModal } from './VoucherReceiptModal';
-import { WarehouseTransferModal } from './WarehouseTransferModal';
 import {
   ALL_WAREHOUSES_FILTER_VALUE,
   DEFAULT_AVAILABLE_WAREHOUSE_ID,
@@ -55,6 +54,9 @@ interface InventoryMovementsViewProps {
   currentUser?: ERPUser | null;
   brandIdentity?: BrandIdentityConfig;
   matrixParams?: MatrixConfigParams;
+  initialCategoryFilter?: CategoryFilter | null;
+  onConsumeInitialCategoryFilter?: () => void;
+  onOpenTransferView?: () => void;
   onExecuteWarehouseTransfer?: (params: {
     sourceWarehouseId: string;
     targetWarehouseId: string;
@@ -803,9 +805,14 @@ export function InventoryMovementsView({
   currentUser,
   brandIdentity,
   matrixParams,
+  initialCategoryFilter,
+  onConsumeInitialCategoryFilter,
+  onOpenTransferView,
   onExecuteWarehouseTransfer,
 }: InventoryMovementsViewProps) {
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>(
+    () => initialCategoryFilter ?? 'all',
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [sizeFilter, setSizeFilter] = useState<string>('Todas');
   const [warehouseFilter, setWarehouseFilter] = useState<string>(
@@ -816,13 +823,18 @@ export function InventoryMovementsView({
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
   const [activeVoucher, setActiveVoucher] = useState<VoucherReceiptData | null>(null);
-  const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [lastCreatedTransfer, setLastCreatedTransfer] =
     useState<WarehouseMovementRecord | null>(null);
   const [exportFeedback, setExportFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!initialCategoryFilter) return;
+    setCategoryFilter(initialCategoryFilter);
+    onConsumeInitialCategoryFilter?.();
+  }, [initialCategoryFilter, onConsumeInitialCategoryFilter]);
 
   const allMovements = useMemo(
     () => buildUnifiedMovements(state, currentUser),
@@ -1085,11 +1097,11 @@ export function InventoryMovementsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {onExecuteWarehouseTransfer && (
+          {(onOpenTransferView || onExecuteWarehouseTransfer) && (
             <button
               type="button"
               data-testid="btn-open-warehouse-transfer"
-              onClick={() => setIsTransferModalOpen(true)}
+              onClick={() => onOpenTransferView?.()}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
             >
               <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -1736,20 +1748,6 @@ export function InventoryMovementsView({
         brandIdentity={brandIdentity}
         onClose={() => setActiveVoucher(null)}
       />
-
-      {onExecuteWarehouseTransfer && (
-        <WarehouseTransferModal
-          isOpen={isTransferModalOpen}
-          state={state}
-          currentUser={currentUser}
-          onClose={() => setIsTransferModalOpen(false)}
-          onSubmitTransfer={onExecuteWarehouseTransfer}
-          onSuccess={(movement) => {
-            setLastCreatedTransfer(movement);
-            setExportFeedback(null);
-          }}
-        />
-      )}
     </div>
   );
 }

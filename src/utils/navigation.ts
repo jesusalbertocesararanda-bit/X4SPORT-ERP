@@ -85,6 +85,12 @@ export const SUBMODULE_ROUTES: Record<SubModuleId, SubModuleRouteMeta> = {
     moduleLabel: 'Inventario',
     subModuleLabel: 'Movimientos',
   },
+  'inventario-traslados': {
+    id: 'inventario-traslados',
+    tab: 'inventario',
+    moduleLabel: 'Inventario',
+    subModuleLabel: 'Traslados',
+  },
   'inventario-reposicion': {
     id: 'inventario-reposicion',
     tab: 'inventario',

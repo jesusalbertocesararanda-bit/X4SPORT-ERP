@@ -40,6 +40,7 @@ import { Sidebar } from './components/Sidebar';
 import { StatsView } from './components/StatsView';
 import { SupplierPriceHistoryView } from './components/SupplierPriceHistoryView';
 import { ThemeSelector } from './components/ThemeSelector';
+import { WarehouseTransferView } from './components/WarehouseTransferModal';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import { useThemePreference } from './hooks/useThemePreference';
 import { createInitialState } from './data/initialState';
@@ -265,6 +266,7 @@ export default function App() {
   const activeTab: TabId = SUBMODULE_ROUTES[activeSubModule].tab;
   const breadcrumb = getBreadcrumbParts(activeSubModule);
   const [preselectedReturnSaleId, setPreselectedReturnSaleId] = useState<string | null>(null);
+  const [movementsPresetCategory, setMovementsPresetCategory] = useState<'traslado' | null>(null);
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -691,6 +693,15 @@ export default function App() {
 
   const handleConsumePreselectedReturnSale = useCallback(() => {
     setPreselectedReturnSaleId(null);
+  }, []);
+
+  const handleNavigateToMovementsTransfers = useCallback(() => {
+    setMovementsPresetCategory('traslado');
+    setActiveSubModule('inventario-movimientos');
+  }, []);
+
+  const handleConsumeMovementsPresetCategory = useCallback(() => {
+    setMovementsPresetCategory(null);
   }, []);
 
   const checkAdminPermission = useCallback((actionName: string): boolean => {
@@ -3791,7 +3802,20 @@ export default function App() {
                   currentUser={currentUser}
                   brandIdentity={generalConfig.brandIdentity}
                   matrixParams={generalConfig.matrixParams}
+                  initialCategoryFilter={movementsPresetCategory}
+                  onConsumeInitialCategoryFilter={handleConsumeMovementsPresetCategory}
+                  onOpenTransferView={() => handleSelectSubModule('inventario-traslados')}
                   onExecuteWarehouseTransfer={handleExecuteWarehouseTransfer}
+                />
+              )}
+
+              {activeTab === 'inventario' && activeSubModule === 'inventario-traslados' && (
+                <WarehouseTransferView
+                  state={state}
+                  currentUser={currentUser}
+                  brandIdentity={generalConfig.brandIdentity}
+                  onSubmitTransfer={handleExecuteWarehouseTransfer}
+                  onNavigateToMovements={handleNavigateToMovementsTransfers}
                 />
               )}
 
@@ -3801,6 +3825,7 @@ export default function App() {
 
               {activeTab === 'inventario' &&
                 activeSubModule !== 'inventario-movimientos' &&
+                activeSubModule !== 'inventario-traslados' &&
                 activeSubModule !== 'inventario-reposicion' && (
                 <InventoryView
                   state={state}
